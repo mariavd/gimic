@@ -14,7 +14,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # CUDA 12.9 accepts GCC up to version 14: Ubuntu 24.04 has GCC 13
+    runs-on: ubuntu-24.04
 
     steps:
     - name: Checkout

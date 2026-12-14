@@ -84,6 +84,8 @@ compiler needs no GPU support::
 ``nvcc`` compiles for its default GPU architecture. To choose one, pass
 for example ``--cmake-options="-DCMAKE_CUDA_ARCHITECTURES=90"`` (H100).
 If CMake does not find the toolkit, add ``-DCUDAToolkit_ROOT=<path>``.
+Each CUDA release accepts GCC up to a certain version (CUDA 12.9: GCC 14);
+with a newer GCC the configuration stops with "unsupported GNU version".
 The density-matrix products are done by ``cublasDgemm``.
 
 OpenMP target offload. With GNU compilers and the nvptx offload back end
