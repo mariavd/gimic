@@ -41,3 +41,7 @@ jobs:
       run: |
         cd build
         GIMIC_OFFLOAD=host OMP_NUM_THREADS=${{ matrix.omp-threads }} ctest --output-on-failure
+    - name: Test the CUDA code path on the host
+      run: |
+        cd build
+        GIMIC_OFFLOAD=cuda OMP_NUM_THREADS=${{ matrix.omp-threads }} ctest --output-on-failure

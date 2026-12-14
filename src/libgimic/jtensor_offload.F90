@@ -1,9 +1,11 @@
 !
-! Current tensor evaluation with OpenMP target offload (GPU).
+! Current tensor evaluation on a GPU.
 !
 ! The basis set and the density matrices are flattened into plain arrays
 ! and kept on the device for the whole run. Grid points are processed in
-! super-blocks of up to npb points:
+! super-blocks of up to npb points. There are two back ends:
+!
+! OpenMP target offload, in this file:
 !
 !   1. one kernel evaluates basis values, gradients and (with GIAOs) the
 !      magnetic derivatives for every point of the block,
@@ -11,17 +13,28 @@
 !   3. one kernel per magnetic-field component forms the dot products and
 !      assembles the tensor.
 !
-! The arithmetic mirrors jtensor_class (cgto_dr, d2fdrdb, contract_batch)
-! term by term, so results agree with the CPU path up to summation order
-! in the matrix products.
+!   The arithmetic mirrors jtensor_class (cgto_dr, d2fdrdb, contract_batch)
+!   term by term, so results agree with the CPU path up to summation order
+!   in the matrix products.
 !
-! Without a device the target regions run on the host, which is what the
-! tests use (GIMIC_OFFLOAD=host). Selection at run time:
-!   GIMIC_OFFLOAD=auto (default)  use the GPU if one is present
-!   GIMIC_OFFLOAD=host            run this code path on the CPU
+! CUDA with cuBLAS, in jtensor_cuda.cu (build with ./setup --cuda): the
+! same three steps, with the matrix products done by cublasDgemm and the
+! magnetic derivatives folded into the last kernel. See that file.
+!
+! Both back ends can also run on the host, which is what the tests use: the
+! OpenMP target regions run on the host when there is no device, and a
+! build without CUDA compiles the CUDA kernels for the host.
+! Selection at run time:
+!   GIMIC_OFFLOAD=auto (default)  use a GPU if one is present: CUDA in a
+!                                 CUDA build, else an OpenMP device
+!   GIMIC_OFFLOAD=cuda            use the CUDA code; in a build without
+!                                 CUDA it runs on the host
+!   GIMIC_OFFLOAD=host            run the OpenMP offload code on the host
 !   GIMIC_OFFLOAD=off             use the CPU path in jtensor_class
+! GIMIC_OFFLOAD_BLOCK=<n> sets the points per super-block of the CUDA code.
 !
 module jtensor_offload
+    use, intrinsic :: iso_c_binding
     use globals_module
     use settings_module
     use basis_class
@@ -38,10 +51,12 @@ module jtensor_offload
 
     integer(I4), parameter :: MAXCOMP=21      ! Cartesian components for l=MAX_L
     integer(I4), parameter :: OFFLOAD_NPB=4096 ! max points per super-block
+    integer(I4), parameter :: BACKEND_OMP=1, BACKEND_CUDA=2
 
     logical, save :: active=.false.
     logical, save :: initialized=.false.
     logical, save :: giao=.true.
+    integer(I4), save :: backend=0
     integer(I4), save :: nv=0, natoms=0, nctr=0, npf=0, nspin=1, npb=0
 
     ! flattened basis
@@ -65,6 +80,55 @@ module jtensor_offload
     real(DP), allocatable, save :: diapam(:)
     real(DP), allocatable, save :: ct(:,:)                       ! (9,npb)
 
+    ! jtensor_cuda.cu, or its host build jtensor_cuda_host.c
+    interface
+        function gimic_cuda_ndevices() bind(C) result(n)
+            import :: c_int
+            integer(c_int) :: n
+        end function
+
+        function gimic_cuda_emulated() bind(C) result(n)
+            import :: c_int
+            integer(c_int) :: n
+        end function
+
+        subroutine gimic_cuda_errmsg(buf, len) bind(C)
+            import :: c_int, c_char
+            character(kind=c_char), intent(out) :: buf(*)
+            integer(c_int), value :: len
+        end subroutine
+
+        subroutine gimic_cuda_finalize() bind(C)
+        end subroutine
+
+        function gimic_cuda_init(device, nv, natoms, nctr, npf, nspin, giao, &
+                max_l, maxcomp, npb_request, at_coord, ctr_atom, ctr_l, &
+                ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, &
+                nlm, dmat, pmat, npb, mem, name, name_len) bind(C) result(ierr)
+            import :: c_int, c_double, c_char
+            integer(c_int), value :: device, nv, natoms, nctr, npf, nspin, giao
+            integer(c_int), value :: max_l, maxcomp, npb_request, name_len
+            real(c_double), intent(in) :: at_coord(*), ctr_thrs(*), pf_xp(*)
+            real(c_double), intent(in) :: pf_ncc(*), dmat(*), pmat(*)
+            integer(c_int), intent(in) :: ctr_atom(*), ctr_l(*), ctr_ncomp(*)
+            integer(c_int), intent(in) :: ctr_pos(*), ctr_pf0(*), ctr_npf(*), nlm(*)
+            integer(c_int), intent(out) :: npb
+            real(c_double), intent(out) :: mem
+            character(kind=c_char), intent(out) :: name(*)
+            integer(c_int) :: ierr
+        end function
+
+        function gimic_cuda_block(np, r, nterm, spin, sgn, use_para, use_dia, &
+                ct) bind(C) result(ierr)
+            import :: c_int, c_double
+            integer(c_int), value :: np, nterm, use_para, use_dia
+            real(c_double), intent(in) :: r(*), sgn(*)
+            integer(c_int), intent(in) :: spin(*)
+            real(c_double), intent(out) :: ct(*)
+            integer(c_int) :: ierr
+        end function
+    end interface
+
 contains
 
     function offload_active() result(r)
@@ -77,7 +141,7 @@ contains
         type(dens_t), target :: xdens
 
         character(16) :: mode
-        integer(I4) :: ndev, i, j, k, c, l, s, b, idx2, status
+        integer(I4) :: ndev, ncuda, i, j, k, c, l, s, b, idx2, status
         type(atom_t), pointer :: atom
         type(basis_t), pointer :: basis
         type(contraction_t), pointer :: ctr
@@ -85,6 +149,7 @@ contains
         real(DP) :: mem
 
         active=.false.
+        backend=0
         mode='auto'
         call get_environment_variable('GIMIC_OFFLOAD', mode, status=status)
         if (status /= 0) mode='auto'
@@ -97,20 +162,32 @@ contains
             case ('off', 'OFF', '0', 'no', 'NO', 'false', 'FALSE')
                 return
             case ('host', 'HOST')
-                active=.true.
+                backend=BACKEND_OMP
                 call msg_info('Offload: running the offload code path on the host')
+            case ('cuda', 'CUDA')
+                if (gimic_cuda_emulated() /= 0) then
+                    backend=BACKEND_CUDA
+                    call msg_info('Offload: built without CUDA, running the CUDA code path on the host')
+                else if (gimic_cuda_ndevices() > 0) then
+                    backend=BACKEND_CUDA
+                else
+                    call msg_warn('Offload: no CUDA device found, using the CPU path')
+                end if
             case default
-                active = (ndev > 0)
-                if (active) then
+                ncuda=gimic_cuda_ndevices()
+                if (ncuda > 0) then
+                    backend=BACKEND_CUDA
+                else if (ndev > 0) then
+                    backend=BACKEND_OMP
                     write(str_g, '(a,i2,a)') 'Offload: ', ndev, ' device(s) found'
                     call msg_info(str_g)
                 end if
         end select
-        if (.not. active) return
+        if (backend == 0) return
 
         if (settings%use_spherical) then
             call msg_info('Offload: spherical basis not supported, using the CPU path')
-            active=.false.
+            backend=0
             return
         end if
 
@@ -178,38 +255,120 @@ contains
             dmat0(:,:,s)=dmat(1:nv,1:nv)
             do b=1,3
                 call get_pdens(xdens, b, dmat, s)
-                pt(:,:,b,s)=transpose(dmat(1:nv,1:nv))
+                if (backend == BACKEND_CUDA) then
+                    pt(:,:,b,s)=dmat(1:nv,1:nv) ! the CUDA code takes P_b itself
+                else
+                    pt(:,:,b,s)=transpose(dmat(1:nv,1:nv))
+                end if
             end do
         end do
 
-        ! block size: about 1.5 GB of work arrays at most
-        npb=int(1.5d9/(real(nv,DP)*19.0d0*8.0d0))
-        npb=max(64, min(OFFLOAD_NPB, npb))
-        allocate(rr(3,npb), bf(nv,npb), dr(nv,3,npb), db(nv,npb,3), d2m(nv,9,npb))
-        allocate(denbf(nv,npb), pdbf(nv,npb), dendb(nv,npb), diapam(npb), ct(9,npb))
+        if (backend == BACKEND_CUDA) then
+            call cuda_setup()
+            if (backend == 0) return
+        else
+            ! block size: about 1.5 GB of work arrays at most
+            npb=int(1.5d9/(real(nv,DP)*19.0d0*8.0d0))
+            npb=max(64, min(OFFLOAD_NPB, npb))
+            allocate(rr(3,npb), bf(nv,npb), dr(nv,3,npb), db(nv,npb,3), d2m(nv,9,npb))
+            allocate(denbf(nv,npb), pdbf(nv,npb), dendb(nv,npb), diapam(npb), ct(9,npb))
 
-        mem=real(nv,DP)*real(nv,DP)*8.0d0*4.0d0*nspin + real(nv,DP)*19.0d0*8.0d0*npb
+            mem=real(nv,DP)*real(nv,DP)*8.0d0*4.0d0*nspin + real(nv,DP)*19.0d0*8.0d0*npb
+            write(str_g, '(a,i6,a,f8.1,a)') 'Offload: block size ', npb, &
+                ' points, device memory ', mem/1.0d6, ' MB'
+            call msg_info(str_g)
+            call nl
+
+            !$omp target enter data map(to: at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, &
+            !$omp&  ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, pt) &
+            !$omp&  map(alloc: rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+        end if
+        active=.true.
+        initialized=.true.
+    end subroutine
+
+    ! Hand the flattened basis and the densities to the CUDA code. On a
+    ! failure the CPU path is used: backend is set to 0.
+    subroutine cuda_setup()
+        integer(I4) :: device, ncuda, request, status, ierr
+        character(16) :: val
+        character(kind=c_char) :: name(64)
+        character(64) :: devname
+        real(DP) :: mem
+
+        ! one device per MPI rank
+        device=0
+        ncuda=gimic_cuda_ndevices()
+        if (ncuda > 1) device=mod(max(mpi_rank, 0), ncuda)
+
+        request=0
+        call get_environment_variable('GIMIC_OFFLOAD_BLOCK', val, status=status)
+        if (status == 0) then
+            read(val, *, iostat=status) request
+            if (status /= 0 .or. request < 1) then
+                call msg_warn('Offload: ignoring GIMIC_OFFLOAD_BLOCK=' // trim(val))
+                request=0
+            end if
+        end if
+
+        giao_flag: block
+            integer(I4) :: ig
+            ig=0
+            if (giao) ig=1
+            ierr=gimic_cuda_init(device, nv, natoms, nctr, npf, nspin, ig, &
+                MAX_L, MAXCOMP, request, at_coord, ctr_atom, ctr_l, ctr_ncomp, &
+                ctr_pos, ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, &
+                pt, npb, mem, name, size(name))
+        end block giao_flag
+
+        ! the CUDA code keeps its own copies
+        deallocate(dmat0, pt)
+        if (ierr /= 0) then
+            call msg_warn('Offload: ' // trim(cuda_error()))
+            call msg_warn('Offload: CUDA setup failed, using the CPU path')
+            deallocate(at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs)
+            deallocate(pf_xp, pf_ncc)
+            backend=0
+            return
+        end if
+        allocate(rr(3,npb), ct(9,npb))
+
+        devname=transfer(name, devname)
+        if (gimic_cuda_emulated() == 0) then
+            write(str_g, '(a,i2,2a)') 'Offload: CUDA device ', device, ': ', trim(devname)
+            call msg_info(str_g)
+        end if
         write(str_g, '(a,i6,a,f8.1,a)') 'Offload: block size ', npb, &
             ' points, device memory ', mem/1.0d6, ' MB'
         call msg_info(str_g)
         call nl
-
-        !$omp target enter data map(to: at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, &
-        !$omp&  ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, pt) &
-        !$omp&  map(alloc: rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
-        initialized=.true.
     end subroutine
+
+    function cuda_error() result(msg)
+        character(256) :: msg
+        character(kind=c_char) :: buf(256)
+
+        call gimic_cuda_errmsg(buf, size(buf))
+        msg=transfer(buf, msg)
+    end function
 
     subroutine offload_finalize()
         if (.not. initialized) return
-        !$omp target exit data map(delete: at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, &
-        !$omp&  ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, pt, &
-        !$omp&  rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
-        deallocate(at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs)
-        deallocate(pf_xp, pf_ncc, dmat0, pt)
-        deallocate(rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+        if (backend == BACKEND_CUDA) then
+            call gimic_cuda_finalize()
+            deallocate(at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs)
+            deallocate(pf_xp, pf_ncc, rr, ct)
+        else
+            !$omp target exit data map(delete: at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, &
+            !$omp&  ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, pt, &
+            !$omp&  rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+            deallocate(at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs)
+            deallocate(pf_xp, pf_ncc, dmat0, pt)
+            deallocate(rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+        end if
         initialized=.false.
         active=.false.
+        backend=0
     end subroutine
 
 !
@@ -230,6 +389,11 @@ contains
             call msg_error('ctensor_offload(): ' // trim(op) // &
                 ' requested, but not open-shell system!')
             stop
+        end if
+
+        if (backend == BACKEND_CUDA) then
+            call ctensor_cuda(r, j, op)
+            return
         end if
 
         npts=size(r,2)
@@ -269,6 +433,92 @@ contains
                     stop
             end select
         end do
+    end subroutine
+
+    ! ctensor_offload for the CUDA back end: the spin case becomes a list
+    ! of spins and signs, summed on the device
+    subroutine ctensor_cuda(r, j, op)
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(out) :: j
+        character(*), intent(in) :: op
+
+        integer(I4) :: i0, i1, n, npts, nterm, ierr, ipara, idia
+        integer(I4) :: spin(2)
+        real(DP) :: sgn(2)
+
+        nterm=1
+        spin=(/1, 2/)
+        sgn=(/D1, D1/)
+        select case (op)
+            case ('alpha')
+            case ('beta')
+                spin(1)=2
+            case ('total')
+                if (settings%is_uhf) nterm=2
+            case ('spindens')
+                nterm=2
+                sgn(2)=-D1
+            case default
+                call msg_error('ctensor_offload(): unknown spin case ' // trim(op))
+                stop
+        end select
+
+        ipara=0
+        idia=0
+        if (settings%use_paramag) ipara=1
+        if (settings%use_diamag) idia=1
+        if (ipara == 0 .or. idia == 0) your_results_are_questionable=.true.
+
+        npts=size(r,2)
+        do i0=1,npts,npb
+            n=min(npb, npts-i0+1)
+            i1=i0+n-1
+            rr(:,1:n)=r(:,i0:i1)
+            ierr=gimic_cuda_block(n, rr, nterm, spin, sgn, ipara, idia, ct)
+            if (ierr /= 0) then
+                call msg_error('ctensor_offload(): ' // trim(cuda_error()))
+                stop 1
+            end if
+            j(:,i0:i1)=ct(:,1:n)
+        end do
+    end subroutine
+
+!
+! C = A op(B) for the host build of the CUDA code (jtensor_cuda_host.c):
+! A(m,k), and B(k,n) or, with transb, B(n,k) transposed.
+!
+    subroutine gimic_host_dgemm(transb, m, n, k, a, lda, b, ldb, c, ldc) &
+            bind(C, name='gimic_host_dgemm')
+        integer(c_int), value :: transb, m, n, k, lda, ldb, ldc
+        real(c_double), intent(in) :: a(lda,*), b(ldb,*)
+        real(c_double), intent(inout) :: c(ldc,*)
+
+#ifdef HAVE_BLAS
+        if (transb /= 0) then
+            call dgemm('n', 't', m, n, k, D1, a, lda, b, ldb, D0, c, ldc)
+        else
+            call dgemm('n', 'n', m, n, k, D1, a, lda, b, ldb, D0, c, ldc)
+        end if
+#else
+        integer(I4) :: i, jj, l
+
+        !$omp parallel do private(i,l)
+        do jj=1,n
+            c(1:m,jj)=D0
+            do l=1,k
+                if (transb /= 0) then
+                    do i=1,m
+                        c(i,jj)=c(i,jj)+a(i,l)*b(jj,l)
+                    end do
+                else
+                    do i=1,m
+                        c(i,jj)=c(i,jj)+a(i,l)*b(l,jj)
+                    end do
+                end if
+            end do
+        end do
+        !$omp end parallel do
+#endif
     end subroutine
 
 !

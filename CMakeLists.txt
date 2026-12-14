@@ -130,6 +130,24 @@ elseif(ENABLE_OPENMP AND CMAKE_Fortran_COMPILER_ID MATCHES GNU)
     set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -foffload=disable")
 endif()
 
+# CUDA back end of the GPU code (src/libgimic/jtensor_cuda.cu, with
+# cuBLAS). Independent of ENABLE_OFFLOAD: it needs the CUDA toolkit (nvcc),
+# but no offload support in the Fortran compiler. Without it the same
+# source is compiled for the host, for testing.
+option(ENABLE_CUDA "Compile the CUDA back end of the GPU code" OFF)
+if(ENABLE_CUDA)
+    if(CMAKE_VERSION VERSION_LESS 3.17)
+        message(FATAL_ERROR "ENABLE_CUDA requires CMake 3.17 or newer")
+    endif()
+    # compile for the default architecture of nvcc unless
+    # CMAKE_CUDA_ARCHITECTURES is given (e.g. 90 for an H100)
+    if(POLICY CMP0104)
+        cmake_policy(SET CMP0104 NEW)
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+endif()
+
 include(autocmake_mpi)
 include(autocmake_code_coverage)
 include(autocmake_safeguards)

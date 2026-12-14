@@ -26,10 +26,21 @@ set(sources
     )
 
 
+if(ENABLE_CUDA)
+    list(APPEND sources jtensor_cuda.cu)
+else()
+    # the CUDA kernels compiled for the host (GIMIC_OFFLOAD=cuda)
+    list(APPEND sources jtensor_cuda_host.c)
+endif()
+
 add_library( gimic2
     ${sources}
     )
 set_property( TARGET gimic2 PROPERTY POSITION_INDEPENDENT_CODE ON )
+
+if(ENABLE_CUDA)
+    target_link_libraries(gimic2 PUBLIC CUDA::cublas CUDA::cudart)
+endif()
 
 if(ENABLE_BLAS)
     target_compile_options(

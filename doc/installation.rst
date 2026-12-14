@@ -71,9 +71,23 @@ GPU offload
 -----------
 
 The evaluation of the current tensor (basis functions, density-matrix
-products and contractions) can run on a GPU through OpenMP target
-offload. With GNU compilers and the nvptx offload back end installed
-(Debian/Ubuntu: ``gcc-<version>-offload-nvptx``)::
+products and contractions) can run on a GPU. There are two
+implementations; the rest of GIMIC is the same for both, and neither has
+been run on a GPU yet (see "Checking a GPU build" below).
+
+CUDA with cuBLAS, for NVIDIA GPUs. It needs the CUDA toolkit (``nvcc`` and
+cuBLAS) next to the usual compilers, and CMake 3.17 or newer; the Fortran
+compiler needs no GPU support::
+
+  $ ./setup --cuda
+
+``nvcc`` compiles for its default GPU architecture. To choose one, pass
+for example ``--cmake-options="-DCMAKE_CUDA_ARCHITECTURES=90"`` (H100).
+If CMake does not find the toolkit, add ``-DCUDAToolkit_ROOT=<path>``.
+The density-matrix products are done by ``cublasDgemm``.
+
+OpenMP target offload. With GNU compilers and the nvptx offload back end
+installed (Debian/Ubuntu: ``gcc-<version>-offload-nvptx``)::
 
   $ ./setup --offload
 
@@ -82,14 +96,34 @@ as well. Other compilers need their offload flags in ``--extra-fc-flags``.
 
 At run time the environment variable ``GIMIC_OFFLOAD`` selects the path:
 
-* ``auto`` (default): use the GPU if one is present, otherwise the CPU code
-* ``host``: run the offload code path on the CPU (for testing)
+* ``auto`` (default): use a GPU if one is present, otherwise the CPU code.
+  A ``--cuda`` build uses the CUDA code on a CUDA device; otherwise an
+  OpenMP offload device is used.
+* ``cuda``: use the CUDA code. In a build without ``--cuda`` the same
+  kernels run on the CPU (for testing).
+* ``host``: run the OpenMP offload code on the CPU (for testing)
 * ``off``: always use the CPU code
 
 The GPU path currently requires a Cartesian basis (``spherical=off``, the
-default) and prints the block size and device memory it uses. To check
-a GPU build, ``tools/offload-check.sh`` runs the benzene 3D test case on
-the CPU and on the GPU and compares the results.
+default) and prints the device, the block size and the device memory it
+uses. Grid points are processed in blocks; the CUDA code chooses the block
+size from the free memory of the device (at most 32768 points and 8 GB),
+and ``GIMIC_OFFLOAD_BLOCK=<points>`` overrides it. With several GPUs, MPI
+rank ``n`` uses device ``n`` modulo the number of devices.
+
+Checking a GPU build
+^^^^^^^^^^^^^^^^^^^^
+
+``tools/offload-check.sh`` runs a current-density calculation on the CPU
+and on the GPU, compares the two ``jvec.vti`` files and reports the wall
+times::
+
+  $ tools/offload-check.sh build
+
+It uses the benzene 3D test case, which is too small to show a speed-up.
+A directory with a larger calculation (``gimic.inp`` with ``calc=cdens``
+and ``vti_format=ascii``, and the files the input refers to) can be given
+as second argument.
 
 
 Clusters with containerised conda (CSC Tykky)

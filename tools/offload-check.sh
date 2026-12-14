@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
-# Check a GPU (offload) build of GIMIC: run the benzene 3D current-density
-# test case on the CPU path and on the GPU, compare jvec.vti and report the
-# wall times. Run from the top of the source tree after building with
-# ./setup --offload; pass the build directory (default: build).
+# Check a GPU build of GIMIC (./setup --cuda or ./setup --offload): run a
+# current-density calculation on the CPU path and on the GPU, compare
+# jvec.vti and report the wall times.
+#
+#   tools/offload-check.sh [build directory [case directory]]
+#
+# The build directory defaults to build, the case to the benzene 3D test.
+# A case directory holds gimic.inp (calc=cdens, vti_format=ascii) and the
+# files it refers to.
 set -euo pipefail
 build=${1:-build}
 here=$(cd "$(dirname "$0")/.." && pwd)
 gimic="$here/$build/bin/gimic"
-[ -x "$gimic" ] || { echo "no gimic in $build/bin; build with ./setup --offload first" >&2; exit 1; }
+[ -x "$gimic" ] || gimic="$build/bin/gimic"
+[ -x "$gimic" ] || { echo "no gimic in $build/bin; build with ./setup --cuda or ./setup --offload first" >&2; exit 1; }
+gimic=$(cd "$(dirname "$gimic")" && pwd)/gimic
+case=${2:-$here/test/benzene/3d}
+[ -f "$case/gimic.inp" ] || { echo "no gimic.inp in $case" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -rL "$here/test/benzene/3d" "$work/cpu"
-cp -rL "$here/test/benzene/3d" "$work/gpu"
+cp -rL "$case" "$work/cpu"
+cp -rL "$case" "$work/gpu"
 
 run() { # dir mode
     ( cd "$1" && s=$(date +%s.%N) && GIMIC_OFFLOAD=$2 "$gimic" > gimic.out 2>&1 && e=$(date +%s.%N) && python3 -c "print(f'{$e-$s:.3f}')" )
@@ -19,8 +28,9 @@ run() { # dir mode
 echo "threads: OMP_NUM_THREADS=${OMP_NUM_THREADS:-unset}"
 t_cpu=$(run "$work/cpu" off)
 echo "CPU path:  ${t_cpu}s"
-t_gpu=$(run "$work/gpu" auto)
-echo "GPU path:  ${t_gpu}s   ($(grep -m1 'Offload:' "$work/gpu/gimic.out" || echo 'no offload message: no device found, CPU path was used'))"
+t_gpu=$(run "$work/gpu" "${GIMIC_OFFLOAD:-auto}")
+echo "GPU path:  ${t_gpu}s"
+grep 'Offload:' "$work/gpu/gimic.out" || echo 'no offload message: no device found, CPU path was used'
 
 python3 - "$work/cpu/jvec.vti" "$work/gpu/jvec.vti" <<'PY'
 import sys
