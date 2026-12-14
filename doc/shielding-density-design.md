@@ -5,8 +5,9 @@
 A shielding-density calculation takes five manual steps today: copy
 `tools/NumGrid/mk_grid.py` next to `MOL` and `XDENS`, run it, write a
 `gimic.inp` with `Grid(file)` and `prop=on` by hand, run `grd2node.sh` and
-TetGen for the mesh, run GIMIC. None of it is in the documentation; the only
-description is `tools/NumGrid/README`. The current profiles and the 3D
+TetGen for the mesh, run GIMIC. The grid and the property calculation are
+described only in `tools/NumGrid/README`; `doc/visualization.rst` describes
+the TetGen route. The current profiles and the 3D
 current density each take one `gimic-prepare` command. The shielding
 densities should too.
 
@@ -109,6 +110,7 @@ Options of the mode:
 | `--no-magnetizability` | on | switch the magnetizability off **(M)** |
 | `--no-vtu` | on | do not build the mesh; GIMIC then writes no `.vtu` **(call)** |
 | `--vtu-format binary\|ascii` | binary | format of the `.vtu` files **(M)** |
+| `--field B` | 0 0 -1 | magnetic field, as in `--mode 3d` (three components, `molecule` or `ring`); only `jvec.vtu` depends on it **(call)** |
 | `--angular MIN MAX` | 86 302 | numgrid: fewest and most angular points per shell **(call)** |
 | `--radial-precision X` | 1e-12 | numgrid: radial precision **(call)** |
 
@@ -119,11 +121,15 @@ the `.vtu` files are wanted; the rest is taken from the options **(call)**.
 
 Steps, in order:
 
-1. Read `MOL` (in the working directory, as the other modes do): for each
-   atom the nuclear charge, the coordinates in bohr, the largest exponent and
-   the smallest exponent per angular momentum. This is the parser of
+1. Read `MOL` in the working directory: for each atom the element, the
+   nuclear charge, the coordinates in bohr, the largest exponent and the
+   smallest exponent per angular momentum. This is the parser of
    `mk_grid.py`, moved into `gimic-prepare` as a function and made to accept
-   a `#` that touches the preceding number.
+   a `#` that touches the preceding number. Everything in this mode comes
+   from this parser, not from `load_geometry()` (which prefers `coord` and
+   `coord.xyz` and writes them): the atom numbers of `--nuclei`, `coord.au`
+   and `mol-bohr.cml` are then those GIMIC uses, and the mode writes nothing
+   into the working directory **(call)**.
 2. Import numgrid; if that fails, stop with
    `--mode shielding needs numgrid: pip install numgrid`. Build the atomic
    grids with `numgrid.atom_grid` exactly as `mk_grid.py` does (same
@@ -137,8 +143,8 @@ Steps, in order:
    1-based point numbers — what `jfield.f90` reads. Report the time, the
    number of tetrahedra, and the points left out (below).
 4. Write `gimic.inp` (`calc=cdens`, `basis="../MOL"`, `xdens="../XDENS"`,
-   `Grid(file) { file=gridfile.grd }`, the `Advanced` block of the other
-   modes, and the keywords of the next section), `mol-bohr.cml`, and
+   `magnet` from `--field`, `Grid(file) { file=gridfile.grd }`, the
+   `Advanced` block of the other modes, and the keywords of the next section), `mol-bohr.cml`, and
    `settings.json`.
 5. Dry run, as in the other modes, then run GIMIC or write/submit the SLURM
    job. The grid and the mesh are always made by `gimic-prepare` itself,
@@ -237,6 +243,13 @@ Written only when `grid.1.ele` is there, as today.
 | `intchi.vtu` | `intchi_xx`, `intchi_yy`, `intchi_zz` | `intchi.vtu`, `intchi_xx.vtu`, `intchi_yy.vtu`, `intchi_zz.vtu` |
 | `jvec.vtu`, `divj.vtu` | as today | same |
 
+A `cdens` run on a grid read from a file writes `jvec.vtu` whenever the mesh
+is there, so the new mode produces it too: the current density for the field
+of `--field`, on the same mesh. The shieldings and the magnetizability use
+the whole current density tensor and do not depend on that field. The
+command lists `jvec.vtu` with the other files and counts it in the size
+estimate **(call)**.
+
 `<N>` is the atom number without padding, for any number of atoms (today the
 names break from atom 100 on) **(M: one file per nucleus with the three
 components; file and array names fixed for the state files)**. The sum is
@@ -269,13 +282,16 @@ same binary/ascii switch.
 - `doc/visualization.rst`: the TetGen route stays described for grids of the
   user's own (`grid.1.ele` from any source is still read), with a pointer to
   the new mode for numgrid grids.
-- `doc/installation.rst` and `requirements.txt`: numgrid and SciPy as
-  optional, needed by `--mode shielding` only.
+- `doc/installation.rst` and `requirements.txt`: numgrid (version 2 or later:
+  the `atom_grid` interface `mk_grid.py` uses) and SciPy as optional, needed
+  by `--mode shielding` only.
 
 ### Tests
 
 - `test/benzene/magnetizability`: unchanged input and reference; must still
   pass (anti-goal: the numbers do not change).
+- `test/c4h4/read-grid` compares a text `jvec.vtu` with its reference: its
+  input gets `vtu_format=ascii`, the reference stays.
 - New runtest cases on the same grid files: `nuclei=[1, 7]` (only those two
   printed, same values as in the full reference), `shielding=off`,
   `magnetizability=off`, and a missing `nelpts.info` (error message, non-zero
