@@ -32,6 +32,8 @@ the shielding densities as one .vtu file per nucleus for ParaView (directory
 shielding). It needs the Python packages numgrid and scipy, takes the
 molecule from MOL, and has the options --no-shielding, --no-magnetizability,
 --no-vtu, --vtu-format, --field, --angular, --radial-precision, --grid-from.
+--anapole adds the anapole magnetizability and its density (anapole.vtu);
+--anapole-origin X Y Z sets its origin (bohr).
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
@@ -1142,7 +1144,7 @@ Essential {{
 
 Properties {{
     shielding={shielding}
-    magnetizability={magnetizability}{nuclei}
+    magnetizability={magnetizability}{nuclei}{anapole}
 }}
 """
 
@@ -1340,11 +1342,28 @@ def vtu_size(npoints, ncells, narrays, ncomp, ascii):
 def read_shieldings(path):
     """the shieldings (ppm) of each nucleus and the magnetizability from the
     GIMIC output"""
-    sig, chi, atom, block = {}, {}, None, None
+    sig, chi, ana, atom, block = {}, {}, {}, None, None
     with open(path) as f:
         for l in f:
             w = l.split()
-            if len(w) == 2 and w[0] == 'atom' and w[1].isdigit() and not l.startswith('atom'):
+            if l.strip() == 'anapole magnetizability in au':
+                block, atom = ana, None
+                ana['tensor'] = []
+            elif block is ana:
+                t = l.strip()
+                if t.startswith('origin (bohr):'):
+                    ana['origin'] = [float(x) for x in w[-3:]]
+                elif t.startswith('a row'):
+                    ana['tensor'].append([float(x) for x in w[-3:]])
+                elif t.startswith('isotropic anapole magnetizability'):
+                    ana['si' if 'au' in ana else 'au'] = float(w[-1])
+                elif t.startswith('positive contribution'):
+                    ana['positive'] = float(w[-1])
+                elif t.startswith('negative contribution'):
+                    ana['negative'] = float(w[-1])
+                elif t.startswith('change with the origin'):
+                    ana['origin_change'] = float(w[-1])
+            elif len(w) == 2 and w[0] == 'atom' and w[1].isdigit() and not l.startswith('atom'):
                 atom = int(w[1])
                 sig[atom] = {}
                 block = sig[atom]
@@ -1363,10 +1382,10 @@ def read_shieldings(path):
                 block['si_positive' if 'si' in block else 'positive'] = float(w[-1])
             elif l.strip().startswith('negative contribution'):
                 block['si_negative' if 'si' in block else 'negative'] = float(w[-1])
-    return sig, chi
+    return sig, chi, ana
 
 
-def shielding_table(batoms, sig, chi):
+def shielding_table(batoms, sig, chi, ana=None):
     out = []
     if sig:
         out.append('Shieldings (ppm)')
@@ -1386,6 +1405,18 @@ def shielding_table(batoms, sig, chi):
         out.append('%20s %14.6f %14.6f %14.6f' % ('a.u.', chi['au'], chi['positive'], chi['negative']))
         out.append('%20s %14.6e %14.6e %14.6e' % ('SI (J/T^2)', chi['si'], chi['si_positive'], chi['si_negative']))
         out.append('  diagonal (a.u.): chi_xx %.6f  chi_yy %.6f  chi_zz %.6f' % (chi['chi_xx'], chi['chi_yy'], chi['chi_zz']))
+    if ana:
+        if out:
+            out.append('')
+        out.append('Anapole magnetizability (a.u.), origin %.6f %.6f %.6f bohr' % tuple(ana['origin']))
+        out.append('  row: component of the anapole moment, column: direction of the magnetic field')
+        for row in ana['tensor']:
+            out.append('  %14.6f %14.6f %14.6f' % tuple(row))
+        out.append('%20s %14s %14s %14s' % ('', 'isotropic', 'positive', 'negative'))
+        out.append('%20s %14.6f %14.6f %14.6f' % ('a.u.', ana['au'], ana['positive'], ana['negative']))
+        out.append('%20s %14.6e' % ('SI (J T^-2 m)', ana['si']))
+        out.append('  the isotropic value changes by %.2e a.u. when the origin is moved by (1,1,1) bohr;' % ana['origin_change'])
+        out.append('  this should be small compared to the value itself (conservation of the current)')
     return out
 
 
@@ -1410,8 +1441,10 @@ def main_shielding(args, ask, rec):
 
     p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
     p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
-    if not p['shielding'] and not p['magnetizability']:
-        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute')
+    p['anapole'] = True if args.anapole or args.anapole_origin else setting('anapole', None, False)
+    p['anapole_origin'] = setting('anapole_origin', args.anapole_origin, None)
+    if not p['shielding'] and not p['magnetizability'] and not p['anapole']:
+        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute (add --anapole?)')
 
     # the nuclei
     def nuclei(text):
@@ -1518,7 +1551,9 @@ def main_shielding(args, ask, rec):
                                   bx=B[0], by=B[1], bz=B[2], vtu_format=p['vtu_format'],
                                   shielding='on' if p['shielding'] else 'off',
                                   magnetizability='on' if p['magnetizability'] else 'off',
-                                  nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '')
+                                  nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '',
+                                  anapole=('\n    anapole=on' + ('\n    anapole_origin=[%s]' % ', '.join(repr(float(x)) for x in p['anapole_origin'])
+                                                                 if p['anapole_origin'] else '')) if p['anapole'] else '')
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1542,10 +1577,14 @@ def main_shielding(args, ask, rec):
         one = vtu_size(npts, ncells, 3, 1, ascii)
         files = ['sigma%d.vtu' % k for k in chosen] + (['intchi.vtu'] if p['magnetizability'] else [])
         total = one * len(files) + vtu_size(npts, ncells, 1, 3, ascii)
+        if p['anapole']:
+            total += vtu_size(npts, ncells, 4, 1, ascii)
         print('  .vtu files (%s): %s%s and jvec.vtu, about %s each, %s in all'
               % (p['vtu_format'], '%d sigma<N>.vtu' % len(chosen) if chosen else '',
                  (', ' if chosen else '') + 'intchi.vtu' if p['magnetizability'] else '',
                  size_string(one), size_string(total)))
+        if p['anapole']:
+            print('  and anapole.vtu, about %s' % size_string(vtu_size(npts, ncells, 4, 1, ascii)))
     else:
         print('  No mesh (--no-vtu): GIMIC writes no .vtu files')
 
@@ -1559,14 +1598,15 @@ def main_shielding(args, ask, rec):
         print('Grid, input and settings.json written; not running (--dry-run)')
         return
     if not run_gimic(args, ask, p, dirname,
-                     result='grep -E "^ atom  |shielding constant|isotropic magnetizability" gimic.out; ls -l *.vtu 2>/dev/null'):
+                     result='grep -E "^ atom  |shielding constant|isotropic magnetizability|isotropic anapole" gimic.out; ls -l *.vtu 2>/dev/null'):
         return
-    sig, chi = read_shieldings(os.path.join(dirname, 'gimic.out'))
-    if (p['shielding'] and sorted(sig) != chosen) or (p['magnetizability'] and 'si' not in chi):
+    sig, chi, ana = read_shieldings(os.path.join(dirname, 'gimic.out'))
+    if (p['shielding'] and sorted(sig) != chosen) or (p['magnetizability'] and 'si' not in chi) \
+            or (p['anapole'] and ('si' not in ana or len(ana.get('tensor', [])) != 3)):
         with open(os.path.join(dirname, 'gimic.out')) as f:
             sys.stdout.write(''.join(f.readlines()[-15:]))
         sys.exit('GIMIC did not print the properties: see %s/gimic.out' % dirname)
-    table = shielding_table(batoms, sig, chi)
+    table = shielding_table(batoms, sig, chi, ana)
     print('\n' + '\n'.join(table))
     with open(os.path.join(dirname, 'shieldings.txt'), 'w') as f:
         f.write('\n'.join(table) + '\n')
@@ -1577,6 +1617,9 @@ def main_shielding(args, ask, rec):
     if made:
         print('In ParaView open %s/sigma<N>.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are sigma_xx,' % (dirname, dirname))
         print('sigma_yy and sigma_zz (ppm per bohr^3); the shielding density is their sum divided by 3.')
+        if p['anapole']:
+            print('%s/anapole.vtu has the arrays anapole (density of the isotropic anapole magnetizability) and' % dirname)
+            print('anapole_xx, anapole_yy, anapole_zz (densities of the diagonal elements), in a.u. per bohr^3.')
     elif p['vtu']:
         sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
@@ -1611,6 +1654,9 @@ def parse_args():
     ap.add_argument('--nuclei', nargs='+', metavar='N', help='shielding: the nuclei whose shieldings are computed (atom numbers as in MOL) [all]')
     ap.add_argument('--no-shielding', action='store_true', help='shielding: do not compute the shieldings')
     ap.add_argument('--no-magnetizability', action='store_true', help='shielding: do not compute the magnetizability')
+    ap.add_argument('--anapole', action='store_true', help='shielding: also compute the anapole magnetizability (anapole.vtu)')
+    ap.add_argument('--anapole-origin', nargs=3, type=float, metavar='C',
+                    help='shielding: origin for the anapole magnetizability in bohr [centre of the nuclei]; implies --anapole')
     ap.add_argument('--no-vtu', action='store_true', help='shielding: no mesh, so that GIMIC writes no .vtu files')
     ap.add_argument('--vtu-format', choices=['binary', 'ascii'], help='shielding: format of the .vtu files [binary]')
     ap.add_argument('--angular', nargs=2, type=int, metavar=('MIN', 'MAX'), help='shielding: fewest and most angular grid points per shell [86 302]')

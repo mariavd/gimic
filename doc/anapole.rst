@@ -30,10 +30,20 @@ moment :math:`\frac{1}{10}\int [(\mathbf{r}\cdot\mathbf{J})\mathbf{r} -
 Running the calculation
 -----------------------
 
+With ``gimic-prepare`` (see :doc:`scripts`) one command in the directory
+with ``MOL`` and ``XDENS`` builds the grid and the mesh, runs GIMIC and
+prints the tensor::
+
+    gimic-prepare --mode shielding --anapole --threads 8 --yes
+
+``--anapole-origin X Y Z`` sets the point from which **r** is measured, in
+bohr; the default is the centre of the nuclei (the mean of their
+positions). ``--no-shielding --no-magnetizability`` leave only the anapole
+magnetizability.
+
 The integration uses the same numgrid grid as the shielding constants and
-the magnetizability, which ``gimic-prepare --mode shielding`` writes (see
-:doc:`scripts`). In addition to ``prop=on``, set ``anapole=on`` in the
-``Properties`` section::
+the magnetizability. In a hand-written input, set ``anapole=on`` in the
+``Properties`` section in addition to ``prop=on``::
 
     Essential {
         prop=on
@@ -43,11 +53,6 @@ the magnetizability, which ``gimic-prepare --mode shielding`` writes (see
         anapole=on
         # anapole_origin=[0.0, 0.0, 0.0]
     }
-
-``anapole_origin`` is the point from which **r** is measured, in bohr. The
-default is the centre of the nuclei (the mean of their positions).
-``shielding=off`` and ``magnetizability=off`` leave only the anapole
-magnetizability.
 
 Output
 ------

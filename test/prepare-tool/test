@@ -229,6 +229,36 @@ rh = {int(l.split()[0]): [float(x) for x in l.split()[2:]] for l in th.splitline
 if rh != {7: rows[7]} or 'Magnetizability' in th:
     sys.exit('--grid-from --nuclei 7 --no-magnetizability: table\n%s' % th)
 
+# the anapole magnetizability alone, on the grid and the mesh of the first
+# run: benzene has a centre of inversion, so the tensor is zero at the default
+# origin, and a(2,3) = chi_zz/2 = -10.42 with the origin moved by 1 bohr along x
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'A', '--no-shielding', '--no-magnetizability', '--anapole-origin', '1', '0', '0', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode shielding --anapole-origin failed')
+da = os.path.join(a.work_dir, 'shielding_A')
+with open(os.path.join(da, 'settings.json')) as f:
+    reca = json.load(f)
+if reca['anapole'] is not True or reca['anapole_origin'] != [1.0, 0.0, 0.0]:
+    sys.exit('settings.json of the anapole run: %s' % reca)
+with open(os.path.join(da, 'shieldings.txt')) as f:
+    ta = f.read()
+if 'Anapole magnetizability' not in ta or 'Shieldings' in ta or 'Magnetizability\n' in ta:
+    sys.exit('--anapole-origin: table\n%s' % ta)
+tens = [[float(x) for x in l.split()] for l in ta.splitlines()[2:5]]
+if abs(tens[1][2] + 10.42) > 0.15 or abs(tens[2][1] - 3.61) > 0.15 or abs(tens[0][0]) > 1e-6:  # coarse grid
+    sys.exit('anapole tensor of benzene at (1,0,0): %s' % tens)
+if sorted(n for n in os.listdir(da) if n.endswith('.vtu')) != ['anapole.vtu', 'jvec.vtu']:
+    sys.exit('the anapole run should write anapole.vtu and jvec.vtu: %s' % sorted(os.listdir(da)))
+with open(os.path.join(da, 'anapole.vtu'), 'rb') as f:
+    head = f.read(1500)
+for word in (b'Name="anapole"', b'Name="anapole_xx"', b'Name="anapole_yy"', b'Name="anapole_zz"'):
+    if word not in head:
+        sys.exit('anapole.vtu: %s not in the header' % word.decode())
+
 # what the mode refuses
 for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),
                     (['--nuclei', '13'], 'between 1 and 12'), (['--openshell'], 'open-shell')):

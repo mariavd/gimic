@@ -386,6 +386,11 @@ Options, each with its default:
     of ``MOL``. Default: all. This is asked for when not given.
 ``--no-shielding``, ``--no-magnetizability``
     Leave out one of the two parts. Both are computed by default.
+``--anapole``, ``--anapole-origin X Y Z``
+    Also compute the anapole magnetizability and write its density to
+    ``anapole.vtu`` (see :doc:`anapole`). The origin is given in bohr and
+    defaults to the centre of the nuclei; giving it implies ``--anapole``.
+
 ``--no-vtu``
     Do not build the mesh. GIMIC then writes no ``.vtu`` files, only the
     numbers. Asked for when not given.
