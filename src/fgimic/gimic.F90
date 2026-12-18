@@ -122,6 +122,17 @@ contains
         call getkw(input, 'Essential.acid', settings%acid)
         call getkw(input, 'Essential.jmod', settings%jmod)
         call getkw(input, 'Essential.prop', settings%prop)
+        call getkw(input, 'Essential.anapole', settings%anapole)
+        settings%anapole_origin_set = &
+            keyword_is_set(input, 'Essential.anapole_origin')
+        if (settings%anapole_origin_set) then
+            call getkw(input, 'Essential.anapole_origin', &
+                settings%anapole_origin)
+        end if
+        if (settings%anapole .and. .not.settings%prop) then
+            call msg_warn('anapole=on needs prop=on and a numgrid grid, &
+                &skipped')
+        end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
         call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)

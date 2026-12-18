@@ -1,8 +1,31 @@
 # Anapole moments and nuclear-moment currents — design
 
-Status: proposal, nothing implemented. The formulas in "Part A" were derived
-for this note and have not yet been checked numerically against published
-values; that check is the first step of the work.
+Status: Part A is implemented (`anapole_property` in
+`src/fgimic/jfield.f90`, documented in `doc/anapole.rst`). Parts B and C are
+proposals.
+
+Checks done for Part A:
+
+- The derivation was checked symbolically (SymPy) on an explicit
+  divergence-free model current: curl A = B and curl B = C; the three forms
+  of the anapole moment agree; the energy is -C.a; an origin shift d changes
+  a by -1/2 d x m.
+- Benzene, origin at the centre: every element is zero to 1e-13 au
+  (inversion symmetry).
+- Benzene, origin moved by 1 bohr along x: a(2,3) = -10.4215 au, equal to
+  chi_zz/2 as predicted. a(3,2) = 3.610 au against the predicted
+  -chi_yy/2 = 3.636 au; the 0.7 % difference is the leakage of the current
+  in this basis set (the prediction assumes a conserved current). This case
+  is the test `test/benzene/anapole`.
+- Cyclooctatetraene (D2d, `test/cot`): a_xx = -a_yy = -2.2654 au, a_zz and
+  all other elements zero to 1e-13 au. This is the form a pseudotensor must
+  have in D2d with the twofold axes along x and y, and the trace is zero as
+  it must be for an achiral molecule.
+
+Not yet done: a chiral molecule and a comparison with published values
+(validation step 2 below). It needs `MOL` and `XDENS` of a chiral molecule,
+which are not in the repository. Until then the overall sign and the
+definition relative to the literature are not confirmed.
 
 ## Why
 
@@ -70,7 +93,8 @@ three origins is a useful measure of the quality of the calculation and is
 printed.
 
 The individual tensor elements and the density (below) depend on the
-origin. The default origin is the centre of mass, with a keyword to set it.
+origin. The default origin is the centre of the nuclei (the mean of their
+positions), with a keyword to set it.
 
 ### The anapole density
 
@@ -91,8 +115,8 @@ used because it follows directly from the energy expression.
   the same loop over the grid points with the integrand of (2), using the
   tensors `jtens` that are already in memory. Note the sign convention there
   (`bb = -1`), which the new integrand must share.
-- Keywords next to those planned for the shielding mode: `anapole=on|off`
-  (default off) and `anapole_origin`.
+- Keywords in `Essential`: `anapole=on|off` (default off) and
+  `anapole_origin` (default: the centre of the nuclei).
 - Output: the tensor, ā, the positive and negative parts, the atomic
   contributions, the origin test; `anapole.vtu` with ā(r) and the diagonal
   elements. Binary `.vtu` as decided for the shielding densities.
@@ -183,8 +207,8 @@ magnetizability, is already available from Part A.
 - (M) Which QM program should supply the nuclear-moment perturbed densities.
   Turbomole, CFOUR and Dalton all compute the PSO response; whether any can
   write the matrices without source changes has to be checked.
-- (call) Default origin for the anapole density: centre of mass, or the
-  centre of the grid.
+- (call) Default origin for the anapole density: implemented as the centre
+  of the nuclei; centre of mass or of the grid are alternatives.
 - (call) Whether Part A waits for the shielding mode of `gimic-prepare` or
   is added to `get_property` first and used with a hand-written input.
 

@@ -78,6 +78,8 @@ def parse_keywords(args):
     ess.add_kw('acid', 'BOOL', (False,))
     ess.add_kw('jmod', 'BOOL', (False,))
     ess.add_kw('prop', 'BOOL', (False,))
+    ess.add_kw('anapole', 'BOOL', (False,))
+    ess.add_kw('anapole_origin', 'DBL_ARRAY', 3)
     ess.add_kw('tropicity', 'BOOL', (False,))
 
     trop=getkw.Section('Tropicity')

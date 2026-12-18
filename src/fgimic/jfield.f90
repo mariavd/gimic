@@ -1118,6 +1118,11 @@ contains
         end if 
 
 
+        if (settings%anapole) then
+          call anapole_property(this, grd, wg, coord, nelpts, &
+                                elements_exists, cells)
+        end if
+
         ! clean up
         deallocate(wg, coord, nelpts)
         deallocate(intchi, pdata, intsigma)
@@ -1125,6 +1130,140 @@ contains
           deallocate(cells)
         end if 
 
+    end subroutine
+
+    ! The anapole magnetizability a, the anapole (toroidal) moment induced
+    ! by a uniform magnetic field: a_ind = a B, with
+    !
+    !    a(alpha,beta) = 1/6 int [ r x (r x J^B_beta(r)) ]_alpha d^3r
+    !
+    ! r is taken from the origin Essential.anapole_origin (default: the
+    ! centre of the nuclei). The same tensor gives the magnetic moment
+    ! induced by a field with a curl. See doc/anapole.rst.
+    !
+    ! The sign convention of the current is that of the magnetizability
+    ! above (the tensor is contracted with -B).
+    !
+    ! The isotropic value, tr(a)/3, does not depend on the origin when the
+    ! current is conserved, and is zero for achiral molecules. It is
+    ! evaluated a second time with the origin moved by (1,1,1) bohr; the
+    ! difference measures how well the current is conserved on this grid
+    ! and in this basis set.
+    subroutine anapole_property(this, grd, wg, coord, nelpts, &
+            elements_exists, cells)
+        use vtkplot_module
+        type(jfield_t) :: this
+        real(DP), dimension(:,:), intent(in) :: grd, coord
+        real(DP), dimension(:), intent(in) :: wg
+        integer(int32), dimension(:,:), intent(in) :: nelpts
+        logical, intent(in) :: elements_exists
+        integer(int32), allocatable, intent(in) :: cells(:,:)
+
+        real(DP), dimension(:,:), pointer :: jtens
+        real(DP), allocatable :: dens(:,:), iso(:), acont(:,:)
+        real(DP), dimension(3,3) :: a, ashift, t
+        real(DP), dimension(3) :: r0, r, jv, v
+        real(DP) :: aiso, aiso_shift, apos, aneg, x
+        integer :: i, b, npts, natoms, iatom, last
+        ! e^2 a0^3 / m_e in J T^-2 m
+        real(DP), parameter :: fac_au2si = 7.89104d-29*5.29177210903d-11
+        real(DP), dimension(3), parameter :: shift = (/1.d0, 1.d0, 1.d0/)
+
+        jtens => this%tens
+        npts = size(wg)
+        natoms = size(coord, 1)
+
+        if (settings%anapole_origin_set) then
+          r0 = settings%anapole_origin
+        else
+          r0 = sum(coord, 1)/dble(natoms)
+        end if
+
+        allocate(dens(npts,3), iso(npts), acont(natoms,3))
+        a = 0.d0
+        ashift = 0.d0
+        apos = 0.d0
+        aneg = 0.d0
+        acont = 0.d0
+        iatom = 1
+        last = nelpts(1,2)
+        do i=1, npts
+          do while (i > last .and. iatom < natoms)
+            iatom = iatom + 1
+            last = last + nelpts(iatom,2)
+          end do
+          t = reshape(jtens(:,i), (/3,3/))
+          do b=1, 3
+            jv = -t(:,b)
+            r = grd(i,:) - r0
+            v = cross3(r, cross3(r, jv))/6.d0
+            a(:,b) = a(:,b) + wg(i)*v
+            dens(i,b) = v(b)
+            r = r - shift
+            ashift(:,b) = ashift(:,b) + wg(i)*cross3(r, cross3(r, jv))/6.d0
+          end do
+          iso(i) = (dens(i,1) + dens(i,2) + dens(i,3))/3.d0
+          x = wg(i)*iso(i)
+          acont(iatom,1) = acont(iatom,1) + x
+          if (x >= 0.d0) then
+            apos = apos + x
+            acont(iatom,2) = acont(iatom,2) + x
+          else
+            aneg = aneg + x
+            acont(iatom,3) = acont(iatom,3) + x
+          end if
+        end do
+        aiso = (a(1,1) + a(2,2) + a(3,3))/3.d0
+        aiso_shift = (ashift(1,1) + ashift(2,2) + ashift(3,3))/3.d0
+
+        write(*,*) ""
+        write(*,*) "anapole magnetizability in au"
+        write(*,"(X,A,3F14.8)") "origin (bohr): ", r0
+        write(*,*) "tensor a(alpha,beta): row = component of the anapole,"
+        write(*,*) "column = direction of the magnetic field"
+        do i=1, 3
+          write(*,"(X,A9,I1,3ES18.8)") "a row ", i, a(i,:)
+        end do
+        write(*,*) ""
+        write(*,"(X,A38,2X,ES16.8)") "isotropic anapole magnetizability = ", aiso
+        write(*,"(X,A38,2X,ES16.8)") "positive contribution             = ", apos
+        write(*,"(X,A38,2X,ES16.8)") "negative contribution             = ", aneg
+        write(*,"(X,A38,2X,ES16.8)") "origin moved by (1,1,1) bohr      = ", aiso_shift
+        write(*,"(X,A38,2X,ES16.8)") "change with the origin            = ", &
+            aiso_shift - aiso
+        write(*,*) ""
+        write(*,*) "in SI units J T^-2 m"
+        write(*,*) "conversion factor: 4.17576*10^-39 J T^-2 m "
+        write(*,"(X,A38,2X,E16.8)") "isotropic anapole magnetizability = ", &
+            aiso*fac_au2si
+        write(*,*) ""
+        write(*,*) "anapole atom contributions, total, positive, negative"
+        do i=1, natoms
+          write(*,"(A5,I5,3ES16.6)") "atom ", i, acont(i,:)
+        end do
+        write(*,"(A10,3ES16.6)") "sum ", sum(acont(:,1)), sum(acont(:,2)), &
+            sum(acont(:,3))
+        write(*,*) "****************************************************"
+
+        if (elements_exists) then
+          call write_vtk_scalar_unstructuredgrid("anapole.vtu", &
+              this%grid%xdata, iso, cells)
+          call write_vtk_scalar_unstructuredgrid("anapole_xx.vtu", &
+              this%grid%xdata, dens(:,1), cells)
+          call write_vtk_scalar_unstructuredgrid("anapole_yy.vtu", &
+              this%grid%xdata, dens(:,2), cells)
+          call write_vtk_scalar_unstructuredgrid("anapole_zz.vtu", &
+              this%grid%xdata, dens(:,3), cells)
+        end if
+        deallocate(dens, iso, acont)
+    contains
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
     end subroutine
 end module
 
