@@ -71,11 +71,31 @@ def _gen_vind(mf, mo_coeff, mo_occ):
     return vind
 
 
+def _patch_vxc_giao():
+    """pyscf-properties 0.1.0 asks the grid loop for min(block, ngrids) points
+    per block, which recent PySCF versions reject unless it is a multiple of
+    their block size (AssertionError in block_loop, for small molecules).
+    Limit the memory it sees so that it picks a multiple below ngrids."""
+    import pyscf.prop.nmr.rks as nmr_rks
+    from pyscf.dft import numint
+    if getattr(nmr_rks.get_vxc_giao, '_pyscf2gimic', False):
+        return
+    orig = nmr_rks.get_vxc_giao
+
+    def get_vxc_giao(ni, mol, grids, xc_code, dms, max_memory=2000, verbose=None):
+        nblk = max(1, len(grids.weights) // numint.BLKSIZE)
+        limit = (nblk + 0.5) * numint.BLKSIZE * 12 * 8 * mol.nao / 1e6
+        return orig(ni, mol, grids, xc_code, dms, min(max_memory, limit), verbose)
+    get_vxc_giao._pyscf2gimic = True
+    nmr_rks.get_vxc_giao = get_vxc_giao
+
+
 def solve_giao_response(mf):
     """First-order GIAO MO coefficients mo10, shape (3, nmo, nocc)."""
     from pyscf.prop import nmr
     import pyscf.prop.nmr.rhf as nmr_rhf
     nmr_rhf.gen_vind = _gen_vind
+    _patch_vxc_giao()
     if isinstance(mf, dft.rks.KohnShamDFT):
         nmrobj = nmr.RKS(mf)
     else:
@@ -164,38 +184,97 @@ def write_xdens(dms, path):
             f.write("\n")
 
 
-def write_gimic(mf, mo10, outdir='.'):
-    """Write MOL and XDENS from a converged closed-shell SCF and its GIAO response."""
-    if not isinstance(mf, scf.hf.RHF) or isinstance(mf, scf.rohf.ROHF):
-        raise NotImplementedError('pyscf2gimic handles closed-shell RHF/RKS only')
+def _to_gimic(mf):
+    """Returns (mol_cart, blocks, f) where f maps an AO matrix of mf.mol to
+    GIMIC's Cartesian basis, order and normalisation."""
     mol = mf.mol
-    d0 = mf.make_rdm1()
-    d1 = perturbed_densities(mf, mo10)
+    c = None
     if not mol.cart:
         c = mol.cart2sph_coeff()            # chi_sph = chi_cart @ c
-        d0 = c @ d0 @ c.T
-        d1 = np.array([c @ x @ c.T for x in d1])
         mol = mol.copy()
         mol.cart = True
         mol.build(False, False)
     blocks = _shells(mol)
     order, scale = _gimic_order_and_scale(mol, blocks)
 
-    def to_gimic(d):
+    def f(d):
+        if c is not None:
+            d = c @ d @ c.T
         return (d / np.outer(scale, scale))[np.ix_(order, order)]
+    return mol, blocks, f
+
+
+def _check_closed_shell(mf):
+    if not isinstance(mf, scf.hf.RHF) or isinstance(mf, scf.rohf.ROHF):
+        raise NotImplementedError('pyscf2gimic handles closed-shell RHF/RKS only')
+    if not mf.converged:
+        raise RuntimeError('SCF not converged')
+
+
+def write_gimic(mf, mo10, outdir='.'):
+    """Write MOL and XDENS from a converged closed-shell SCF and its GIAO response."""
+    _check_closed_shell(mf)
+    mol, blocks, f = _to_gimic(mf)
     # GIMIC's perturbed densities are -2 times PySCF's dD/dB (same as the
     # factor 2 that Gaussian2gimic applies to Gaussian's P1, opposite sign)
-    dms = [to_gimic(d0)] + [-2.0 * to_gimic(x) for x in d1]
+    dms = [f(mf.make_rdm1())] + [-2.0 * f(x) for x in perturbed_densities(mf, mo10)]
     os.makedirs(outdir, exist_ok=True)
     write_mol(mol, blocks, os.path.join(outdir, 'MOL'))
     write_xdens(dms, os.path.join(outdir, 'XDENS'))
 
 
-def run(mf, outdir='.'):
-    """Solve the GIAO response of a converged SCF and write MOL and XDENS."""
-    if not mf.converged:
-        raise RuntimeError('SCF not converged')
+def nuclear_perturbed_densities(mf, atoms):
+    """Response of the density to the magnetic moments of the nuclei `atoms`
+    (0-based): the paramagnetic spin-orbit (PSO) perturbation
+    (r_K x p) / r_K^3, without the factor alpha^2. Returns an array
+    (len(atoms), 3, nao, nao) in the convention of perturbed_densities().
+
+    The PSO operator needs no London orbitals, so the result does not depend
+    on a gauge origin."""
+    from pyscf.prop import ssc
+    from pyscf.prop.ssc import rhf as ssc_rhf
+    if isinstance(mf, dft.rks.KohnShamDFT):
+        sscobj = ssc.RKS(mf)
+    else:
+        sscobj = ssc.RHF(mf)
+    sscobj.cphf = True
+    occ = mf.mo_occ > 0
+    c = mf.mo_coeff
+    co, cv = c[:, occ], c[:, ~occ]
+    h1 = np.asarray(ssc_rhf.make_h1_pso(mf.mol, c, mf.mo_occ, list(atoms)))
+    mo1, _ = ssc_rhf.solve_mo1(sscobj, h1=h1)
+    mo1 = np.asarray(mo1).reshape(len(atoms), 3, cv.shape[1], co.shape[1])
+    d = np.einsum('pa,kxai,qi->kxpq', cv, mo1 * 2, co)
+    return d - d.transpose(0, 1, 3, 2)
+
+
+def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
+    """Write MOL and the densities for currents induced by nuclear magnetic
+    moments: a line with the number of nuclei, a line with their indices
+    (1-based, the order of MOL), then the density matrix and three perturbed
+    density matrices (m_x, m_y, m_z) per nucleus, each as in XDENS."""
+    _check_closed_shell(mf)
+    mol, blocks, f = _to_gimic(mf)
+    d1 = nuclear_perturbed_densities(mf, atoms)
+    dms = [f(mf.make_rdm1())] + [-2.0 * f(x) for k in range(len(atoms)) for x in d1[k]]
+    os.makedirs(outdir, exist_ok=True)
+    write_mol(mol, blocks, os.path.join(outdir, 'MOL'))
+    path = os.path.join(outdir, fname)
+    write_xdens(dms, path)
+    with open(path) as fh:
+        body = fh.read()
+    with open(path, 'w') as fh:
+        fh.write('%d\n%s\n' % (len(atoms), ' '.join(str(a + 1) for a in atoms)))
+        fh.write(body)
+
+
+def run(mf, outdir='.', nuclei=None):
+    """Solve the GIAO response of a converged SCF and write MOL and XDENS;
+    with nuclei (0-based indices) also XDENS_NUC."""
+    _check_closed_shell(mf)
     write_gimic(mf, solve_giao_response(mf), outdir)
+    if nuclei:
+        write_gimic_nuclear(mf, nuclei, outdir)
 
 
 def main():
@@ -206,6 +285,8 @@ def main():
     p.add_argument('--hf', action='store_true', help='Hartree-Fock instead of DFT')
     p.add_argument('--charge', type=int, default=0)
     p.add_argument('--cart', action='store_true', help='Cartesian basis functions')
+    p.add_argument('--nuclei', default='', help='atoms (numbers as in the xyz file, e.g. 1,4 or all) '
+                   'for which to write the densities induced by the nuclear magnetic moment')
     p.add_argument('-o', '--outdir', default='.')
     a = p.parse_args()
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, cart=a.cart, verbose=4)
@@ -218,7 +299,13 @@ def main():
         mf.xc = a.xc
     mf.conv_tol = 1e-10
     mf.kernel()
-    run(mf, a.outdir)
+    if a.nuclei == 'all':
+        nuclei = list(range(mol.natm))
+    else:
+        nuclei = [int(x) - 1 for x in a.nuclei.split(',') if x]
+    run(mf, a.outdir, nuclei)
+    if nuclei:
+        print(f'Wrote {os.path.join(a.outdir, "XDENS_NUC")} for {len(nuclei)} nuclei')
     print(f'Wrote {os.path.join(a.outdir, "MOL")} and {os.path.join(a.outdir, "XDENS")}')
 
 

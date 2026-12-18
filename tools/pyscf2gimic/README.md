@@ -14,6 +14,29 @@ The geometry is read in Ångström. From Python, after a converged SCF:
     import pyscf2gimic
     pyscf2gimic.run(mf, outdir='.')
 
+## Currents induced by a nuclear magnetic moment
+
+    pyscf2gimic.py molecule.xyz --basis def2-tzvp --xc b3lyp --nuclei 1,4
+    pyscf2gimic.py molecule.xyz --basis def2-tzvp --xc b3lyp --nuclei all
+
+writes in addition `XDENS_NUC`, the response of the density to the magnetic
+moments of the listed nuclei (the paramagnetic spin-orbit perturbation
+(r_K x p)/r_K^3 of spin-spin coupling theory, from PySCF's `ssc` module).
+From Python: `pyscf2gimic.run(mf, nuclei=[0, 3])` (0-based).
+
+Layout of `XDENS_NUC`: a line with the number of nuclei, a line with their
+indices (1-based, the order of `MOL`), then the density matrix and three
+perturbed density matrices (m_x, m_y, m_z) per nucleus, each written as in
+`XDENS`. The densities are per unit of (r_K x p)/r_K^3, without the factor
+alpha^2, in the same convention as the field-perturbed ones (-2 times
+PySCF's). No London orbitals are involved, so there is no gauge origin.
+
+GIMIC does not read this file yet (see doc/inhomogeneous-field-design.md,
+Part B). `check_nuclear.py` verifies the file by reciprocity: contracted
+with the orbital Zeeman operator it gives the paramagnetic shielding tensor
+of the nucleus for a common gauge origin, which PySCF computes independently
+from the field response. Agreement for HF and B3LYP: 1e-7 or better.
+
 ## Scope
 
 - Closed-shell RHF and RKS (pure and hybrid functionals). Open-shell (UHF/UKS)
@@ -34,8 +57,9 @@ The geometry is read in Ångström. From Python, after a converged SCF:
   turbo2gimic does. Older GIMIC versions read that line in fixed columns
   (coordinates from column 5) and silently misread other layouts.
 - `pyscf-properties` 0.1.0 fails with recent PySCF versions in the GIAO
-  response (`cannot reshape array`); the script replaces the routine that
-  breaks.
+  response (`cannot reshape array` in the CPHF solver, and an
+  `AssertionError` in the DFT grid loop for small molecules); the script
+  works around both.
 
 ## Validation
 
