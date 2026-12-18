@@ -28,6 +28,10 @@ module settings_module
         logical :: acid=.false.
         logical :: jmod=.false.
         logical :: prop=.false.
+        ! anapole magnetizability with prop=on, see anapole_property
+        logical :: anapole=.false.
+        logical :: anapole_origin_set=.false.
+        real(DP), dimension(3) :: anapole_origin=0.d0
         ! streamline tracing for the tropicity, see tropicity_module
         logical :: tropicity=.false.
         real(DP) :: trop_step=0.5d0      ! largest step along the streamline (bohr)
@@ -42,8 +46,17 @@ module settings_module
         integer(I4), dimension(2) :: morange
         integer(I4) :: lip_order
         real(DP) :: divj_step=1.d-3
+        ! stop if tr(D S) is not a whole number (Advanced.check_electrons)
+        logical :: check_electrons=.true.
         ! .vti files as text instead of binary (Advanced.vti_format=ascii)
         logical :: vti_ascii=.false.
+        ! .vtu files as text instead of binary (Advanced.vtu_format=ascii)
+        logical :: vtu_ascii=.false.
+        ! with prop=on: what is computed (Properties section)
+        logical :: shielding=.true.
+        logical :: magnetizability=.true.
+        ! nuclei whose shieldings are computed; not allocated = all
+        integer(I4), allocatable :: nuclei(:)
     end type
 
     type(settings_t), save :: settings

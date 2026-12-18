@@ -65,6 +65,7 @@ gimic_test(open-shell/3d)
 gimic_test(open-shell/integration)
 gimic_test(benzene/skip-jmod-integration)
 gimic_test(benzene/magnetizability)
+gimic_test(benzene/anapole)
 gimic_test(benzene/tropicity-cdens)
 gimic_test(benzene/tropicity-capture)
 gimic_test(benzene/tropicity-integration)
@@ -92,6 +93,16 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/vti-binary
            --case=${PROJECT_SOURCE_DIR}/test/benzene
   )
+# the Properties keywords and the binary .vtu files; see test/properties/test
+add_test(
+  NAME
+    properties
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/properties/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/properties
+           --case=${PROJECT_SOURCE_DIR}/test/c4h4/read-grid
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)
@@ -104,3 +115,12 @@ if(ENABLE_OPENMP)
   gimic_thread_test(profile benzene/profile 1,4)
   gimic_thread_test(divj-closed-shell benzene/divj 1,4,16)
 endif()
+
+# tr(D S) must be a whole number: a MOL file with the contractions in the
+# wrong order stops the run; see test/electron-count/test
+add_test(
+  NAME electron-count
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/electron-count/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/electron-count
+  )

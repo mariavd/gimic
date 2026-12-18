@@ -1,5 +1,5 @@
-Current profiles and the 3D current density: gimic-prepare
-==========================================================
+Current profiles, the 3D current density and shielding densities: gimic-prepare
+===============================================================================
 
 Introduction
 ----------------------------
@@ -10,7 +10,9 @@ runs GIMIC or submits the job, and plots the result. Current profiles (the
 current through an integration plane resolved into thin slices) are its
 default; ``--mode integral`` integrates over the plane without slices, and
 ``--mode 3d`` computes the current density in a box around the molecule (see
-the section on the current density in 3D below). GIMIC computes all slices of a profile in
+the section on the current density in 3D below), and ``--mode shielding``
+the nuclear magnetic shieldings and the magnetizability with their spatial
+contributions (see the section on shielding densities below). GIMIC computes all slices of a profile in
 one run (keyword ``slice_thickness``, see the grids section), in parallel with
 OpenMP over the columns of the integration grid, so a profile is one
 calculation on a laptop or one batch job on a cluster.
@@ -343,6 +345,147 @@ group, the *Scaling Factor* value.
 
 The ParaView script of a profile made in the same working directory lays
 the plane and the profile over this current density (see above).
+
+Shielding densities and magnetizability
+---------------------------------------
+
+``gimic-prepare --mode shielding`` computes the nuclear magnetic shielding
+constants and the magnetizability by integrating the current density, and
+writes the integrands, the shielding densities, as ``.vtu`` files for
+ParaView::
+
+   gimic-prepare --mode shielding
+   gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
+   gimic-prepare --mode shielding --no-magnetizability --no-vtu --slurm --time 2 --submit
+   gimic-prepare --rerun shielding/settings.json --nuclei 3 --suffix C3
+
+The shielding of a nucleus is the integral over space of the current
+density induced by the field, weighted with the Biot-Savart factor
+:math:`(\mathbf{r}-\mathbf{R}_K)/|\mathbf{r}-\mathbf{R}_K|^3` of that nucleus;
+the magnetizability is the corresponding integral with
+:math:`\frac{1}{2}\mathbf{r}` in place of the Biot-Savart factor. The
+integrand shows where in the molecule the shielding comes from; see
+R. K. Jinger, H. Fliegl, R. Bast, M. Dimitrova, S. Lehtola and D. Sundholm,
+*J. Phys. Chem. A* **125**, 1778 (2021) for the shieldings and S. Lehtola,
+M. Dimitrova, H. Fliegl and D. Sundholm, *J. Chem. Theory Comput.* **17**,
+1457 (2021) for the magnetizabilities. GIMIC computes the diagonal elements
+xx, yy and zz, and from them the isotropic values.
+
+The mode needs ``MOL`` and ``XDENS`` in the working directory and two Python
+packages that the rest of GIMIC does not use, ``numgrid`` (version 2 or
+later) for the integration grid and ``scipy`` for the mesh of the ``.vtu``
+files: ``pip install numgrid scipy``. Everything about the molecule is read
+from ``MOL``, so that the atom numbers are those of GIMIC, and nothing is
+written outside the run directory. Open-shell molecules are not supported
+in this mode yet.
+
+Options, each with its default:
+
+``--nuclei N [N ...]``
+    The nuclei whose shieldings are computed, as atom numbers in the order
+    of ``MOL``. Default: all. This is asked for when not given.
+``--no-shielding``, ``--no-magnetizability``
+    Leave out one of the two parts. Both are computed by default.
+``--anapole``, ``--anapole-origin X Y Z``
+    Also compute the anapole magnetizability and write its density to
+    ``anapole.vtu`` (see :doc:`anapole`). The origin is given in bohr and
+    defaults to the centre of the nuclei; giving it implies ``--anapole``.
+
+``--no-vtu``
+    Do not build the mesh. GIMIC then writes no ``.vtu`` files, only the
+    numbers. Asked for when not given.
+``--vtu-format binary|ascii``
+    Format of the ``.vtu`` files, binary by default.
+``--field B``
+    The magnetic field, as in ``--mode 3d``; default ``0 0 -1``. Only
+    ``jvec.vtu`` depends on it: the shieldings and the magnetizability use
+    the whole current density tensor.
+``--angular MIN MAX``, ``--radial-precision X``
+    The numgrid grid: the fewest and the most angular points per radial
+    shell (default 86 and 302) and the radial precision (default 1e-12).
+``--grid-from DIR``
+    Take the grid, and its mesh if there, from the run directory of an
+    earlier ``--mode shielding`` run of the same molecule instead of making
+    it. This reuses one grid for several runs, and it helps where numgrid
+    cannot be installed: ``pip`` has ready-made numgrid packages for recent
+    Linux systems only (glibc 2.34 or later), and compiles it elsewhere,
+    for example on RHEL 8 or Rocky 8 clusters, which needs a Rust
+    toolchain. Make the grid on another machine (``--dry-run`` stops after
+    the grid and the input are written), copy the directory, and give it
+    with ``--grid-from``.
+
+``--threads``, ``--slurm``, ``--submit``, ``--time``, ``--slurm-header``,
+``--suffix``, ``--overwrite``, ``--yes``, ``--dry-run`` and ``--rerun`` work
+as in the other modes. The grid and the mesh are always made by
+``gimic-prepare`` itself, before the job; the job only runs GIMIC.
+
+**The choice of nuclei saves disk space, not time.** The run time goes into
+the current density tensor on the grid, which all nuclei share; the
+integral for one more nucleus costs next to nothing. Choosing fewer nuclei
+shortens the output and saves one ``.vtu`` file per nucleus. For benzene
+with the default grid (202 692 points, about 1.4 million tetrahedra) each
+binary file is 34 MB; the command prints the estimate for the run at hand
+before it starts.
+
+The directory ``shielding`` (``shielding_suffix`` with ``--suffix``) then
+holds:
+
+* ``shieldings.txt``: the table that is also printed: for each nucleus
+  ``sigma_xx``, ``sigma_yy``, ``sigma_zz``, the shielding constant (their
+  mean) and its positive and negative contributions in ppm, then the
+  magnetizability in atomic units and in J/T². The contributions of the
+  grid points of each atom are in ``gimic.out``.
+* ``sigma<N>.vtu``, one per chosen nucleus *N*: the integrands of
+  ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` of that nucleus as three
+  arrays of those names, in ppm per bohr³. The shielding density, whose
+  integral is the shielding constant, is their sum divided by 3.
+* ``intchi.vtu``: the integrands of the magnetizability, arrays
+  ``intchi_xx``, ``intchi_yy`` and ``intchi_zz``, in atomic units.
+* ``jvec.vtu``: the current density for the field of ``--field`` on the
+  same mesh, array ``vectors``.
+* ``mol-bohr.cml``: the molecule in bohr for ParaView.
+* ``gridfile.grd``, ``grid_w.grd``, ``nelpts.info``, ``coord.au``: the grid
+  points, their integration weights, the number of points of each atom,
+  and the nuclei; ``grid.1.ele``: the mesh.
+* ``gimic.inp``, ``gimic.out`` and ``settings.json``, the record of the
+  settings that ``--rerun`` takes.
+
+In ParaView, open ``sigma<N>.vtu`` and ``mol-bohr.cml``; both are in bohr.
+The *Calculator* filter with ``(sigma_xx + sigma_yy + sigma_zz)/3`` gives
+the shielding density, the *Contour* filter its isosurfaces and the *Slice*
+filter a cut through the molecule. The integrand grows as the inverse
+square of the distance from the nucleus, so set the range of the colour map
+by hand (for example -10 to 10) instead of taking the range of the data.
+
+**The grid points left out of the mesh.** ParaView draws contours and
+slices of values given at scattered points only on a mesh, here the
+Delaunay triangulation of the grid points by SciPy (Qhull). The numgrid
+grid has radial shells down to about 1e-6 bohr from each nucleus, on a grid
+tens of bohr across. Such points are closer together than the rounding
+error of the triangulation can tell apart, and it leaves them out of the
+mesh: for benzene about 3100 of the 202 692 points, all within 2e-5 bohr of
+a nucleus. This affects the pictures only, and there only a region far
+smaller than a contour or a slice can show:
+
+* The integration uses the grid points and their weights and never the
+  mesh. Every point is computed and integrated; the shieldings and the
+  magnetizability are the same with and without the mesh.
+* The values at the points left out are still in the ``.vtu`` files. Those
+  points are just not the corner of any tetrahedron, and the shells further
+  out close the mesh around the nucleus.
+
+``gimic-prepare`` reports the number of points left out and the largest
+distance of any of them from the nearest nucleus, and records both in
+``settings.json`` (``mesh_points_left_out`` and
+``mesh_left_out_max_distance``, in bohr). The exact number depends on the
+version of SciPy. If a point further than 0.001 bohr from every nucleus
+were left out, the command would warn that the pictures may show a gap
+there.
+
+The grid can be used without ``gimic-prepare`` too: the keywords are
+described in the Properties section of :doc:`input`. The script
+``tools/NumGrid/mk_grid.py`` is the earlier way to make the same grid
+files by hand.
 
 Some tips and advice
 -----------------------------

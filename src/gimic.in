@@ -28,7 +28,7 @@ def main():
 
     from fgimic.gimic import GimicDriver
     gimic = GimicDriver(args, inkeys)
-    gimic.run()
+    sys.exit(gimic.run())
 
 def parse_cmdline():
     parser = ArgumentParser(description="GIMIC {0}".format(version))
@@ -73,12 +73,25 @@ def parse_keywords(args):
     adv.add_kw('lip_order', 'INT', (3,))
     adv.add_kw('divj_step', 'DBL', (1.0e-3,))
     adv.add_kw('vti_format', 'STR', ('binary',))
+    adv.add_kw('vtu_format', 'STR', ('binary',))
+    adv.add_kw('check_electrons', 'BOOL', (True,))
 
     ess=getkw.Section('Essential')
     ess.add_kw('acid', 'BOOL', (False,))
     ess.add_kw('jmod', 'BOOL', (False,))
     ess.add_kw('prop', 'BOOL', (False,))
     ess.add_kw('tropicity', 'BOOL', (False,))
+
+    # with Essential.prop=on: shieldings and magnetizability on a grid read
+    # from a file (gimic-prepare --mode shielding)
+    props=getkw.Section('Properties', callback=check_properties)
+    props.add_kw('shielding', 'BOOL', (True,))
+    props.add_kw('magnetizability', 'BOOL', (True,))
+    # anapole magnetizability; the origin defaults to the centre of the nuclei
+    props.add_kw('anapole', 'BOOL', (False,))
+    props.add_kw('anapole_origin', 'DBL_ARRAY', 3)
+    # nuclei whose shieldings are computed (1-based); absent = all
+    props.add_kw('nuclei', 'INT_ARRAY', -1)
 
     trop=getkw.Section('Tropicity')
     trop.add_kw('max_step', 'DBL', (0.5,))
@@ -120,6 +133,7 @@ def parse_keywords(args):
 
     top.add_sect(adv)
     top.add_sect(ess)
+    top.add_sect(props)
     top.add_sect(trop)
     top.add_sect(grid)
 
@@ -264,10 +278,21 @@ def check_grid(grid):
             sys.exit(1)
 
 def check_advanced(adv):
-    fmt=adv.getkw('vti_format')[0]
-    if fmt.lower() not in ('binary', 'ascii'):
-        print("Error: vti_format must be binary or ascii, not '%s'" % fmt)
-        sys.exit(1)
+    for key in ('vti_format', 'vtu_format'):
+        fmt=adv.getkw(key)[0]
+        if fmt.lower() not in ('binary', 'ascii'):
+            print("Error: %s must be binary or ascii, not '%s'" % (key, fmt))
+            sys.exit(1)
+
+def check_properties(props):
+    if check_opt(props, 'nuclei'):
+        nuclei=[int(i) for i in props.getkw('nuclei')]
+        if not nuclei:
+            print("Error: Properties.nuclei: no nuclei given")
+            sys.exit(1)
+        if min(nuclei) < 1:
+            print("Error: Properties.nuclei: atom numbers start at 1, not %d" % min(nuclei))
+            sys.exit(1)
 
 def check_top(top):
     calc=top.getkw('calc')[0]
