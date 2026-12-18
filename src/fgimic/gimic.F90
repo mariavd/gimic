@@ -21,6 +21,7 @@ program gimic
     use jtensor_class
     use jfield_class
     use divj_class
+    use edens_class
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -251,7 +252,12 @@ contains
             call check_property_files(grid)
         end if
 
-        call get_magnet(grid, magnet)
+        ! the electron density needs no magnetic field
+        if (settings%calc(1:5) /= 'edens') then
+            call get_magnet(grid, magnet)
+        else
+            magnet=0.d0
+        end if
 
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation')
@@ -271,6 +277,8 @@ contains
             call run_integral()
         else if (settings%calc(1:4) == 'divj') then
             call run_divj(mol,xdens)
+        else if (settings%calc(1:5) == 'edens') then
+            call run_edens(mol,xdens)
         else
             call msg_error('gimic(): Unknown operation!')
         end if
@@ -364,6 +372,22 @@ contains
             end if
         end if
         call del_divj(dj)
+    end subroutine
+
+    subroutine run_edens(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+        type(edens_t) :: ed
+
+        call msg_out('Calculating the electron density')
+        call msg_out('*****************************************')
+        call nl
+        if (settings%dryrun) return
+
+        call new_edens(ed, grid)
+        call calc_edens(ed, mol, xdens)
+        call edens_plots(ed)
+        call del_edens(ed)
     end subroutine
 
     subroutine run_integral()

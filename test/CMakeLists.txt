@@ -74,6 +74,15 @@ gimic_test(benzene/divj)
 gimic_test(benzene/vorticity)
 gimic_test(c4h4/divj-file)
 gimic_test(open-shell/divj)
+gimic_test(benzene/edens)
+# calc=edens: the electron count on a numgrid grid, open shells, the binary
+# .vti and .vtu files; see test/edens/test
+add_test(
+  NAME edens
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/edens/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/edens
+  )
 # calc=divj against itself and against calc=cdens; see test/divj-consistency/test
 add_test(
   NAME
@@ -115,6 +124,7 @@ if(ENABLE_OPENMP)
   gimic_thread_test(tropicity-integration benzene/tropicity-integration 1,4)
   gimic_thread_test(profile benzene/profile 1,4)
   gimic_thread_test(divj-closed-shell benzene/divj 1,4,16)
+  gimic_thread_test(edens-closed-shell benzene/edens 1,4,16)
 endif()
 
 # tr(D S) must be a whole number: a MOL file with the contractions in the
