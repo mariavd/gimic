@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+calc=edens, the electron density, without reference files (the numbers of
+the evenly spaced grid are checked by benzene/edens).
+
+Requires:
+  * benzene on the numgrid grid of benzene/magnetizability (202692 points
+    with their weights in grid_w.grd): the density integrates to the 42
+    electrons of tr(D S) to 1e-3, and is never negative;
+  * the open-shell case on a Gauss grid: edens = edensalpha + edensbeta and
+    edensspindens = edensalpha - edensbeta in every point, and two alpha
+    electrons more than beta in the grid (a triplet);
+  * an evenly spaced grid: the binary edens.vti (the default) to hold the
+    numbers of edens.txt to single precision, and the run to need no
+    magnetic field;
+  * a grid from a file with the mesh grid.1.ele (c4h4/read-grid): a binary
+    edens.vtu with the numbers of edens.txt, and no electron count, since
+    there are no weights.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TEST = os.path.join(HERE, '..')
+
+INPUT = '''calc=edens
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell={openshell}
+
+{grid}
+
+Advanced {{
+    spherical=off
+    screening=on
+    screening_thrs=1.d-8
+}}
+'''
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def run(binary_dir, work, case, files, grid, openshell=False):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for name in ['MOL', 'XDENS'] + files:
+        shutil.copy(os.path.realpath(os.path.join(TEST, case, name)),
+                    os.path.join(work, os.path.basename(name)))
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(grid=grid,
+                             openshell='true' if openshell else 'false'))
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'],
+                             cwd=work, env=env, stdout=out,
+                             stderr=subprocess.STDOUT)
+    with open(os.path.join(work, 'stdout'), errors='replace') as f:
+        text = f.read()
+    if rc != 0:
+        print(text)
+        fail('{0}: exit code {1}'.format(work, rc))
+    return text
+
+
+def number(text, label):
+    m = re.search(r'^\s*' + re.escape(label) + r'\s+([-+0-9.]+)\s*$', text,
+                  re.MULTILINE)
+    if m is None:
+        fail('no "{0}" in the output'.format(label))
+    return float(m.group(1))
+
+
+def density(work, name):
+    """the last column of <name>.txt"""
+    with open(os.path.join(work, name + '.txt')) as f:
+        return [float(l.split()[3]) for l in f if l.strip()]
+
+
+def appended_arrays(path):
+    """the arrays of a binary .vti or .vtu file: {name: values}"""
+    with open(path, 'rb') as f:
+        data = f.read()
+    mark = data.index(b'<AppendedData encoding="raw">')
+    head = data[:mark].decode()
+    if 'header_type="UInt64"' not in head:
+        fail('{0}: not a binary file'.format(path))
+    base = data.index(b'_', mark) + 1
+    arrays = {}
+    for m in re.finditer(r'<DataArray (?:Name="(\w+)" )?type="(\w+)" '
+                         r'NumberOfComponents="(\d+)" format="appended" '
+                         r'offset="(\d+)"/>', head):
+        name, typ, offset = m.group(1) or 'points', m.group(2), int(m.group(4))
+        code, size = {'Float32': ('f', 4), 'Int32': ('i', 4),
+                      'UInt8': ('B', 1)}[typ]
+        nbytes = struct.unpack_from('<Q', data, base + offset)[0]
+        arrays[name] = struct.unpack_from('<{0}{1}'.format(nbytes // size, code),
+                                          data, base + offset + 8)
+    return arrays
+
+
+def same_single(a, b, what):
+    if len(a) != len(b):
+        fail('{0}: {1} values, expected {2}'.format(what, len(a), len(b)))
+    for x, y in zip(a, b):
+        if abs(x - y) > 1e-6*abs(y) + 1e-30:
+            fail('{0}: {1} against {2}'.format(what, x, y))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--binary-dir', required=True)
+    p.add_argument('--work-dir', required=True)
+    a = p.parse_args()
+
+    # the electron count on a molecular integration grid
+    work = os.path.join(a.work_dir, 'numgrid')
+    text = run(a.binary_dir, work, 'benzene/magnetizability',
+               ['gridfile.grd', 'grid_w.grd'],
+               'Grid(file) {\n    file=gridfile.grd\n}')
+    nel = number(text, 'Electrons in the grid:')
+    if abs(nel - 42.0) > 1e-3:
+        fail('benzene: {0} electrons in the numgrid grid, not 42'.format(nel))
+    if min(density(work, 'edens')) < 0.0:
+        fail('benzene: negative density')
+
+    # open shell: the four densities belong together
+    work = os.path.join(a.work_dir, 'open-shell')
+    text = run(a.binary_dir, work, 'open-shell', [],
+               '''Grid(base) {
+    type=gauss
+    gauss_order=5
+    origin=[-8.0,-8.0,-8.0]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[16.0, 16.0, 16.0]
+    spacing=[0.25, 0.25, 0.25]
+}''', openshell=True)
+    tot, al, be, sp = (density(work, n) for n in
+                       ('edens', 'edensalpha', 'edensbeta', 'edensspindens'))
+    for t, x, y, s in zip(tot, al, be, sp):
+        if abs(t - (x + y)) > 1e-9*abs(t) + 1e-12 or \
+                abs(s - (x - y)) > 1e-9*abs(t) + 1e-12:
+            fail('open shell: total {0}, alpha {1}, beta {2}, spin {3}'
+                 .format(t, x, y, s))
+    na = number(text, 'alpha:')
+    nb = number(text, 'beta:')
+    if abs(na - nb - 2.0) > 1e-2:
+        fail('open shell: {0} alpha and {1} beta electrons, not a triplet'
+             .format(na, nb))
+
+    # evenly spaced grid, binary .vti, no magnetic field
+    work = os.path.join(a.work_dir, 'even')
+    run(a.binary_dir, work, 'benzene', [],
+        '''Grid(base) {
+    type=even
+    origin=[-4.0, -4.0, -1.0]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[8.0, 8.0, 2.0]
+    grid_points=[9, 9, 3]
+}''')
+    same_single(appended_arrays(os.path.join(work, 'edens.vti'))['scalars'],
+                density(work, 'edens'), 'edens.vti')
+
+    # grid from a file with a mesh: binary .vtu, no weights
+    work = os.path.join(a.work_dir, 'vtu')
+    text = run(a.binary_dir, work, 'c4h4/read-grid',
+               ['gridfile.grd', 'grid.1.ele'],
+               'Grid(file) {\n    file=gridfile.grd\n}')
+    same_single(appended_arrays(os.path.join(work, 'edens.vtu'))['scalars'],
+                density(work, 'edens'), 'edens.vtu')
+    if 'Electrons in the grid' in text:
+        fail('an electron count without integration weights')
+
+    print('OK')
+
+
+if __name__ == '__main__':
+    main()

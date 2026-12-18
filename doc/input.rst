@@ -24,12 +24,13 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral,divj
+calc=cdens,integral,divj,edens
     This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
     ’integral’ – integrate the current flow through a cut-plane,
     ’divj’ – calculate the divergence of the current density in every
-    grid point (see below). Each of these options
+    grid point, ’edens’ – calculate the electron density in every grid
+    point (see below for both). Each of these options
     have their own respective sections to specify options and grids.
 
 title
@@ -238,7 +239,7 @@ vti_format=binary
     (see :doc:`output`).
 
 vtu_format=binary
-    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``sigma<N>.vtu``,
+    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``edens.vtu``, ``sigma<N>.vtu``,
     ``intchi.vtu``): ``binary`` (the default) or ``ascii``. As for the
     ".vti" files, binary files are several times smaller and hold single
     precision numbers.
@@ -320,6 +321,51 @@ printed in the output.
 The divergence vanishes for the exact current density. With finite basis
 sets it does not, and its magnitude shows where and how much charge
 conservation is violated.
+
+Electron density
+-----------------
+
+With ``calc=edens`` the electron density of the unperturbed density matrix in
+the density file,
+
+.. math::
+
+   \rho(\mathbf{r}) = \sum_{\mu\nu} D_{\mu\nu}\,
+   \chi_\mu(\mathbf{r})\,\chi_\nu(\mathbf{r}),
+
+is calculated in every point of the grid, in electrons per bohr³. The basis
+functions are those of the current density calculation, so the density is the
+one that the currents come from. No magnetic field is needed: ``magnet`` and
+``magnet_axis`` can be left out. All grids can be used, for example an evenly
+spaced box for isosurfaces in ParaView::
+
+   calc=edens
+
+   Grid(base) {
+       type=even
+       origin=[-8.0, -8.0, -5.0]
+       ivec=[1.0, 0.0, 0.0]
+       jvec=[0.0, 1.0, 0.0]
+       lengths=[16.0, 16.0, 10.0]
+       spacing=[0.1, 0.1, 0.1]
+   }
+
+The density is written to ``edens.txt``, ``edens.vti`` (evenly spaced grids)
+and ``edens.vtu`` (grids read from a file and Gauss grids, if the mesh
+``grid.1.ele`` is there), see the description of the generated files. For
+open shells the alpha, beta and spin (alpha − beta) densities are written as
+well.
+
+On a three-dimensional grid the density is also integrated, and the number of
+electrons inside the grid is printed next to tr(DS), the number of electrons
+in the density. Gauss and Lobatto grids use their quadrature weights, evenly
+spaced grids the trapezoidal rule, and a grid read from a file the weights in
+``grid_w.grd`` if that file is in the directory (the grids made by
+``gimic-prepare --mode shielding``). The density has cusps at the nuclei,
+which a box grid resolves only with a very fine spacing: for benzene a Gauss
+grid with 0.2 bohr spacing gives 41.9 electrons, while the molecular grid of
+``gimic-prepare --mode shielding`` gives 42.0000. Use the count on a box grid
+as a rough check only.
 
 Section: Essential
 ----------------------

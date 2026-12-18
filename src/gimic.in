@@ -306,7 +306,8 @@ def check_top(top):
     if omagn == True and pmagn == True:
         print('Error: Both magnet vector and axis set simultaneously!')
         sys.exit(1)
-    if omagn == False and pmagn == False:
+    # the electron density (calc=edens) needs no field
+    if omagn == False and pmagn == False and calc != 'edens':
         print('Error: Direction of magnetic field must be set!')
         sys.exit(1)
     if pmagn:
