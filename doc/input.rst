@@ -238,7 +238,7 @@ vti_format=binary
     (see :doc:`output`).
 
 vtu_format=binary
-    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``sigma<N>.vtu``,
+    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``sigma_<N>.vtu``,
     ``intchi.vtu``): ``binary`` (the default) or ``ascii``. As for the
     ".vti" files, binary files are several times smaller and hold single
     precision numbers.
@@ -393,7 +393,7 @@ nuclear_g=[g1, g2, ...]
     takes that of the usual NMR isotope of the element.
 
 rotational_density=tensor
-    What ``rotg.vtu`` and ``nsr<N>.vtu`` contain. ``tensor``: the densities
+    What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain. ``tensor``: the densities
     of the electronic part of g and of the spin-rotation tensors.
     ``electronic``: the same integrands without the inertia tensor and the
     nuclear factors, i.e. the densities of

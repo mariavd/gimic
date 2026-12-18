@@ -241,7 +241,7 @@ Written only when `grid.1.ele` is there, as today.
 
 | File | Arrays | Today |
 |---|---|---|
-| `sigma<N>.vtu`, one per chosen nucleus | `sigma_xx`, `sigma_yy`, `sigma_zz` | `sigma<N>.vtu`, `sigma_xx<N>.vtu`, `sigma_yy<N>.vtu`, `sigma_zz<N>.vtu` |
+| `sigma_<N>.vtu`, one per chosen nucleus | `sigma_xx`, `sigma_yy`, `sigma_zz` | `sigma<N>.vtu`, `sigma_xx<N>.vtu`, `sigma_yy<N>.vtu`, `sigma_zz<N>.vtu` |
 | `intchi.vtu` | `intchi_xx`, `intchi_yy`, `intchi_zz` | `intchi.vtu`, `intchi_xx.vtu`, `intchi_yy.vtu`, `intchi_zz.vtu` |
 | `jvec.vtu`, `divj.vtu` | as today | same |
 
@@ -303,7 +303,7 @@ same binary/ascii switch.
 - `test/prepare-tool`: `--mode shielding --nuclei 1 7 --yes` on benzene with
   a coarse grid (`--angular 14 50` or similar, to keep it short), checking
   the files, `settings.json` (including the left-out count), the table, and
-  that `sigma1.vtu` and `sigma7.vtu` exist and no other `sigma*.vtu`. The
+  that `sigma_1.vtu` and `sigma_7.vtu` exist and no other `sigma_*.vtu`. The
   part is skipped with a message when numgrid or SciPy is not installed.
 
 ## As built

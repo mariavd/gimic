@@ -1120,10 +1120,10 @@ contains
           write(*,"(A10, 3F14.6)") "sum ", csum(1), csum(2), csum(3)
           write(*,*) "****************************************************"
 
-          ! the integrand: sigma<N>.vtu with sigma_xx, sigma_yy and sigma_zz;
+          ! the integrand: sigma_<N>.vtu with sigma_xx, sigma_yy and sigma_zz;
           ! their sum is pdata, three times the integrand of the constant
           if(elements_exists) then
-            write (filename,'(a,i0,a)') "sigma", k, ".vtu"
+            write (filename,'(a,i0,a)') "sigma_", k, ".vtu"
             call write_vtk_scalars_unstructuredgrid(trim(filename), this%grid%xdata, &
                 sigma_names, intsigma, cells)
             write(*,*) 'written ', trim(filename)
@@ -1662,7 +1662,7 @@ contains
                 call print_tensor('M', 'F16.6')
                 call print_electronic('sigma - sigma_dia(nucleus), ppm', &
                     'sigma_p', escale, 'F16.6')
-                write (filename,'(a,i0,a)') "nsr", k, ".vtu"
+                write (filename,'(a,i0,a)') "nsr_", k, ".vtu"
                 if (elements_exists .and. electronic) then
                     call write_vtk_scalars_unstructuredgrid(trim(filename), &
                         this%grid%xdata, sigma_names, edata, cells)

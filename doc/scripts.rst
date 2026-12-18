@@ -393,12 +393,12 @@ Options, each with its default:
 ``--rotational-g``, ``--spin-rotation``
     Also compute the rotational g tensor and the nuclear spin-rotation
     tensors of the chosen nuclei, and write their densities to ``rotg.vtu``
-    and ``nsr<N>.vtu`` (see :doc:`rotational`).
+    and ``nsr_<N>.vtu`` (see :doc:`rotational`).
 ``--isotope-masses M [M ...]``, ``--nuclear-g G [G ...]``
     For these two: the isotope mass (u) and the nuclear g factor of each
     atom in the order of ``MOL``, 0 for the default.
 ``--rotational-density tensor|electronic``
-    What ``rotg.vtu`` and ``nsr<N>.vtu`` contain: the densities of g and of
+    What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain: the densities of g and of
     the spin-rotation tensors (``tensor``, the default), or those of
     :math:`\xi - \xi_\mathrm{dia}` and :math:`\sigma - \sigma_\mathrm{dia}`
     without the inertia tensor and the nuclear factors (``electronic``),
@@ -448,7 +448,7 @@ holds:
   mean) and its positive and negative contributions in ppm, then the
   magnetizability in atomic units and in J/T². The contributions of the
   grid points of each atom are in ``gimic.out``.
-* ``sigma<N>.vtu``, one per chosen nucleus *N*: the integrands of
+* ``sigma_<N>.vtu``, one per chosen nucleus *N*: the integrands of
   ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` of that nucleus as three
   arrays of those names, in ppm per bohr³. The shielding density, whose
   integral is the shielding constant, is their sum divided by 3.
@@ -463,7 +463,7 @@ holds:
 * ``gimic.inp``, ``gimic.out`` and ``settings.json``, the record of the
   settings that ``--rerun`` takes.
 
-In ParaView, open ``sigma<N>.vtu`` and ``mol-bohr.cml``; both are in bohr.
+In ParaView, open ``sigma_<N>.vtu`` and ``mol-bohr.cml``; both are in bohr.
 The *Calculator* filter with ``(sigma_xx + sigma_yy + sigma_zz)/3`` gives
 the shielding density, the *Contour* filter its isosurfaces and the *Slice*
 filter a cut through the molecule. The integrand grows as the inverse

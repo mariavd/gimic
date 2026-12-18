@@ -161,7 +161,7 @@ split of the electronic part into positive and negative contributions (for
 the mean also atom by atom), as for the shieldings. The atom contributions
 and the signs add up to the electronic part.
 
-The densities are written to ``rotg.vtu`` and ``nsr<N>.vtu`` for ParaView,
+The densities are written to ``rotg.vtu`` and ``nsr_<N>.vtu`` for ParaView,
 on the mesh of the shielding densities. The arrays ``rotg_aa``,
 ``rotg_bb`` and ``rotg_cc`` (``nsr_aa``, ...) are the integrands of the
 electronic part of the diagonal elements in the principal axes, per
@@ -183,7 +183,7 @@ integrands without these factors, in the units of familiar quantities:
   ``xi_p``, the density of :math:`\boldsymbol{\xi} -
   \boldsymbol{\xi}_\mathrm{dia}` with the gauge origin at the centre of
   mass, :math:`-\mathbf{D}/4`, in a.u. per bohr\ :sup:`3`;
-* ``nsr<N>.vtu``: ``sigma_p_aa``, ... and ``sigma_p``, the density of
+* ``nsr_<N>.vtu``: ``sigma_p_aa``, ... and ``sigma_p``, the density of
   :math:`\boldsymbol{\sigma}_K - \boldsymbol{\sigma}_{\mathrm{dia},K}`
   with the gauge origin at the nucleus, :math:`\alpha^2
   \mathbf{D}_K/(2 r_K^3)`, in ppm per bohr\ :sup:`3`.
