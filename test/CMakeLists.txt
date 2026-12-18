@@ -74,6 +74,16 @@ gimic_test(benzene/divj)
 gimic_test(benzene/vorticity)
 gimic_test(c4h4/divj-file)
 gimic_test(open-shell/divj)
+# the atom line of MOL in the layouts of the interface scripts; see test/mol-atom-line/test
+add_test(
+  NAME
+    mol-atom-line
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/mol-atom-line/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/mol-atom-line
+           --case=${PROJECT_SOURCE_DIR}/test/benzene
+  )
 gimic_test(benzene/edens)
 # calc=edens: the electron count on a numgrid grid, open shells, the binary
 # .vti and .vtu files; see test/edens/test

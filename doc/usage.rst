@@ -383,3 +383,75 @@ Convert the symmetry-adapted ``MOL`` file to C1 symmetry:
 
 The new ``MOL`` file is now called ``mol``.
 
+
+Running PySCF
+**************
+
+The script ``pyscf2gimic.py`` runs the calculation in PySCF and writes the
+``MOL`` and ``XDENS`` files. It needs the ``pyscf-properties`` extension of
+PySCF, which provides the magnetically perturbed densities:
+
+::
+
+    $ pip install pyscf pyscf-properties
+    $ pyscf2gimic.py molecule.xyz --basis def2-tzvp --xc b3lyp
+    $ pyscf2gimic.py molecule.xyz --basis def2-tzvp --hf
+
+The geometry is read from an xyz file in Ångström. Closed-shell Hartree-Fock
+and DFT calculations are supported; open-shell calculations are not yet. For
+a calculation that is set up in Python, call ``pyscf2gimic.run(mf)`` with the
+converged SCF object. See ``tools/pyscf2gimic/README.md`` for the conventions
+and the validation against TURBOMOLE.
+
+The atom lines of the MOL file
+###############################
+
+For each atom the ``MOL`` file has a line with the element symbol, an index
+and the three Cartesian coordinates in bohr, followed by the basis set of the
+atom:
+
+::
+
+    6.0    1 4  5  3  2  1
+     C 1      2.277077849674      1.314671509475      0.000000000000
+
+GIMIC reads the symbol, an optional index and the coordinates as fields
+separated by blanks or tabs: the coordinates are the last three fields and
+the symbol is the leading letters of the first field. All of these lines are
+read in the same way:
+
+::
+
+     C 1      2.277077849674      1.314671509475      0.000000000000
+    C #1      2.277077849674      1.314671509475      0.000000000000
+     C 12     2.277077849674      1.314671509475      0.000000000000
+    C12       2.277077849674      1.314671509475      0.000000000000
+    C         2.277077849674      1.314671509475      0.000000000000
+
+The symbol is written to ``mol.xyz`` as in the periodic table (``Fe``), also
+when the ``MOL`` file has it in upper case (``FE``). A line that cannot be
+read stops the calculation with an error message.
+
+.. warning::
+
+   GIMIC versions before this change read the atom line in fixed columns:
+   the symbol from columns 1-2, the index from columns 3-4 and the
+   coordinates from column 5 on. A line whose label is wider than four
+   characters was misread **without an error message**, and the calculation
+   continued with atoms in the wrong positions and therefore with a wrong
+   current density:
+
+   * an index of 10 or more behind a leading blank, as in ``H 10  x  y  z`` with a blank in front:
+     the last digit of the index was read as the x coordinate, x and y as
+     y and z, and z was dropped;
+   * a symbol of two letters behind a leading blank, as in ``Fe 1  x  y  z`` with a blank in front:
+     the symbol became ``F`` in ``mol.xyz``, the index was read as the x
+     coordinate, x and y as y and z, and z was dropped.
+
+   For benzene the two cases give a ring-current strength of 11.47 and of
+   -4.73 nA/T instead of 11.80 nA/T. The files written by ``turbo2gimic.py``
+   and ``Gaussian2gimic.py`` have labels of at most four characters (the
+   index is always 1) and were read correctly. ``MOL`` files that were edited
+   by hand, written by other scripts, or that number the atoms should be
+   checked: compare ``mol.xyz``, which GIMIC writes at the start of every
+   calculation, with the geometry of the molecule.
