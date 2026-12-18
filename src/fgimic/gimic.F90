@@ -110,6 +110,13 @@ contains
         call getkw(input, 'Essential.prop', settings%prop)
         call getkw(input, 'Properties.shielding', settings%shielding)
         call getkw(input, 'Properties.magnetizability', settings%magnetizability)
+        call getkw(input, 'Properties.anapole', settings%anapole)
+        settings%anapole_origin_set = &
+            keyword_is_set(input, 'Properties.anapole_origin')
+        if (settings%anapole_origin_set) then
+            call getkw(input, 'Properties.anapole_origin', &
+                settings%anapole_origin)
+        end if
         if (keyword_is_set(input, 'Properties.nuclei')) then
             nullify(iptr)
             call getkw_ptr(input, 'Properties.nuclei', iptr)
@@ -119,9 +126,9 @@ contains
             end if
         end if
         if (settings%prop .and. .not.settings%shielding .and. &
-            .not.settings%magnetizability) then
-            call msg_error('prop=on with shielding=off and magnetizability=off: &
-                &nothing to compute')
+            .not.settings%magnetizability .and. .not.settings%anapole) then
+            call msg_error('prop=on with shielding=off, magnetizability=off &
+                &and anapole=off: nothing to compute')
             stop 1
         end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)

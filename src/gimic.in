@@ -87,6 +87,9 @@ def parse_keywords(args):
     props=getkw.Section('Properties', callback=check_properties)
     props.add_kw('shielding', 'BOOL', (True,))
     props.add_kw('magnetizability', 'BOOL', (True,))
+    # anapole magnetizability; the origin defaults to the centre of the nuclei
+    props.add_kw('anapole', 'BOOL', (False,))
+    props.add_kw('anapole_origin', 'DBL_ARRAY', 3)
     # nuclei whose shieldings are computed (1-based); absent = all
     props.add_kw('nuclei', 'INT_ARRAY', -1)
 

@@ -28,6 +28,10 @@ module settings_module
         logical :: acid=.false.
         logical :: jmod=.false.
         logical :: prop=.false.
+        ! anapole magnetizability with prop=on, see anapole_property
+        logical :: anapole=.false.
+        logical :: anapole_origin_set=.false.
+        real(DP), dimension(3) :: anapole_origin=0.d0
         ! streamline tracing for the tropicity, see tropicity_module
         logical :: tropicity=.false.
         real(DP) :: trop_step=0.5d0      ! largest step along the streamline (bohr)

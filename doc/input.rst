@@ -370,6 +370,13 @@ shielding=on
 magnetizability=on
     Compute the magnetizability.
 
+anapole=off
+    Compute the anapole magnetizability (see :doc:`anapole`).
+
+anapole_origin=[x, y, z]
+    The origin for the anapole magnetizability, in bohr. Without the
+    keyword: the centre of the nuclei.
+
 nuclei=[1, 7]
     The nuclei whose shieldings are computed, as atom numbers in the order
     of the basis-set file. Without the keyword: all nuclei. The choice
