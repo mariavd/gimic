@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""
+The rotational g tensor and the nuclear spin-rotation tensors
+(Properties.rotational_g, Properties.spin_rotation) against analytic
+values.
+
+The densities are RHF/cc-pVDZ from PySCF (tools/pyscf2gimic), the grids
+come from gimic-prepare --mode shielding --angular 50 194
+--radial-precision 1e-10. References:
+  * Dalton (.SPIN-R, .MOLGFA, London orbitals) for HF and H2O: the
+    spin-rotation tensors must agree to 5e-3 kHz, off-diagonal elements
+    included. This is exact in any basis set up to the grid.
+  * The nuclear parts of M in HF, 528.34 and 55.26 kHz: Table I of Gauss,
+    Ruud and Helgaker, J. Chem. Phys. 105, 2804 (1996).
+  * The rotational g tensor is as accurate as the magnetizability
+    integrated from the current density, which reaches the analytic value
+    only in a large basis set: in cc-pVDZ it must be within 6 % of Dalton,
+    and equal to the pinned values of this implementation.
+  * H2O rotated and moved (the same grid, rotated with it): the tensors in
+    the principal axes must be those of the first orientation, and the
+    tensors in the input frame those of PySCF for that orientation.
+  * HDO through isotope_masses and nuclear_g: PySCF with the same mass.
+  * The contributions of the atoms must add up to the electronic part.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import math
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+INPUT = """calc=cdens
+title="rotational"
+basis="MOL"
+xdens="XDENS"
+openshell=false
+magnet=[0.0, 0.0, 1.0]
+Grid(file) {{
+    file=gridfile.grd
+}}
+Advanced {{
+    spherical=off
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+Essential {{
+    prop=on
+}}
+Properties {{
+    shielding=off
+    magnetizability=off
+    rotational_g=on
+    spin_rotation=on
+    {0}
+}}
+"""
+
+# the rotation and the shift (Angstrom) of test/rotational/h2o-rotated
+A, B, C = 0.7, -0.4, 1.1
+SHIFT = (0.3, -1.1, 2.0)
+BOHR = 0.52917721092
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def matmul(a, b):
+    return [[sum(a[i][k]*b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def rotation():
+    rx = [[1, 0, 0], [0, math.cos(A), -math.sin(A)], [0, math.sin(A), math.cos(A)]]
+    ry = [[math.cos(B), 0, math.sin(B)], [0, 1, 0], [-math.sin(B), 0, math.cos(B)]]
+    rz = [[math.cos(C), -math.sin(C), 0], [math.sin(C), math.cos(C), 0], [0, 0, 1]]
+    return matmul(rz, matmul(ry, rx))
+
+
+def setup(case, work, properties='', rotate=False):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    src = os.path.join(HERE, case)
+    for name in ('MOL', 'XDENS', 'coord.au'):
+        shutil.copy(os.path.join(src, name), work)
+    grid = os.path.join(HERE, 'h2o') if rotate else src
+    for name in ('grid_w.grd', 'nelpts.info'):
+        shutil.copy(os.path.join(grid, name), work)
+    if rotate:
+        r = rotation()
+        with open(os.path.join(grid, 'gridfile.grd')) as f, open(os.path.join(work, 'gridfile.grd'), 'w') as out:
+            for line in f:
+                p = [float(x) for x in line.split()]
+                q = [sum(r[i][k]*p[k] for k in range(3)) + SHIFT[i]/BOHR for i in range(3)]
+                out.write('{0!r} {1!r} {2!r}\n'.format(*q))
+    else:
+        shutil.copy(os.path.join(grid, 'gridfile.grd'), work)
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(properties))
+
+
+def gimic(binary_dir, work):
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out, open(os.path.join(work, 'stderr'), 'w') as err:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env, stdout=out, stderr=err)
+    text = ''
+    for name in ('stdout', 'stderr'):
+        with open(os.path.join(work, name), errors='replace') as f:
+            text += f.read()
+    return rc, text
+
+
+def results(text):
+    """{'g' or atom number: {'input': 3x3, 'principal': 3x3, 'parts': 3 rows
+    of total, nuclei, current, density, 'atoms': [...], 'sum': x}}"""
+    res, cur = {}, None
+    for line in text.splitlines():
+        w = line.split()
+        t = line.strip()
+        if t == 'rotational g tensor':
+            cur = res.setdefault('g', {'input': [], 'principal': [], 'parts': [], 'atoms': []})
+        elif t.startswith('spin-rotation tensor of atom'):
+            cur = res.setdefault(int(w[4]), {'input': [], 'principal': [], 'parts': [], 'atoms': []})
+        elif cur is None:
+            continue
+        elif len(w) == 6 and w[0] in 'gM' and w[1] == 'row':
+            cur['input'].append([float(x) for x in w[3:]])
+        elif len(w) == 7 and w[1:3] == ['principal', 'row']:
+            cur['principal'].append([float(x) for x in w[4:]])
+        elif len(w) == 5 and w[0] in ('gAA', 'gBB', 'gCC', 'MAA', 'MBB', 'MCC'):
+            cur['parts'].append([float(x) for x in w[1:]])
+        elif len(w) == 3 and w[0] == 'atom' and line.startswith('atom'):
+            cur['atoms'].append(float(w[2]))
+        elif len(w) == 2 and w[0] == 'sum':
+            cur['sum'] = float(w[1])
+    for key, val in res.items():
+        if [len(val['input']), len(val['principal']), len(val['parts'])] != [3, 3, 3] or 'sum' not in val:
+            fail('the output for {0} is incomplete'.format(key))
+        el = sum(p[2] + p[3] for p in val['parts'])/3.0
+        if abs(sum(val['atoms']) - el) > 1.0e-5*max(1.0, abs(el)) or abs(val['sum'] - el) > 1.0e-5*max(1.0, abs(el)):
+            fail('{0}: the atoms add up to {1}, the electronic part is {2}'.format(key, sum(val['atoms']), el))
+        for i in range(3):
+            if abs(sum(val['parts'][i][1:]) - val['parts'][i][0]) > 2.0e-6*max(1.0, abs(val['parts'][i][0])):
+                fail('{0}: nuclei + current + density is not the total'.format(key))
+    return res
+
+
+def close(what, got, ref, tol):
+    worst = max(abs(g - r) for grow, rrow in zip(got, ref) for g, r in zip(grow, rrow))
+    print('{0}: largest deviation {1:.2e} (allowed {2:.0e})'.format(what, worst, tol))
+    if worst > tol:
+        fail('{0}:\n  got {1}\n  expected {2}'.format(what, got, ref))
+
+
+def run(args, case, name, properties='', rotate=False):
+    work = os.path.join(args.work_dir, name)
+    setup(case, work, properties, rotate)
+    rc, text = gimic(args.binary_dir, work)
+    if rc != 0:
+        fail('gimic failed in ' + work)
+    if args.verbose:
+        print(text[text.find(' rotational properties'):])
+    return results(text), text
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--binary-dir', required=True)
+    p.add_argument('--work-dir', required=True)
+    p.add_argument('--verbose', action='store_true')
+    args = p.parse_args()
+    args.binary_dir, args.work_dir = os.path.abspath(args.binary_dir), os.path.abspath(args.work_dir)
+
+    # HF along z: A is the molecular axis, without a moment of inertia
+    res, text = run(args, 'hf', 'hf')
+    close('HF, M(H) against Dalton', res[1]['principal'], [[0, 0, 0], [0, 75.6003, 0], [0, 0, 75.6003]], 5.0e-3)
+    close('HF, M(F) against Dalton', res[2]['principal'], [[0, 0, 0], [0, -262.5035, 0], [0, 0, -262.5035]], 5.0e-3)
+    close('HF, nuclear part of M(H) and M(F) against Gauss et al.',
+          [[res[1]['parts'][1][1], res[2]['parts'][1][1]]], [[528.34, 55.26]], 6.0e-3)
+    close('HF, g against Dalton, 6 %', [[res['g']['principal'][1][1]]], [[0.74028]], 0.06*0.74028)
+    close('HF, g pinned', res['g']['principal'], [[0, 0, 0], [0, 0.714298, 0], [0, 0, 0.714298]], 2.0e-5)
+    if ' IA        0.000000' not in text:
+        fail('HF: the axis without a moment of inertia is not A')
+
+    # H2O in the yz plane: A = y, B = z, C = x
+    res, text = run(args, 'h2o', 'h2o')
+    dalton_h = [[37.628614, 21.767950, 0.0], [50.145793, 33.622379, 0.0], [0.0, 0.0, 35.510494]]
+    close('H2O, M(H2) against Dalton', res[2]['principal'], dalton_h, 5.0e-3)
+    mirror = [[dalton_h[i][j]*(-1 if i != j else 1) for j in range(3)] for i in range(3)]
+    close('H2O, M(H3) against Dalton', res[3]['principal'], mirror, 5.0e-3)
+    close('H2O, M(O) against PySCF', res[1]['principal'],
+          [[24.781002, 0, 0], [0, 19.519723, 0], [0, 0, 13.257252]], 5.0e-3)
+    dalton_g = [0.66258221, 0.69854028, 0.62871377]
+    for i in range(3):
+        close('H2O, g_%s against Dalton, 6 %%' % 'ABC'[i], [[res['g']['principal'][i][i]]], [[dalton_g[i]]], 0.06*dalton_g[i])
+    close('H2O, g pinned', res['g']['principal'], [[0.625781, 0, 0], [0, 0.673465, 0], [0, 0, 0.598809]], 2.0e-5)
+    first = res
+
+    # the same molecule rotated and moved, on the rotated grid
+    res, text = run(args, 'h2o-rotated', 'h2o-rotated', rotate=True)
+    for key in ('g', 1, 2, 3):
+        got = [[abs(x) for x in row] for row in res[key]['principal']]
+        ref = [[abs(x) for x in row] for row in first[key]['principal']]
+        close('rotated H2O, {0} in the principal axes'.format(key), got, ref, 2.0e-5)
+    close('rotated H2O, M(H2) in the input frame against PySCF', res[2]['input'],
+          [[11.373215, 12.625795, -0.718135], [23.676650, 30.008767, -13.804505], [-24.012272, -1.948532, 65.379522]], 5.0e-3)
+    close('rotated H2O, M(O) in the input frame against PySCF', res[1]['input'],
+          [[21.755451, -2.663908, -3.502077], [-2.663908, 15.380095, -1.616752], [-3.502077, -1.616752, 20.422435]], 5.0e-3)
+
+    # HDO: the mass and the g factor of the deuteron for atom 2
+    res, text = run(args, 'h2o', 'hdo', 'isotope_masses=[0.0, 2.01410178, 0.0]\n    nuclear_g=[0.0, 0.8574382, 0.0]')
+    close('HDO, M(O) against PySCF', res[1]['input'],
+          [[9.115305, 0, 0], [0, 19.283321, -4.263063], [0, -6.288361, 14.643544]], 5.0e-3)
+    close('HDO, M(D) against PySCF', res[2]['input'],
+          [[3.748004, 0, 0], [0, 3.418281, 1.513097], [0, 4.327234, 2.547694]], 5.0e-3)
+    close('HDO, M(H) against PySCF', res[3]['input'],
+          [[24.415996, 0, 0], [0, 36.293325, -22.803379], [0, -49.852517, 33.849805]], 5.0e-3)
+
+    # a nucleus without a magnetic moment is skipped, the others are not
+    res, text = run(args, 'h2o', 'no-moment', 'nuclear_g=[0.0, 0.0, 0.0]\n    nuclei=[1, 2]')
+    if sorted(k for k in res if k != 'g') != [1, 2]:
+        fail('nuclei=[1, 2]: tensors for {0}'.format(sorted(k for k in res if k != 'g')))
+
+    # open-shell input must stop
+    work = os.path.join(args.work_dir, 'open-shell')
+    setup('h2o', work)
+    with open(os.path.join(work, 'gimic.inp')) as f:
+        inp = f.read().replace('openshell=false', 'openshell=true')
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(inp)
+    rc, text = gimic(args.binary_dir, work)
+    if rc == 0 or 'closed-shell' not in text:
+        fail('open-shell input: exit status {0}'.format(rc))
+
+    print('PASSED')
+
+
+if __name__ == '__main__':
+    main()

@@ -390,6 +390,13 @@ Options, each with its default:
     Also compute the anapole magnetizability and write its density to
     ``anapole.vtu`` (see :doc:`anapole`). The origin is given in bohr and
     defaults to the centre of the nuclei; giving it implies ``--anapole``.
+``--rotational-g``, ``--spin-rotation``
+    Also compute the rotational g tensor and the nuclear spin-rotation
+    tensors of the chosen nuclei, and write their densities to ``rotg.vtu``
+    and ``nsr<N>.vtu`` (see :doc:`rotational`).
+``--isotope-masses M [M ...]``, ``--nuclear-g G [G ...]``
+    For these two: the isotope mass (u) and the nuclear g factor of each
+    atom in the order of ``MOL``, 0 for the default.
 
 ``--no-vtu``
     Do not build the mesh. GIMIC then writes no ``.vtu`` files, only the

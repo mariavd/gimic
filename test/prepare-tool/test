@@ -259,6 +259,34 @@ for word in (b'Name="anapole"', b'Name="anapole_xx"', b'Name="anapole_yy"', b'Na
     if word not in head:
         sys.exit('anapole.vtu: %s not in the header' % word.decode())
 
+# the rotational g tensor and the spin-rotation tensor of one nucleus, on the
+# same grid and mesh
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'R', '--no-shielding', '--no-magnetizability', '--rotational-g', '--spin-rotation', '--nuclei', '7',
+       '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode shielding --rotational-g --spin-rotation failed')
+dr = os.path.join(a.work_dir, 'shielding_R')
+with open(os.path.join(dr, 'settings.json')) as f:
+    recr = json.load(f)
+if recr['rotational_g'] is not True or recr['spin_rotation'] is not True or recr['nuclei'] != [7]:
+    sys.exit('settings.json of the rotational run: %s' % recr)
+with open(os.path.join(dr, 'shieldings.txt')) as f:
+    tr = f.read()
+if 'rotational g tensor' not in tr or 'spin-rotation tensor of atom 7' not in tr or 'Shieldings' in tr \
+        or 'atom contributions' in tr:
+    sys.exit('--rotational-g --spin-rotation: table\n%s' % tr)
+if sorted(n for n in os.listdir(dr) if n.endswith('.vtu')) != ['jvec.vtu', 'nsr7.vtu', 'rotg.vtu']:
+    sys.exit('the rotational run should write rotg.vtu, nsr7.vtu and jvec.vtu: %s' % sorted(os.listdir(dr)))
+with open(os.path.join(dr, 'nsr7.vtu'), 'rb') as f:
+    head = f.read(1500)
+for word in (b'Name="nsr"', b'Name="nsr_aa"', b'Name="nsr_bb"', b'Name="nsr_cc"'):
+    if word not in head:
+        sys.exit('nsr7.vtu: %s not in the header' % word.decode())
+
 # what the mode refuses
 for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),
                     (['--nuclei', '13'], 'between 1 and 12'), (['--openshell'], 'open-shell')):

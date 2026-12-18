@@ -33,7 +33,10 @@ shielding). It needs the Python packages numgrid and scipy, takes the
 molecule from MOL, and has the options --no-shielding, --no-magnetizability,
 --no-vtu, --vtu-format, --field, --angular, --radial-precision, --grid-from.
 --anapole adds the anapole magnetizability and its density (anapole.vtu);
---anapole-origin X Y Z sets its origin (bohr).
+--anapole-origin X Y Z sets its origin (bohr). --rotational-g and
+--spin-rotation add the rotational g tensor and the nuclear spin-rotation
+tensors of the chosen nuclei with their densities (rotg.vtu, nsr<N>.vtu);
+--isotope-masses and --nuclear-g take one number per atom (0: the default).
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
@@ -1144,7 +1147,7 @@ Essential {{
 
 Properties {{
     shielding={shielding}
-    magnetizability={magnetizability}{nuclei}{anapole}
+    magnetizability={magnetizability}{nuclei}{anapole}{rotational}
 }}
 """
 
@@ -1385,6 +1388,31 @@ def read_shieldings(path):
     return sig, chi, ana
 
 
+def read_rotational(path):
+    """the rotational g tensor and the spin-rotation tensors as GIMIC prints
+    them, without the contributions of the atoms"""
+    out, inside, skip = [], False, False
+    with open(path) as f:
+        for l in f:
+            t = l.strip()
+            if t == 'rotational properties':
+                inside = True
+            if not inside:
+                continue
+            if t.startswith('****'):
+                skip = False
+                continue
+            if t.startswith('atom contributions'):
+                skip = True
+            if t.startswith('written ') or t.startswith('not writing') or t.startswith('***'):
+                continue
+            if not skip:
+                out.append(t)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
 def shielding_table(batoms, sig, chi, ana=None):
     out = []
     if sig:
@@ -1443,8 +1471,20 @@ def main_shielding(args, ask, rec):
     p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
     p['anapole'] = True if args.anapole or args.anapole_origin else setting('anapole', None, False)
     p['anapole_origin'] = setting('anapole_origin', args.anapole_origin, None)
-    if not p['shielding'] and not p['magnetizability'] and not p['anapole']:
-        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute (add --anapole?)')
+    p['rotational_g'] = True if args.rotational_g else setting('rotational_g', None, False)
+    p['spin_rotation'] = True if args.spin_rotation else setting('spin_rotation', None, False)
+    p['isotope_masses'] = setting('isotope_masses', args.isotope_masses, None)
+    p['nuclear_g'] = setting('nuclear_g', args.nuclear_g, None)
+    rotational = p['rotational_g'] or p['spin_rotation']
+    for name in ('isotope_masses', 'nuclear_g'):
+        if p[name] and not rotational:
+            sys.exit('--%s needs --rotational-g or --spin-rotation' % name.replace('_', '-'))
+        if p[name] and len(p[name]) != natoms:
+            sys.exit('--%s: %d numbers for %d atoms (one per atom, 0 for the default)'
+                     % (name.replace('_', '-'), len(p[name]), natoms))
+    if not p['shielding'] and not p['magnetizability'] and not p['anapole'] and not rotational:
+        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute '
+                 '(add --anapole, --rotational-g or --spin-rotation?)')
 
     # the nuclei
     def nuclei(text):
@@ -1459,7 +1499,7 @@ def main_shielding(args, ask, rec):
                 raise ValueError('atom numbers between 1 and %d' % natoms)
         return sorted(set(idx))
     p['nuclei'] = None
-    if p['shielding']:
+    if p['shielding'] or p['spin_rotation']:
         try:
             if args.nuclei:
                 p['nuclei'] = nuclei(' '.join(args.nuclei))
@@ -1467,10 +1507,11 @@ def main_shielding(args, ask, rec):
                 p['nuclei'] = rec['nuclei'] and nuclei(' '.join(str(i) for i in rec['nuclei']))
             else:
                 print('Atoms: ' + '  '.join('%d %s' % (i, a['element']) for i, a in enumerate(batoms, 1)))
-                p['nuclei'] = ask.ask('Nuclei whose shieldings are computed (atom numbers, or all)', 'all', nuclei)
+                p['nuclei'] = ask.ask('Nuclei whose shieldings or spin-rotation tensors are computed (atom numbers, or all)', 'all', nuclei)
         except ValueError as e:
             sys.exit('--nuclei: %s' % e)
     chosen = (p['nuclei'] or list(range(1, natoms + 1))) if p['shielding'] else []
+    chosen_nsr = (p['nuclei'] or list(range(1, natoms + 1))) if p['spin_rotation'] else []
 
     # the .vtu files
     if args.no_vtu:
@@ -1553,7 +1594,11 @@ def main_shielding(args, ask, rec):
                                   magnetizability='on' if p['magnetizability'] else 'off',
                                   nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '',
                                   anapole=('\n    anapole=on' + ('\n    anapole_origin=[%s]' % ', '.join(repr(float(x)) for x in p['anapole_origin'])
-                                                                 if p['anapole_origin'] else '')) if p['anapole'] else '')
+                                                                 if p['anapole_origin'] else '')) if p['anapole'] else '',
+                                  rotational=''.join(['\n    rotational_g=on' if p['rotational_g'] else '',
+                                                      '\n    spin_rotation=on' if p['spin_rotation'] else ''] +
+                                                     ['\n    %s=[%s]' % (name, ', '.join(repr(float(x)) for x in p[name]))
+                                                      for name in ('isotope_masses', 'nuclear_g') if p[name]]))
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1585,6 +1630,12 @@ def main_shielding(args, ask, rec):
                  size_string(one), size_string(total)))
         if p['anapole']:
             print('  and anapole.vtu, about %s' % size_string(vtu_size(npts, ncells, 4, 1, ascii)))
+        nrot = (1 if p['rotational_g'] else 0) + (len(chosen_nsr) if p['spin_rotation'] else 0)
+        if nrot:
+            print('  and %s%s, about %s each' % ('rotg.vtu' if p['rotational_g'] else '',
+                                                (', ' if p['rotational_g'] else '') + '%d nsr<N>.vtu' % len(chosen_nsr)
+                                                if p['spin_rotation'] else '',
+                                                size_string(vtu_size(npts, ncells, 4, 1, ascii))))
     else:
         print('  No mesh (--no-vtu): GIMIC writes no .vtu files')
 
@@ -1607,6 +1658,12 @@ def main_shielding(args, ask, rec):
             sys.stdout.write(''.join(f.readlines()[-15:]))
         sys.exit('GIMIC did not print the properties: see %s/gimic.out' % dirname)
     table = shielding_table(batoms, sig, chi, ana)
+    if rotational:
+        rot = read_rotational(os.path.join(dirname, 'gimic.out'))
+        if (p['rotational_g'] and not any(l.startswith('g row') for l in rot)) or \
+                (p['spin_rotation'] and not any(l.startswith('spin-rotation tensor of atom') for l in rot)):
+            sys.exit('GIMIC did not print the rotational properties: see %s/gimic.out' % dirname)
+        table += ([''] if table else []) + rot
     print('\n' + '\n'.join(table))
     with open(os.path.join(dirname, 'shieldings.txt'), 'w') as f:
         f.write('\n'.join(table) + '\n')
@@ -1615,11 +1672,18 @@ def main_shielding(args, ask, rec):
     for n in made:
         print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
     if made:
-        print('In ParaView open %s/sigma<N>.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are sigma_xx,' % (dirname, dirname))
-        print('sigma_yy and sigma_zz (ppm per bohr^3); the shielding density is their sum divided by 3.')
+        if chosen:
+            print('In ParaView open %s/sigma<N>.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are sigma_xx,' % (dirname, dirname))
+            print('sigma_yy and sigma_zz (ppm per bohr^3); the shielding density is their sum divided by 3.')
+        else:
+            print('In ParaView open the .vtu files and %s/mol-bohr.cml; both are in bohr.' % dirname)
         if p['anapole']:
             print('%s/anapole.vtu has the arrays anapole (density of the isotropic anapole magnetizability) and' % dirname)
             print('anapole_xx, anapole_yy, anapole_zz (densities of the diagonal elements), in a.u. per bohr^3.')
+        if rotational:
+            print('%s/rotg.vtu and nsr<N>.vtu have the densities of the electronic part of the rotational g tensor' % dirname)
+            print('and of the spin-rotation tensors (kHz per bohr^3): the diagonal elements in the principal axes of')
+            print('inertia (rotg_aa, ..., nsr_aa, ...) and their mean (rotg, nsr).')
     elif p['vtu']:
         sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
@@ -1654,6 +1718,14 @@ def parse_args():
     ap.add_argument('--nuclei', nargs='+', metavar='N', help='shielding: the nuclei whose shieldings are computed (atom numbers as in MOL) [all]')
     ap.add_argument('--no-shielding', action='store_true', help='shielding: do not compute the shieldings')
     ap.add_argument('--no-magnetizability', action='store_true', help='shielding: do not compute the magnetizability')
+    ap.add_argument('--rotational-g', action='store_true',
+                    help='shielding: also compute the rotational g tensor (rotg.vtu)')
+    ap.add_argument('--spin-rotation', action='store_true',
+                    help='shielding: also compute the nuclear spin-rotation tensors of the chosen nuclei (nsr<N>.vtu)')
+    ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
+                    help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
+    ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',
+                    help='rotational properties: nuclear g factor of each atom, 0 for the default NMR isotope')
     ap.add_argument('--anapole', action='store_true', help='shielding: also compute the anapole magnetizability (anapole.vtu)')
     ap.add_argument('--anapole-origin', nargs=3, type=float, metavar='C',
                     help='shielding: origin for the anapole magnetizability in bohr [centre of the nuclei]; implies --anapole')

@@ -16,6 +16,7 @@ set(sources
     jtensor.F90
     kinds.f90
     lip.f90
+    nucdata.f90
     overlap.f90
     reorder.f90
     settings.f90

@@ -377,6 +377,21 @@ anapole_origin=[x, y, z]
     The origin for the anapole magnetizability, in bohr. Without the
     keyword: the centre of the nuclei.
 
+rotational_g=off
+    Compute the rotational g tensor (see :doc:`rotational`).
+
+spin_rotation=off
+    Compute the nuclear spin-rotation tensors of the nuclei chosen with
+    ``nuclei`` (see :doc:`rotational`).
+
+isotope_masses=[m1, m2, ...]
+    For the rotational properties: the isotope mass of each atom in u, in
+    the order of the basis-set file; 0 takes the most abundant isotope.
+
+nuclear_g=[g1, g2, ...]
+    For the spin-rotation tensors: the nuclear g factor of each atom; 0
+    takes that of the usual NMR isotope of the element.
+
 nuclei=[1, 7]
     The nuclei whose shieldings are computed, as atom numbers in the order
     of the basis-set file. Without the keyword: all nuclei. The choice

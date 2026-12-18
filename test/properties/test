@@ -16,6 +16,8 @@ numbers themselves are checked by benzene/magnetizability. Requires:
   * Properties.nuclei=[1, 7]: those two only, with the values of the full
     run;
   * shielding=off and magnetizability=off to drop their part and its files;
+  * rotational_g=on and spin_rotation=on: rotg.vtu and nsr<N>.vtu with their
+    four arrays (the numbers are checked by test/rotational);
   * a message naming the cause, a non-zero exit and no calculation for:
     both parts off, a nucleus that is not there, a missing nelpts.info,
     files with different numbers of points, an unknown vtu_format.
@@ -257,6 +259,22 @@ def main():
     if rc != 0 or s2 != {2: sig[2]} or c2 or vtus(work('no-magnetizability')) != ['jvec.vtu', 'sigma2.vtu']:
         fail('magnetizability=off: exit status {0}, nuclei {1}, chi {2}, files {3}'.format(
             rc, sorted(s2), c2, vtus(work('no-magnetizability'))))
+
+    # the rotational g tensor and the spin-rotation tensor of one nucleus
+    setup(args.case, work('rotational'),
+          properties='shielding=off\n    magnetizability=off\n    rotational_g=on\n    spin_rotation=on\n    nuclei=[5]')
+    rc, text = gimic(args.binary_dir, work('rotational'))
+    if rc != 0 or vtus(work('rotational')) != ['jvec.vtu', 'nsr5.vtu', 'rotg.vtu']:
+        fail('rotational_g and spin_rotation: exit status {0}, files {1}'.format(rc, vtus(work('rotational'))))
+    if 'g row 3' not in text or 'spin-rotation tensor of atom 5' not in text or 'shielding constant' in text:
+        fail('rotational_g and spin_rotation: the tensors are not in the output')
+    for name, arrays in (('rotg.vtu', ['rotg', 'rotg_aa', 'rotg_bb', 'rotg_cc']),
+                         ('nsr5.vtu', ['nsr', 'nsr_aa', 'nsr_bb', 'nsr_cc'])):
+        n, c, a = read_binary(os.path.join(work('rotational'), name))
+        if n != NPTS or sorted(a) != sorted(arrays + ['points', 'connectivity', 'offsets', 'types']):
+            fail('{0}: {1} points, arrays {2}'.format(name, n, sorted(a)))
+    setup(args.case, work('masses'), properties='rotational_g=on\n    isotope_masses=[12.0, 1.0]')
+    must_stop(args.binary_dir, work('masses'), 'isotope_masses', 'isotope_masses with two numbers')
 
     # what must stop the run before anything is computed
     setup(args.case, work('nothing'), properties='shielding=off\n    magnetizability=off')

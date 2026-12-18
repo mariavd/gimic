@@ -103,6 +103,15 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/properties
            --case=${PROJECT_SOURCE_DIR}/test/c4h4/read-grid
   )
+# rotational g tensor and spin-rotation tensors against Dalton and PySCF
+add_test(
+  NAME
+    rotational
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/rotational/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/rotational
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)
