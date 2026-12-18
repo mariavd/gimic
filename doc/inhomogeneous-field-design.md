@@ -1,0 +1,203 @@
+# Anapole moments and nuclear-moment currents — design
+
+Status: proposal, nothing implemented. The formulas in "Part A" were derived
+for this note and have not yet been checked numerically against published
+values; that check is the first step of the work.
+
+## Why
+
+GIMIC contracts a current-density tensor with one constant field vector
+(`jvector` in `src/libgimic/jtensor.F90`), so it describes the response to a
+uniform magnetic field only. Two questions go beyond that:
+
+1. **Anapole moments in chiral molecules.** A uniform field induces an
+   anapole (toroidal) moment in a chiral molecule, and a field with a
+   non-zero curl induces a magnetic dipole moment. Both are described by the
+   same tensor, the anapole magnetizability.
+2. **The current induced by a nuclear magnetic moment**, the response to the
+   strongly inhomogeneous dipole field of one nucleus.
+
+The two need very different amounts of work, and the first needs much less
+than "inhomogeneous fields" suggests.
+
+## Summary
+
+| Part | What | New input from the QM program | Work in GIMIC |
+|---|---|---|---|
+| A | Anapole magnetizability and its density from the uniform-field current | none, the usual `XDENS` | small: one more integrand in `get_property` |
+| B | Current induced by a nuclear magnetic moment | perturbed densities for the moment of nucleus K (three per nucleus) | moderate: reader, a second diamagnetic term, output |
+| C | Current induced by a field with a gradient or curl | perturbed densities for the field-gradient components | as B, plus a gauge question; deferred |
+
+Recommended order: A, then B, and C only if the pictures of A and B call
+for it.
+
+## Part A — anapole magnetizability from the uniform-field current
+
+### Formulation
+
+A field that is linear in space with only the antisymmetric part of its
+gradient, B(r) = ½ C × r with C = ∇ × B, has the vector potential
+A(r) = −⅓ r × B(r) = −⅙ r × (C × r). The first-order energy of a current
+density J in it is −∫ J·A d³r = −C·a, with the anapole moment
+
+    a = ⅙ ∫ r × (r × J(r)) d³r                                  (1)
+
+For a conserved stationary current (∇·J = 0, J = 0 at infinity) this is
+equal to −¼ ∫ r² J d³r and to the usual toroidal dipole
+(1/10) ∫ [(r·J) r − 2 r² J] d³r.
+
+Inserting the current that GIMIC already computes, J_α(r) = 𝒥_α^{B_β}(r) B_β,
+gives the anapole magnetizability
+
+    a_αβ = ⅙ ∫ [ r × (r × 𝒥^{B_β}(r)) ]_α d³r                    (2)
+
+so that a = a·B. By the symmetry of the mixed second derivative of the
+energy, the same tensor gives the magnetic moment induced by a curl C. The
+tensor is therefore available **without any response to an inhomogeneous
+field**: it is one more moment of the uniform-field current, next to the
+magnetizability (first moment, ½ r × J), which `get_property` already
+integrates.
+
+### Origin dependence
+
+Moving the origin by d changes the tensor by −½ ε_αγδ d_γ χ_δβ, where χ is
+the magnetizability. χ is symmetric, so the trace is unchanged: the
+isotropic anapole magnetizability ā = ⅓ Tr a does not depend on the origin.
+It is a pseudoscalar, zero for achiral molecules and of opposite sign for
+the two enantiomers. This holds for an exactly conserved current. In a
+finite basis the current leaks slightly, so the spread of ā over two or
+three origins is a useful measure of the quality of the calculation and is
+printed.
+
+The individual tensor elements and the density (below) depend on the
+origin. The default origin is the centre of mass, with a keyword to set it.
+
+### The anapole density
+
+The integrand of (2) is written per grid point, as is done for the
+shielding and magnetizability densities: the three diagonal elements and
+their mean, ā(r). In ParaView it shows where in a chiral molecule the
+isotropic anapole magnetizability comes from, with positive and negative
+contributions summed separately as for the shieldings.
+
+Two caveats belong in the documentation. The density depends on the origin
+even though its integral ā does not. And the forms (1), −¼ r² J and the
+toroidal form have the same integral but different densities; form (1) is
+used because it follows directly from the energy expression.
+
+### Changes
+
+- `src/fgimic/jfield.f90`, `get_property`: after the magnetizability loop,
+  the same loop over the grid points with the integrand of (2), using the
+  tensors `jtens` that are already in memory. Note the sign convention there
+  (`bb = -1`), which the new integrand must share.
+- Keywords next to those planned for the shielding mode: `anapole=on|off`
+  (default off) and `anapole_origin`.
+- Output: the tensor, ā, the positive and negative parts, the atomic
+  contributions, the origin test; `anapole.vtu` with ā(r) and the diagonal
+  elements. Binary `.vtu` as decided for the shielding densities.
+- `gimic-prepare --mode shielding` gets `--anapole` once that mode exists
+  (`doc/shielding-density-design.md`, branch `claude/happy-tesla-64rjom`).
+
+### Validation
+
+1. Benzene (`test/benzene/magnetizability`): every element is zero by
+   inversion symmetry. A null test for the implementation and the grid.
+2. A small chiral molecule with published values, for example H2O2 at a
+   fixed dihedral angle: compare ā with Tellgren and Fliegl (finite linear
+   fields) and with the Lazzeretti group's response values. This fixes the
+   sign and unit conventions, which this note does not.
+3. Both enantiomers: ā changes sign, magnitude equal to grid precision.
+4. Origin test as above, with and without GIAOs.
+
+## Part B — current induced by a nuclear magnetic moment
+
+### Formulation
+
+The moment m_K of nucleus K has the vector potential
+A_K(r) = α² m_K × r_K / r_K³ (atomic units, r_K = r − R_K). The induced
+current is, per unit moment,
+
+    𝒥_α^{m_Kβ}(r) = paramagnetic part from D^{m_Kβ}  −  ρ(r) ∂A_Kα/∂m_Kβ   (3)
+
+- The paramagnetic part has the same form as GIMIC's existing
+  common-gauge-origin term (`ct(m,b) = ZETA*ppd` in `contract`), with the
+  perturbed density D^{m_Kβ} (response to the PSO operator) in place of
+  D^{B_β}.
+- The diamagnetic part uses A_K instead of ½ B × r: the factor
+  `this%rho = ½ r` becomes α² r_K / r_K³.
+- There is no gauge origin to choose, since A_K is fixed by the nucleus and
+  vanishes at infinity. The GIAO terms (`prsp1`, `prsp2`) do not apply and
+  are skipped.
+
+### Input
+
+Three perturbed density matrices per nucleus of interest, in the AO basis,
+in the layout of `XDENS`. This is the real cost of Part B: the programs that
+solve for the PSO response (it is needed for spin–spin coupling constants)
+do not write these matrices in GIMIC's format today. Which program to
+interface first, and whether it can export them without source changes, is
+open and has not been checked (see "Open questions").
+
+### Changes
+
+- `src/libgimic/dens.f90`: read a file with 3·N perturbed densities and a
+  header naming the nuclei; `get_pdens` takes the nucleus index.
+- `src/libgimic/jtensor.F90`: a perturbation type on `jtensor_t`
+  (`uniform` | `nuclear`); `contract` and `ctensor_batch` pick the
+  diamagnetic factor from it and skip the GIAO terms for `nuclear`.
+- `src/fgimic`: the field vector becomes the direction of m_K; grids,
+  integration planes, profiles and the 3D output work unchanged on the new
+  tensor. The 1/r_K² singularity of the diamagnetic term at the nucleus
+  needs the same care as the shielding density (no grid point on the
+  nucleus).
+- The CUDA path (PR 19) contracts the same tensors; it is left on the
+  uniform-field case until Part B works on the CPU.
+
+### Validation
+
+1. Reciprocity: the magnetic moment of the induced current,
+   ½ ∫ r × 𝒥^{m_K} d³r, equals minus the transposed shielding tensor of
+   nucleus K, computed with a common gauge origin in the same basis. This
+   ties Part B to the existing shielding-density integration.
+2. ∫ 𝒥^{m_K} d³r = 0 and a small divergence (`divj`).
+3. Pictures against the nuclear-moment currents plotted by DIRAC for a
+   small molecule.
+
+## Part C — currents induced by a field gradient (deferred)
+
+To see the current that a curl C or a general field gradient induces, GIMIC
+needs the perturbed densities for the operator built from
+A(r) = −⅓ r × B(r), with the diamagnetic term −ρ(r) A(r). The machinery is
+that of Part B. Two things make it harder: no production program is known
+to export these response densities (LONDON treats such fields with finite
+field strengths instead), and GIAOs as used in GIMIC are defined for a
+uniform field, so the result would be gauge-origin dependent or need a
+CTOCD-type scheme. The number Part C would deliver, the anapole
+magnetizability, is already available from Part A.
+
+## Open questions
+
+- (M) Which definition and units of the anapole magnetizability to print,
+  so that the numbers compare directly with the papers you use.
+- (M) Which QM program should supply the nuclear-moment perturbed densities.
+  Turbomole, CFOUR and Dalton all compute the PSO response; whether any can
+  write the matrices without source changes has to be checked.
+- (call) Default origin for the anapole density: centre of mass, or the
+  centre of the grid.
+- (call) Whether Part A waits for the shielding mode of `gimic-prepare` or
+  is added to `get_property` first and used with a hand-written input.
+
+## References
+
+- E. I. Tellgren, H. Fliegl, "Non-perturbative treatment of molecules in
+  linear magnetic fields: Calculation of anapole susceptibilities",
+  J. Chem. Phys. 139, 164118 (2013).
+- S. Sen, K. K. Lange, E. I. Tellgren, "Non-perturbative calculation of
+  orbital and spin effects in molecules subject to non-uniform magnetic
+  fields", arXiv:1803.04776.
+- P. Lazzeretti and co-workers on the anapole magnetizabilities of chiral
+  molecules, e.g. "Computational study of basis set and electron correlation
+  effects on anapole magnetizabilities of chiral molecules".
+- DIRAC manual, visualisation module (currents induced by a nuclear
+  magnetic dipole).
