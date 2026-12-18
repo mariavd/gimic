@@ -1431,7 +1431,8 @@ contains
         integer(int32), allocatable, intent(in) :: cells(:,:)
 
         real(DP), dimension(:,:), pointer :: jtens
-        real(DP), allocatable :: mass(:), gnuc(:), vdata(:,:), acont(:)
+        real(DP), allocatable :: mass(:), gnuc(:), vdata(:,:), acont(:,:), &
+            apos(:,:), aneg(:,:)
         integer, allocatable :: znum(:), owner(:)
         logical, allocatable :: nmr_default(:)
         character(len=12), dimension(4), parameter :: g_names = &
@@ -1506,7 +1507,7 @@ contains
         end do
 
         ! the atom each grid point belongs to
-        allocate(owner(npts), acont(natoms))
+        allocate(owner(npts), acont(natoms,4), apos(natoms,4), aneg(natoms,4))
         iatom = 1
         last = nelpts(1,2)
         do i=1, npts
@@ -1546,7 +1547,7 @@ contains
         if (settings%rotational_g) then
             dcur = 0.d0
             dden = 0.d0
-            acont = 0.d0
+            call clear_contributions()
             do i=1, npts
                 t = reshape(jtens(:,i), (/3,3/))
                 jb = -t
@@ -1563,7 +1564,7 @@ contains
                     vdata(i,a+1) = PROTON_MASS_AU*d(a,a)*winv(a)
                 end do
                 vdata(i,1) = sum(vdata(i,2:4))/3.d0
-                acont(owner(i)) = acont(owner(i)) + wg(i)*vdata(i,1)
+                call add_point(i)
             end do
             tnuc = 0.d0
             do k=1, natoms
@@ -1602,7 +1603,7 @@ contains
                 fac = gnuc(k)/(2.d0*PROTON_MASS_AU)*ALPHA_FS**2*HARTREE_KHZ
                 dcur = 0.d0
                 dden = 0.d0
-                acont = 0.d0
+                call clear_contributions()
                 do i=1, npts
                     t = reshape(jtens(:,i), (/3,3/))
                     jb = -t
@@ -1620,7 +1621,7 @@ contains
                         vdata(i,a+1) = fac*d(a,a)*winv(a)
                     end do
                     vdata(i,1) = sum(vdata(i,2:4))/3.d0
-                    acont(owner(i)) = acont(owner(i)) + wg(i)*vdata(i,1)
+                    call add_point(i)
                 end do
                 tnuc = 0.d0
                 do i=1, natoms
@@ -1645,7 +1646,8 @@ contains
             end do
         end if
 
-        deallocate(mass, gnuc, znum, nmr_default, owner, acont, vdata)
+        deallocate(mass, gnuc, znum, nmr_default, owner, acont, apos, aneg, &
+            vdata)
     contains
         ! ttot, tnuc, tcur, tden in the input frame and in the principal
         ! axes, and the atomic contributions to the electronic part
@@ -1653,7 +1655,9 @@ contains
             character(*), intent(in) :: name, fmt
 
             real(DP), dimension(3,3) :: p, pn, pc, pd
-            integer :: l
+            integer :: l, k
+            character(len=4), dimension(4), parameter :: comp = &
+                (/ 'mean', 'AA  ', 'BB  ', 'CC  ' /)
 
             do l=1, 3
                 write(*,"(X,A,A,I1,3"//fmt//")") name, " row ", l, ttot(l,:)
@@ -1674,11 +1678,50 @@ contains
             end do
             write(*,"(X,A,A,"//fmt//")") name, " one third of the trace = ", &
                 (p(1,1) + p(2,2) + p(3,3))/3.d0
-            write(*,*) "atom contributions to the electronic part of it"
-            do l=1, natoms
-                write(*,"(A5,I5,"//fmt//")") "atom ", l, acont(l)
+            write(*,*) "electronic part of the diagonal in the principal axes"
+            write(*,*) "and of one third of its trace (mean):"
+            write(*,*) "total, positive and negative contributions"
+            do l=1, 4
+                write(*,"(X,A8,3"//fmt//")") name//'_'//trim(comp(l)), &
+                    sum(acont(:,l)), sum(apos(:,l)), sum(aneg(:,l))
             end do
-            write(*,"(A10,"//fmt//")") "sum ", sum(acont)
+            write(*,*) "atom contributions to the electronic part:"
+            write(*,"(X,A9,4A16)") "atom", (name//'_'//trim(comp(l)), l=1, 4)
+            do l=1, natoms
+                write(*,"(A5,I5,4"//fmt//")") "atom ", l, acont(l,:)
+            end do
+            write(*,"(A10,4"//fmt//")") "sum ", (sum(acont(:,k)), k=1, 4)
+            write(*,*) "atom contributions to the mean: total, positive, negative"
+            do l=1, natoms
+                write(*,"(A5,I5,3"//fmt//")") "atom ", l, acont(l,1), &
+                    apos(l,1), aneg(l,1)
+            end do
+            write(*,"(A10,3"//fmt//")") "sum ", sum(acont(:,1)), &
+                sum(apos(:,1)), sum(aneg(:,1))
+        end subroutine
+
+        subroutine clear_contributions()
+            acont = 0.d0
+            apos = 0.d0
+            aneg = 0.d0
+        end subroutine
+
+        ! add grid point i of vdata (mean, AA, BB, CC) to the atom
+        ! contributions, split by sign
+        subroutine add_point(i)
+            integer, intent(in) :: i
+            integer :: c
+            real(DP) :: v
+
+            do c=1, 4
+                v = wg(i)*vdata(i,c)
+                acont(owner(i),c) = acont(owner(i),c) + v
+                if (v > 0.d0) then
+                    apos(owner(i),c) = apos(owner(i),c) + v
+                else
+                    aneg(owner(i),c) = aneg(owner(i),c) + v
+                end if
+            end do
         end subroutine
 
         ! v^2 1 - v v^T

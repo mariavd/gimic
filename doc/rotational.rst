@@ -155,8 +155,11 @@ Output
 For the g tensor and for each spin-rotation tensor GIMIC prints the tensor
 in the input frame (``g row``, ``M row``) and in the principal axes
 (``principal row``), the diagonal elements split into the contribution of
-the nuclei, of the current density and of the electron density, and the
-contribution of each atom of the integration grid to the electronic part.
+the nuclei, of the current density and of the electron density, the contributions of the atoms of the integration grid
+to the electronic part of each diagonal element and of their mean, and the
+split of the electronic part into positive and negative contributions (for
+the mean also atom by atom), as for the shieldings. The atom contributions
+and the signs add up to the electronic part.
 
 The densities are written to ``rotg.vtu`` and ``nsr<N>.vtu`` for ParaView,
 on the mesh of the shielding densities. The arrays ``rotg_aa``,
@@ -164,6 +167,44 @@ on the mesh of the shielding densities. The arrays ``rotg_aa``,
 electronic part of the diagonal elements in the principal axes, per
 bohr\ :sup:`3`; ``rotg`` (``nsr``) is their mean. The contribution of the
 nuclei is not a density and is only printed.
+
+How to read the densities
+-------------------------
+
+* **They are not unique.** Only the integrals are observables. Anything
+  that integrates to zero can be added to the integrand without changing
+  the tensor, so a different but equivalent formula gives a different
+  picture, just as for the shielding density. The densities written here
+  are the integrands of the formulas above.
+* **The electronic part is a small difference of large terms.** The
+  current term and the density term have opposite signs and are each
+  several times larger than their sum (HF, cc-pVDZ, g\ :sub:`BB`: 2.95
+  and -3.21). The density therefore has positive and negative regions, its
+  values near the nuclei hide everything else, and the colour range has to
+  be set by hand in ParaView. The positive and negative contributions in
+  the output show how much cancels.
+* **The g density depends on where r is measured from.** The centre of
+  mass is part of the definition of the g tensor (the molecule rotates
+  about it), so the origin is not a free choice, but the density at a point
+  grows with its distance from the centre of mass and does not look like a
+  shielding density. In a finite basis the induced current is not exactly
+  conserved, and measuring r from another point changes the current term
+  slightly (about 1 % in cc-pVDZ); the formula above always uses the centre
+  of mass.
+* **The spin-rotation density is centred on its nucleus** and falls off as
+  :math:`1/r_K^3` like the shielding density of that nucleus, so it is
+  dominated by the region near it. A few points very close to the nuclei
+  can be left out of the ParaView mesh (gimic-prepare says how many); they
+  are still integrated.
+* **The atom contributions are a partition of the grid**, given by the
+  weights of the integration grid, not a physical partition of the
+  molecule, as for the shieldings.
+* **Only the diagonal elements in the principal axes are written as
+  densities.** Off-diagonal elements, which a molecule of low symmetry can
+  have also in the principal axes, are only printed.
+* **The g tensor needs a large basis.** It is as accurate as the
+  integrated magnetizability: a few per cent off in cc-pVDZ, below 0.1 %
+  in aug-cc-pVQZ. The spin-rotation tensors are accurate in any basis.
 
 .. [1] J. Gauss, K. Ruud, T. Helgaker, J. Chem. Phys. 105, 2804 (1996).
 .. [2] W. H. Flygare, Chem. Rev. 74, 653 (1974).

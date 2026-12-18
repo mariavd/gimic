@@ -118,15 +118,17 @@ def gimic(binary_dir, work):
 
 def results(text):
     """{'g' or atom number: {'input': 3x3, 'principal': 3x3, 'parts': 3 rows
-    of total, nuclei, current, density, 'atoms': [...], 'sum': x}}"""
+    of total, nuclei, current, density, 'signs': {mean/AA/BB/CC: total,
+    positive, negative}, 'atoms': [mean, AA, BB, CC] per atom, 'atom_signs':
+    [mean, positive, negative] per atom, 'sum', 'sign_sum'}}"""
     res, cur = {}, None
     for line in text.splitlines():
         w = line.split()
         t = line.strip()
         if t == 'rotational g tensor':
-            cur = res.setdefault('g', {'input': [], 'principal': [], 'parts': [], 'atoms': []})
+            cur = res.setdefault('g', {'input': [], 'principal': [], 'parts': [], 'atoms': [], 'atom_signs': [], 'signs': {}})
         elif t.startswith('spin-rotation tensor of atom'):
-            cur = res.setdefault(int(w[4]), {'input': [], 'principal': [], 'parts': [], 'atoms': []})
+            cur = res.setdefault(int(w[4]), {'input': [], 'principal': [], 'parts': [], 'atoms': [], 'atom_signs': [], 'signs': {}})
         elif cur is None:
             continue
         elif len(w) == 6 and w[0] in 'gM' and w[1] == 'row':
@@ -135,16 +137,40 @@ def results(text):
             cur['principal'].append([float(x) for x in w[4:]])
         elif len(w) == 5 and w[0] in ('gAA', 'gBB', 'gCC', 'MAA', 'MBB', 'MCC'):
             cur['parts'].append([float(x) for x in w[1:]])
-        elif len(w) == 3 and w[0] == 'atom' and line.startswith('atom'):
-            cur['atoms'].append(float(w[2]))
-        elif len(w) == 2 and w[0] == 'sum':
-            cur['sum'] = float(w[1])
+        elif len(w) == 4 and w[0][:2] in ('g_', 'M_'):
+            cur['signs'][w[0][2:]] = [float(x) for x in w[1:]]
+        elif len(w) == 6 and w[0] == 'atom' and line.startswith('atom'):
+            cur['atoms'].append([float(x) for x in w[2:]])
+        elif len(w) == 5 and w[0] == 'atom' and line.startswith('atom'):
+            cur['atom_signs'].append([float(x) for x in w[2:]])
+        elif len(w) == 5 and w[0] == 'sum':
+            cur['sum'] = [float(x) for x in w[1:]]
+        elif len(w) == 4 and w[0] == 'sum':
+            cur['sign_sum'] = [float(x) for x in w[1:]]
     for key, val in res.items():
-        if [len(val['input']), len(val['principal']), len(val['parts'])] != [3, 3, 3] or 'sum' not in val:
+        if [len(val['input']), len(val['principal']), len(val['parts'])] != [3, 3, 3] \
+                or 'sum' not in val or 'sign_sum' not in val \
+                or sorted(val['signs']) != ['AA', 'BB', 'CC', 'mean'] \
+                or len(val['atoms']) != len(val['atom_signs']):
             fail('the output for {0} is incomplete'.format(key))
-        el = sum(p[2] + p[3] for p in val['parts'])/3.0
-        if abs(sum(val['atoms']) - el) > 1.0e-5*max(1.0, abs(el)) or abs(val['sum'] - el) > 1.0e-5*max(1.0, abs(el)):
-            fail('{0}: the atoms add up to {1}, the electronic part is {2}'.format(key, sum(val['atoms']), el))
+        # electronic part: mean, AA, BB, CC
+        diag = [p[2] + p[3] for p in val['parts']]
+        el = [sum(diag)/3.0] + diag
+
+        def near(a, b):
+            return abs(a - b) <= 1.0e-5*max(1.0, abs(b))
+        for c, comp in enumerate(('mean', 'AA', 'BB', 'CC')):
+            atoms = sum(a[c] for a in val['atoms'])
+            if not (near(atoms, el[c]) and near(val['sum'][c], el[c]) and near(val['signs'][comp][0], el[c])):
+                fail('{0} {1}: the atoms add up to {2}, the electronic part is {3}'.format(key, comp, atoms, el[c]))
+            tot, pos, neg = val['signs'][comp]
+            if not (pos >= 0.0 >= neg and near(pos + neg, tot)):
+                fail('{0} {1}: positive + negative is not the total'.format(key, comp))
+        for a, s in zip(val['atoms'], val['atom_signs']):
+            if not (near(a[0], s[0]) and near(s[1] + s[2], s[0]) and s[1] >= 0.0 >= s[2]):
+                fail('{0}: the atom split into signs does not add up'.format(key))
+        if not near(sum(s[1] for s in val['atom_signs']), val['signs']['mean'][1]):
+            fail('{0}: the positive atom contributions do not add up'.format(key))
         for i in range(3):
             if abs(sum(val['parts'][i][1:]) - val['parts'][i][0]) > 2.0e-6*max(1.0, abs(val['parts'][i][0])):
                 fail('{0}: nuclei + current + density is not the total'.format(key))
