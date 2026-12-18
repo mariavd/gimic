@@ -157,11 +157,11 @@ if r.returncode != 0:
     sys.exit('gimic-prepare --mode shielding failed')
 ds = os.path.join(a.work_dir, 'shielding')
 for n in ('gimic.inp', 'gimic.out', 'gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info', 'grid.1.ele',
-          'mol-bohr.cml', 'settings.json', 'shieldings.txt', 'sigma1.vtu', 'sigma7.vtu', 'intchi.vtu', 'jvec.vtu'):
+          'mol-bohr.cml', 'settings.json', 'shieldings.txt', 'sigma_1.vtu', 'sigma_7.vtu', 'intchi.vtu', 'jvec.vtu'):
     if not os.path.exists(os.path.join(ds, n)):
         sys.exit('missing %s' % os.path.join(ds, n))
 sigma = sorted(n for n in os.listdir(ds) if n.startswith('sigma'))
-if sigma != ['sigma1.vtu', 'sigma7.vtu']:
+if sigma != ['sigma_1.vtu', 'sigma_7.vtu']:
     sys.exit('sigma files %s, expected those of nuclei 1 and 7 only' % sigma)
 # nothing is written next to MOL and XDENS
 if sorted(os.listdir(a.work_dir)) != sorted(before + ['shielding']):
@@ -201,12 +201,12 @@ m = re.search(r'a\.u\.\s+(-?\d+\.\d+)', table)
 if not m or abs(float(m.group(1)) + 11.795) > 0.3:
     sys.exit('magnetizability %s, expected about -11.8 a.u.' % (m and m.group(1)))
 # binary .vtu with the three components
-with open(os.path.join(ds, 'sigma7.vtu'), 'rb') as f:
+with open(os.path.join(ds, 'sigma_7.vtu'), 'rb') as f:
     head = f.read(1500)
 for word in (b'format="appended"', b'Name="sigma_xx"', b'Name="sigma_yy"', b'Name="sigma_zz"',
              ('NumberOfPoints="%d"' % npts).encode(), ('NumberOfCells="%d"' % ncells).encode()):
     if word not in head:
-        sys.exit('sigma7.vtu: %s not in the header' % word.decode())
+        sys.exit('sigma_7.vtu: %s not in the header' % word.decode())
 
 # the grid of that run for another one, without the magnetizability or the mesh
 cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
@@ -258,6 +258,45 @@ with open(os.path.join(da, 'anapole.vtu'), 'rb') as f:
 for word in (b'Name="anapole"', b'Name="anapole_xx"', b'Name="anapole_yy"', b'Name="anapole_zz"'):
     if word not in head:
         sys.exit('anapole.vtu: %s not in the header' % word.decode())
+
+# the rotational g tensor and the spin-rotation tensor of one nucleus, on the
+# same grid and mesh
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'R', '--no-shielding', '--no-magnetizability', '--rotational-g', '--spin-rotation', '--nuclei', '7',
+       '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode shielding --rotational-g --spin-rotation failed')
+dr = os.path.join(a.work_dir, 'shielding_R')
+with open(os.path.join(dr, 'settings.json')) as f:
+    recr = json.load(f)
+if recr['rotational_g'] is not True or recr['spin_rotation'] is not True or recr['nuclei'] != [7]:
+    sys.exit('settings.json of the rotational run: %s' % recr)
+with open(os.path.join(dr, 'shieldings.txt')) as f:
+    tr = f.read()
+if 'rotational g tensor' not in tr or 'spin-rotation tensor of atom 7' not in tr or 'Shieldings' in tr \
+        or 'atom contributions' in tr:
+    sys.exit('--rotational-g --spin-rotation: table\n%s' % tr)
+if sorted(n for n in os.listdir(dr) if n.endswith('.vtu')) != ['jvec.vtu', 'nsr_7.vtu', 'rotg.vtu']:
+    sys.exit('the rotational run should write rotg.vtu, nsr_7.vtu and jvec.vtu: %s' % sorted(os.listdir(dr)))
+with open(os.path.join(dr, 'nsr_7.vtu'), 'rb') as f:
+    head = f.read(1500)
+for word in (b'Name="nsr"', b'Name="nsr_aa"', b'Name="nsr_bb"', b'Name="nsr_cc"'):
+    if word not in head:
+        sys.exit('nsr_7.vtu: %s not in the header' % word.decode())
+
+# --rotational-density electronic reaches the input (dry run)
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'E', '--no-shielding', '--no-magnetizability', '--spin-rotation', '--nuclei', '7',
+       '--rotational-density', 'electronic', '--dry-run', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+with open(os.path.join(a.work_dir, 'shielding_E', 'gimic.inp')) as f:
+    if r.returncode != 0 or 'rotational_density=electronic' not in f.read():
+        sys.exit('--rotational-density electronic is not in gimic.inp')
 
 # what the mode refuses
 for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),

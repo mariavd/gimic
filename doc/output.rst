@@ -54,11 +54,11 @@ For open-shell calculations ``edens`` is the total density, and the files ``eden
 
 shieldings and magnetizability (``prop=on``, see ``gimic-prepare --mode shielding``), if the mesh ``grid.1.ele`` is present:
 
-* ``sigma<N>.vtu``: for each chosen nucleus *N* (the atom number, not padded) the integrands of the diagonal elements of its shielding tensor, as the arrays ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` in ppm per bohr³. Their sum divided by 3 is the shielding density, the integrand of the shielding constant
+* ``sigma_<N>.vtu``: for each chosen nucleus *N* (the atom number, not padded) the integrands of the diagonal elements of its shielding tensor, as the arrays ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` in ppm per bohr³. Their sum divided by 3 is the shielding density, the integrand of the shielding constant
 * ``intchi.vtu``: the integrands of the diagonal elements of the magnetizability, as the arrays ``intchi_xx``, ``intchi_yy`` and ``intchi_zz`` in atomic units
 * ``jvec.vtu``: the current density vector on the same mesh, array ``vectors``
 
-The ".vtu" files are binary unless ``vtu_format=ascii`` is set in the Advanced section. Earlier versions wrote four text files per nucleus (``sigma<N>.vtu`` with the sum, ``sigma_xx<N>.vtu``, ``sigma_yy<N>.vtu``, ``sigma_zz<N>.vtu``) and likewise four ``intchi`` files; the three components are now arrays of one file and the sum is left to ParaView.
+The ".vtu" files are binary unless ``vtu_format=ascii`` is set in the Advanced section. Earlier versions wrote four text files per nucleus (``sigma<N>.vtu`` with the sum, ``sigma_xx<N>.vtu``, ``sigma_yy<N>.vtu``, ``sigma_zz<N>.vtu``) and likewise four ``intchi`` files; the three components are now arrays of one file and the sum is left to ParaView. The per-nucleus files were later renamed from ``sigma<N>.vtu`` to ``sigma_<N>.vtu`` (and ``nsr_<N>.vtu`` for the spin-rotation densities), so that the atom number stands apart.
 
 only for open-shell calculations:
 

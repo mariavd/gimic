@@ -74,6 +74,7 @@ contains
         integer(I4) :: hostnm, ierr, i
         character(BUFLEN) :: fdate, sys
         integer(I4), dimension(:), pointer :: iptr
+        real(DP), dimension(:), pointer :: dptr
 
 
         call getkw(input, 'debug', debug_level)
@@ -126,10 +127,36 @@ contains
                 settings%nuclei = iptr
             end if
         end if
+        call getkw(input, 'Properties.rotational_g', settings%rotational_g)
+        call getkw(input, 'Properties.spin_rotation', settings%spin_rotation)
+        settings%rotational_density_electronic = read_rotational_density()
+        if (keyword_is_set(input, 'Properties.isotope_masses')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.isotope_masses', dptr)
+            if (associated(dptr)) then
+                allocate(settings%isotope_masses(size(dptr)))
+                settings%isotope_masses = dptr
+            end if
+        end if
+        if (keyword_is_set(input, 'Properties.nuclear_g')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.nuclear_g', dptr)
+            if (associated(dptr)) then
+                allocate(settings%nuclear_g(size(dptr)))
+                settings%nuclear_g = dptr
+            end if
+        end if
         if (settings%prop .and. .not.settings%shielding .and. &
-            .not.settings%magnetizability .and. .not.settings%anapole) then
+            .not.settings%magnetizability .and. .not.settings%anapole .and. &
+            .not.settings%rotational_g .and. .not.settings%spin_rotation) then
             call msg_error('prop=on with shielding=off, magnetizability=off &
                 &and anapole=off: nothing to compute')
+            stop 1
+        end if
+        if (settings%prop .and. settings%is_uhf .and. &
+            (settings%rotational_g .or. settings%spin_rotation)) then
+            call msg_error('Properties.rotational_g and spin_rotation are &
+                &implemented for closed-shell molecules only')
             stop 1
         end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)
@@ -185,6 +212,33 @@ contains
             stop
         end if
     end subroutine
+
+    ! Properties.rotational_density: true for electronic, false for tensor
+    ! (the default); not case sensitive
+    function read_rotational_density() result(electronic)
+        logical :: electronic
+
+        character(BUFLEN) :: mode
+        integer(I4) :: i
+
+        mode = 'tensor'
+        call getkw(input, 'Properties.rotational_density', mode)
+        do i=1,len_trim(mode)
+            if (mode(i:i) >= 'A' .and. mode(i:i) <= 'Z') then
+                mode(i:i) = achar(iachar(mode(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(mode)))
+        case ('tensor')
+            electronic = .false.
+        case ('electronic')
+            electronic = .true.
+        case default
+            call msg_error('Properties.rotational_density must be tensor or &
+                &electronic, not ' // trim(mode))
+            stop 1
+        end select
+    end function
 
     ! Advanced.vti_format or Advanced.vtu_format: true for ascii, false for
     ! binary (the default); not case sensitive

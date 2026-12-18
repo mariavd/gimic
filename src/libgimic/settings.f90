@@ -59,6 +59,16 @@ module settings_module
         logical :: magnetizability=.true.
         ! nuclei whose shieldings are computed; not allocated = all
         integer(I4), allocatable :: nuclei(:)
+        ! rotational g tensor and spin-rotation tensors with prop=on, see
+        ! rotational_property
+        logical :: rotational_g=.false.
+        logical :: spin_rotation=.false.
+        ! Properties.rotational_density=electronic: write xi - xi_dia and
+        ! sigma - sigma_dia densities instead of those of g and M
+        logical :: rotational_density_electronic=.false.
+        ! per atom, 0 = the default: isotope mass (u) and nuclear g factor
+        real(DP), allocatable :: isotope_masses(:)
+        real(DP), allocatable :: nuclear_g(:)
     end type
 
     type(settings_t), save :: settings
