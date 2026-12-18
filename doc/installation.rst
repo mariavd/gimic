@@ -8,7 +8,9 @@ ideally all of the packages collected in
 the ``requirements.txt`` file.
 To build and run GIMIC you need Python 3 with ``pyparsing >= 3.0`` and
 ``pyyaml``; the tests need ``runtest``; ``numpy`` is used by some of the
-tools. ``gimic-prepare --mode shielding`` alone needs ``numgrid`` (version 2
+tools. ``setup`` stops with an error when ``pyparsing`` is missing or older
+than 3.0 for the Python that will run ``gimic``, and says how to install it.
+``gimic-prepare --mode shielding`` alone needs ``numgrid`` (version 2
 or later) and ``scipy``; everything else works without them. On systems
 older than glibc 2.34 (for example RHEL 8 and Rocky 8) ``pip install
 numgrid`` compiles the package, which needs a Rust toolchain; the option
