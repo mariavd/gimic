@@ -45,6 +45,8 @@
    Total number of grid points  :        88
 
  *** Grid plot in grid.xyz
+    Magnetic field <x,y,z> =   0.00000   0.00000  -1.00000
+
  INFO: Closed-shell calculation
 
  Integrating current density
@@ -62,6 +64,8 @@
 
 
  *** Integrating current
+    Magnetic field <x,y,z> =   0.00000   0.00000  -1.00000
+
 
  ************************************************************
     Induced current (au)    :     0.412031

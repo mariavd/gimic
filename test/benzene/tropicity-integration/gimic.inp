@@ -6,7 +6,7 @@ basis="MOL"
 xdens="XDENS"
 debug=1
 openshell=false
-magnet_axis=X
+magnet=[0.0, 0.0, -1.0]    # perpendicular to the molecular plane
 
 Grid(bond) {
     type=gauss

@@ -13,7 +13,7 @@ options = cli()
 
 f = [
     get_filter(from_string=' *** Integrating current',
-               num_lines=10,
+               num_lines=12,
                rel_tolerance=1.0e-8),
 ]
 

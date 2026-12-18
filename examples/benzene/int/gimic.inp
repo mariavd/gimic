@@ -6,7 +6,7 @@ basis="../MOL"
 xdens="../XDENS"
 debug=1           # debug print level
 openshell=false 
-magnet_axis=X #[-] i,j,k || x,y,z -> align magnet along axis
+magnet=[0.0, 0.0, -1.0]    # perpendicular to the molecular plane
 
 # grid type can be: base/std, bond or file (see examples below)
 Grid(bond) {                    # define grid orthogonal to a bond 

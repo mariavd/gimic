@@ -16,10 +16,10 @@ options = cli()
 # since the reference values are zero)
 f = [
     get_filter(from_string=' *** Integrating |J|',
-               num_lines=11,
+               num_lines=13,
                abs_tolerance=1.0e-12),
     get_filter(from_string=' *** Integrating current',
-               num_lines=10,
+               num_lines=12,
                abs_tolerance=1.0e-12),
 ]
 

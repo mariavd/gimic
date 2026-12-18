@@ -46,11 +46,15 @@ This is F-GIMIC.
    Total number of grid points  :      1296
 
  *** Grid plot in grid.xyz
+    Magnetic field <x,y,z> =   0.00000   0.00000  -1.00000
+
  INFO: Closed-shell calculation
 
  Integrating current density
  *****************************************
  *** Integrating |J|
+    Magnetic field <x,y,z> =   0.00000   0.00000  -1.00000
+
   Integration bound set to radius    2.0000000000000000
 
  ************************************************************
@@ -64,6 +68,8 @@ This is F-GIMIC.
 
 
  *** Integrating current
+    Magnetic field <x,y,z> =   0.00000   0.00000  -1.00000
+
   Integration bound set to radius    2.0000000000000000
 
  ************************************************************
