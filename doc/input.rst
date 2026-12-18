@@ -265,6 +265,13 @@ paramag=on
 GIAO=on
     Turn on/off gauge including atomic orbtitals (experts only)
 
+check_electrons=on
+    Compute the number of electrons in the density, tr(DS), at start-up and
+    stop if it is not a whole number. That happens when the basis set in the
+    ``MOL`` file does not match the density, for example when the
+    contractions of an atom are not grouped by angular momentum
+    (see :ref:`basis-check`). With ``off`` GIMIC only warns.
+
 screening=on
     Use screening to speed up calculations
 

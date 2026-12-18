@@ -74,6 +74,7 @@ def parse_keywords(args):
     adv.add_kw('divj_step', 'DBL', (1.0e-3,))
     adv.add_kw('vti_format', 'STR', ('binary',))
     adv.add_kw('vtu_format', 'STR', ('binary',))
+    adv.add_kw('check_electrons', 'BOOL', (True,))
 
     ess=getkw.Section('Essential')
     ess.add_kw('acid', 'BOOL', (False,))

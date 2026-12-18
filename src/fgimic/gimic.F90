@@ -17,6 +17,7 @@ program gimic
     use grid_class
     use basis_class
     use dens_class
+    use overlap_module
     use jtensor_class
     use jfield_class
     use divj_class
@@ -100,6 +101,7 @@ contains
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
+        call getkw(input, 'Advanced.check_electrons', settings%check_electrons)
         settings%vti_ascii = read_format('vti_format')
         settings%vtu_ascii = read_format('vtu_format')
 
@@ -221,6 +223,9 @@ contains
 
             call new_dens(xdens, mol)
             call read_dens(xdens, settings%xdens)
+            ! a MOL file that does not match the density gives wrong
+            ! results without any other sign
+            call check_electron_count(mol, xdens, settings%check_electrons)
         end if
 
         call new_grid(grid, input, mol)
