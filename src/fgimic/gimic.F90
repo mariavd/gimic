@@ -132,6 +132,11 @@ contains
             stop 1
         end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)
+        call getkw(input, 'Essential.vorticity', settings%vorticity)
+        if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
+            call msg_warn('vorticity=on needs calc=divj, ignored')
+            settings%vorticity=.false.
+        end if
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
         call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)
         call getkw(input, 'Tropicity.tolerance', settings%trop_tol)
@@ -342,16 +347,20 @@ contains
         if (.not. settings%dryrun) then
             call calc_divj(dj, mol, xdens)
             call divj_plots(dj)
+            call vorticity_plots(dj)
 
             if (settings%is_uhf) then
                 call calc_divj(dj, mol, xdens, 'alpha')
                 call divj_plots(dj, 'alpha')
+                call vorticity_plots(dj, 'alpha')
 
                 call calc_divj(dj, mol, xdens, 'beta')
                 call divj_plots(dj, 'beta')
+                call vorticity_plots(dj, 'beta')
 
                 call calc_divj(dj, mol, xdens, 'spindens')
                 call divj_plots(dj, 'spindens')
+                call vorticity_plots(dj, 'spindens')
             end if
         end if
         call del_divj(dj)

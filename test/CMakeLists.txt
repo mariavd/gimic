@@ -71,6 +71,7 @@ gimic_test(benzene/tropicity-capture)
 gimic_test(benzene/tropicity-integration)
 gimic_test(cot/tropicity-integration)
 gimic_test(benzene/divj)
+gimic_test(benzene/vorticity)
 gimic_test(c4h4/divj-file)
 gimic_test(open-shell/divj)
 # calc=divj against itself and against calc=cdens; see test/divj-consistency/test
