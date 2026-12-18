@@ -104,3 +104,12 @@ if(ENABLE_OPENMP)
   gimic_thread_test(profile benzene/profile 1,4)
   gimic_thread_test(divj-closed-shell benzene/divj 1,4,16)
 endif()
+
+# tr(D S) must be a whole number: a MOL file with the contractions in the
+# wrong order stops the run; see test/electron-count/test
+add_test(
+  NAME electron-count
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/electron-count/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/electron-count
+  )

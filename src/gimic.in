@@ -28,7 +28,7 @@ def main():
 
     from fgimic.gimic import GimicDriver
     gimic = GimicDriver(args, inkeys)
-    gimic.run()
+    return gimic.run()
 
 def parse_cmdline():
     parser = ArgumentParser(description="GIMIC {0}".format(version))
@@ -73,6 +73,7 @@ def parse_keywords(args):
     adv.add_kw('lip_order', 'INT', (3,))
     adv.add_kw('divj_step', 'DBL', (1.0e-3,))
     adv.add_kw('vti_format', 'STR', ('binary',))
+    adv.add_kw('check_electrons', 'BOOL', (True,))
 
     ess=getkw.Section('Essential')
     ess.add_kw('acid', 'BOOL', (False,))
@@ -290,6 +291,6 @@ def check_top(top):
             top['magnet_axis'][0].setkw('X')
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
 
 # vim:et:sw=4:

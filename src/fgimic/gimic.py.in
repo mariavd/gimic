@@ -30,8 +30,14 @@ class GimicDriver:
             os.environ.setdefault(var, '1')
 
         command = '{0} {1} < {2}'.format(launcher, GIMIC_EXECUTABLE, infile)
-        os.system(command)
+        status = os.system(command)
 
         os.unlink(infile)
+
+        # pass on the exit code of gimic.bin, so that job scripts see a
+        # stop (for example the electron count check) as a failure
+        if os.name == 'posix':
+            return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
+        return status
 
 # vim:et:ts=4:sw=4

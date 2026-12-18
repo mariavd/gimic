@@ -42,6 +42,8 @@ module settings_module
         integer(I4), dimension(2) :: morange
         integer(I4) :: lip_order
         real(DP) :: divj_step=1.d-3
+        ! stop if tr(D S) is not a whole number (Advanced.check_electrons)
+        logical :: check_electrons=.true.
         ! .vti files as text instead of binary (Advanced.vti_format=ascii)
         logical :: vti_ascii=.false.
     end type
