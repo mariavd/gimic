@@ -322,6 +322,50 @@ The divergence vanishes for the exact current density. With finite basis
 sets it does not, and its magnitude shows where and how much charge
 conservation is violated.
 
+Vorticity and Q criterion
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The six displaced points give all nine derivatives
+:math:`G_{ac} = \partial J_a / \partial x_c`, not only the three that make up
+the divergence. With ``vorticity=on`` in the Essential section a
+``calc=divj`` calculation also writes, at no extra cost:
+
+* the vorticity :math:`\boldsymbol{\omega} = \nabla \times \mathbf{J}`;
+* its component along the unit vector of the magnetic field,
+  :math:`\boldsymbol{\omega} \cdot \hat{\mathbf{B}}`;
+* the Q criterion
+
+  .. math::
+
+     Q = \tfrac{1}{2}\left(\lVert \mathbf{W} \rVert^2 - \lVert \mathbf{S} \rVert^2\right)
+       = -\tfrac{1}{2} \sum_{a,c} G_{ac} G_{ca},
+
+  where :math:`\mathbf{S}` and :math:`\mathbf{W}` are the symmetric and the
+  antisymmetric parts of :math:`\mathbf{G}`. Q is positive where rotation
+  dominates over strain, that is, inside vortices.
+
+calc=divj
+
+Essential {
+  vorticity=on
+}
+
+The quantities are the same as those of ParaView's Gradient filter
+("Compute Vorticity", "Compute QCriterion"), but the derivatives come from
+the current density itself instead of from neighbouring grid points, so they
+do not depend on the grid spacing.
+
+The sign of :math:`\boldsymbol{\omega} \cdot \hat{\mathbf{B}}` does not change
+when the field is reversed. Around a vortex core it is positive for a
+diatropic and negative for a paratropic vortex. On a plane 1 bohr above
+benzene it is negative in the paratropic region at the centre of the ring and
+positive above the C–C bonds. It is not a tropicity, however. The vorticity
+changes sign in the outer part of any vortex whose current falls off faster
+than 1/r, and it is non-zero in shear flow. Above benzene it is negative
+between 3.5 and 4.5 bohr from the axis on the line through the bond midpoints, where the current is diatropic and Q
+is positive. For the tropicity use ``tropicity=on`` (see below), which
+follows the streamlines.
+
 Electron density
 -----------------
 
@@ -430,6 +474,13 @@ nuclei=[1, 7]
     time, which goes into the current density on the grid. The
     contributions printed for each nucleus still list all atoms: they say
     from which atom's grid points the shielding comes.
+
+Vorticity
+~~~~~~~~~
+vorticity=off
+    With ``calc=divj``: also write the vorticity, its component along the
+    magnetic field and the Q criterion, see "Vorticity and Q criterion"
+    above. Ignored with a warning for other kinds of calculation.
 
 Tropicity by streamline tracing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

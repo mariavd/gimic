@@ -10,6 +10,15 @@
 ! depend on the kind of grid: evenly spaced, quadrature or read from a file.
 ! The step h is Advanced.divj_step (in bohr).
 !
+! The same six evaluations give all nine derivatives G(a,c) = dJ_a/dx_c, so
+! with Essential.vorticity=on the vorticity w = curl J, its component along
+! the magnetic field and the Q criterion
+!
+!   Q = 1/2 (|W|^2 - |S|^2) = -1/2 sum_ac G(a,c) G(c,a),
+!
+! with S and W the symmetric and antisymmetric parts of G, are written as
+! well (see vorticity_plots). Q > 0 where rotation dominates over strain.
+!
 ! Parallelised with OpenMP only.
 !
 module divj_class
@@ -28,10 +37,12 @@ module divj_class
         real(DP) :: step
         ! in the order of the grid points
         real(DP), dimension(:), allocatable :: div
+        ! G(a,c) = dJ_a/dx_c at element a+3*(c-1), with vorticity=on
+        real(DP), dimension(:,:), allocatable :: jac
         type(grid_t), pointer :: grid
     end type
 
-    public divj_t, new_divj, del_divj, calc_divj, divj_plots
+    public divj_t, new_divj, del_divj, calc_divj, divj_plots, vorticity_plots
     private
 
 contains
@@ -55,6 +66,10 @@ contains
         call get_grid_size(g, i, j, k)
         allocate(this%div(i*j*k))
         this%div=0.d0
+        if (settings%vorticity) then
+            allocate(this%jac(9,i*j*k))
+            this%jac=0.d0
+        end if
 
         write(str_g, '(a,es10.3,a)') 'Central differences, step = ', &
             this%step, ' bohr'
@@ -66,6 +81,7 @@ contains
         type(divj_t), intent(inout) :: this
 
         deallocate(this%div)
+        if (allocated(this%jac)) deallocate(this%jac)
         nullify(this%grid)
     end subroutine
 
@@ -76,8 +92,9 @@ contains
         character(*), optional :: spin
 
         integer(I4) :: i, j, k, p1, p2, p3
-        integer(I4) :: n, nn, ip, a, q
+        integer(I4) :: n, nn, ip, a, c, q
         integer(I4) :: npts
+        logical :: full
         real(DP) :: h, jp, jm
         real(DP), dimension(3) :: r
         real(DP), dimension(:,:), allocatable :: coords, tens
@@ -92,6 +109,7 @@ contains
         end if
 
         h=this%step
+        full=allocated(this%jac)
         call get_grid_size(this%grid, p1, p2, p3)
         npts=p1*p2*p3
 
@@ -102,8 +120,8 @@ contains
         call del_jfield(jf)
 
         !$omp parallel default(none) &
-        !$omp private(jt,coords,tens,n,nn,ip,i,j,k,a,q,r,jp,jm) &
-        !$omp shared(this,mol,xdens,spincase,npts,h)
+        !$omp private(jt,coords,tens,n,nn,ip,i,j,k,a,c,q,r,jp,jm) &
+        !$omp shared(this,mol,xdens,spincase,npts,h,full)
         call new_jtensor(jt, mol, xdens)
         allocate(coords(3,6*JT_BLOCK), tens(9,6*JT_BLOCK))
 
@@ -132,6 +150,16 @@ contains
                     jp=dot_product(tens(a:9:3,q), this%b)
                     jm=dot_product(tens(a:9:3,q+1), this%b)
                     this%div(n+ip-1)=this%div(n+ip-1)+(jp-jm)/(2.d0*h)
+                end do
+                if (.not.full) cycle
+                ! dJ_a/dx_c from the points displaced along c
+                do c=1,3
+                    q=6*(ip-1)+2*c-1
+                    do a=1,3
+                        jp=dot_product(tens(a:9:3,q), this%b)
+                        jm=dot_product(tens(a:9:3,q+1), this%b)
+                        this%jac(a+3*(c-1),n+ip-1)=(jp-jm)/(2.d0*h)
+                    end do
                 end do
             end do
         end do
@@ -231,6 +259,100 @@ contains
                 deallocate(xyz, cells)
             end if
         end if
+    end subroutine
+
+    ! Write the vorticity w = curl J (vorticity.vti, a vector), its component
+    ! along the unit vector of the magnetic field (vorticity_b.vti) and the
+    ! Q criterion (qcriterion.vti) for evenly spaced grids, and all of them
+    ! to vorticity.txt for every kind of grid: x, y, z, w_x, w_y, w_z, w.B,
+    ! Q. Atomic units, per unit magnetic field.
+    subroutine vorticity_plots(this, tag)
+        use vtkplot_module
+        type(divj_t), intent(inout) :: this
+        character(*), optional :: tag
+
+        integer(I4) :: i, j, k, p1, p2, p3, n, np, fd, a, c
+        real(DP), dimension(3) :: bhat, w
+        real(DP), dimension(3,3) :: g
+        real(DP), allocatable :: wv(:,:), wb(:), qc(:)
+        real(DP), allocatable :: vec(:,:,:,:), val(:,:,:)
+        real(DP) :: qmax, wbmin, wbmax
+        integer(I4) :: npos
+        character(BUFLEN) :: sfx
+
+        if (.not.allocated(this%jac)) return
+        if (present(tag)) then
+            sfx=trim(tag)
+        else
+            sfx=''
+        end if
+
+        call get_grid_size(this%grid, p1, p2, p3)
+        np=p1*p2*p3
+        bhat=this%b/sqrt(sum(this%b**2))
+        allocate(wv(3,np), wb(np), qc(np))
+        do n=1,np
+            g=reshape(this%jac(:,n), (/3,3/))
+            w(1)=g(3,2)-g(2,3)
+            w(2)=g(1,3)-g(3,1)
+            w(3)=g(2,1)-g(1,2)
+            wv(:,n)=w
+            wb(n)=dot_product(w, bhat)
+            qc(n)=0.d0
+            do c=1,3
+                do a=1,3
+                    qc(n)=qc(n)-0.5d0*g(a,c)*g(c,a)
+                end do
+            end do
+        end do
+
+        call getfd(fd)
+        open(fd, file='vorticity' // trim(sfx) // '.txt', status='unknown')
+        do n=1,np
+            call get_grid_index(this%grid, n, i, j, k)
+            write(fd, '(3f16.10,5es20.10)') gridpoint(this%grid, i, j, k), &
+                wv(:,n), wb(n), qc(n)
+        end do
+        call closefd(fd)
+
+        qmax=maxval(qc)
+        wbmin=minval(wb)
+        wbmax=maxval(wb)
+        npos=count(qc > 0.d0)
+        if (present(tag)) then
+            call msg_out('Vorticity and Q criterion (' // trim(tag) // &
+                '), atomic units:')
+        else
+            call msg_out('Vorticity and Q criterion, atomic units:')
+        end if
+        write(str_g, '(a,2es14.6)') '   min, max w.B = ', wbmin, wbmax
+        call msg_out(str_g)
+        write(str_g, '(a,es14.6)') '   max Q       = ', qmax
+        call msg_out(str_g)
+        write(str_g, '(a,i0,a,i0,a)') '   Q > 0 at ', npos, ' of ', np, &
+            ' grid points'
+        call msg_out(str_g)
+        call msg_out('   written to vorticity' // trim(sfx) // '.txt')
+        call nl
+
+        if (trim(this%grid%mode) /= 'file' .and. &
+            trim(this%grid%gtype) == 'even') then
+            allocate(vec(p1,p2,p3,3), val(p1,p2,p3))
+            do n=1,np
+                call get_grid_index(this%grid, n, i, j, k)
+                vec(i,j,k,:)=wv(:,n)
+            end do
+            call write_vtk_vector_imagedata('vorticity' // trim(sfx) // &
+                '.vti', this%grid, vec)
+            val=reshape(wb, (/p1,p2,p3/))
+            call write_vtk_imagedata('vorticity_b' // trim(sfx) // '.vti', &
+                this%grid, val)
+            val=reshape(qc, (/p1,p2,p3/))
+            call write_vtk_imagedata('qcriterion' // trim(sfx) // '.vti', &
+                this%grid, val)
+            deallocate(vec, val)
+        end if
+        deallocate(wv, wb, qc)
     end subroutine
 
 end module
