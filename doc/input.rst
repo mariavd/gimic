@@ -237,6 +237,12 @@ vti_format=binary
     get the numbers of a binary file as a table, use ``vti2csv``
     (see :doc:`output`).
 
+vtu_format=binary
+    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``sigma<N>.vtu``,
+    ``intchi.vtu``): ``binary`` (the default) or ``ascii``. As for the
+    ".vti" files, binary files are several times smaller and hold single
+    precision numbers.
+
 lip_order=5
     Polynomial order of the Lagrange Interpolation Polynomials.
     If a calculation has been preformed on a even spaced grid, generate a
@@ -336,6 +342,41 @@ integration grid is sensible in “tricky” molecules.
 
 jmod=off
     Unless necessary, it should be turned off to save computational time.
+
+Shieldings and magnetizability
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+prop=off
+    With ``prop=on`` a ``calc=cdens`` calculation on a grid read from a file
+    integrates the current density to the nuclear magnetic shieldings and
+    the magnetizability. ``gimic-prepare --mode shielding`` writes the grid
+    and the input (see :doc:`scripts`). The grid is a molecular integration
+    grid of numgrid: besides the points (``Grid(file) { file=gridfile.grd }``)
+    GIMIC reads, from the directory of the run, the integration weights
+    ``grid_w.grd``, the number of points of each atom ``nelpts.info`` and
+    the nuclei ``coord.au``. If one of them is missing, or if their numbers
+    of points or atoms do not agree, GIMIC stops with a message before
+    anything is computed. If the mesh ``grid.1.ele`` is there too, the
+    integrands are written as ".vtu" files (see :doc:`output`).
+
+What is computed with ``prop=on`` is chosen in the section::
+
+   Properties {
+      ...
+   }
+
+shielding=on
+    Compute the shieldings.
+
+magnetizability=on
+    Compute the magnetizability.
+
+nuclei=[1, 7]
+    The nuclei whose shieldings are computed, as atom numbers in the order
+    of the basis-set file. Without the keyword: all nuclei. The choice
+    shortens the output and the number of ".vtu" files, but hardly the run
+    time, which goes into the current density on the grid. The
+    contributions printed for each nucleus still list all atoms: they say
+    from which atom's grid points the shielding comes.
 
 Tropicity by streamline tracing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

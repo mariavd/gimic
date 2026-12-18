@@ -3,8 +3,9 @@
 """
 gimic-prepare: prepare and run the common GIMIC calculations: current
 profiles (set up, run and plotted), the current through a plane without
-slices (--mode integral), and the current density in a box around the
-molecule (--mode 3d).
+slices (--mode integral), the current density in a box around the
+molecule (--mode 3d), and the nuclear magnetic shieldings and the
+magnetizability with their densities (--mode shielding).
 
 A current profile is the current through an integration plane, perpendicular
 to a bond, resolved into slices from the start of the integration (typically
@@ -24,6 +25,15 @@ with the default in brackets (Enter accepts it). With --yes nothing is asked.
 molecule (directory 3D: jvec.vti and the molecule as mol-bohr.cml, both in
 bohr, for ParaView). It needs no bond: the options are --field, --margin and
 --spacing.
+
+--mode shielding computes the shielding constants of the chosen nuclei
+(--nuclei, default all) and the magnetizability on a numgrid grid, and writes
+the shielding densities as one .vtu file per nucleus for ParaView (directory
+shielding). It needs the Python packages numgrid and scipy, takes the
+molecule from MOL, and has the options --no-shielding, --no-magnetizability,
+--no-vtu, --vtu-format, --field, --angular, --radial-precision, --grid-from.
+
+    gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
 Needs MOL and XDENS in the working directory. The geometry is taken from
 coord (Turbomole, bohr), coord.xyz (Angstrom) or, failing both, from MOL.
@@ -930,11 +940,11 @@ def size_string(nbytes):
     return '%d bytes' % nbytes
 
 
-def main_3d(args, ask, atoms, rec):
-    """the current density on a grid in a box around the molecule"""
+def choose_field(args, ask, atoms, rec, p):
+    """the magnetic field of the 3D and the shielding mode: three components,
+    or the normal of the mean plane of the molecule or of the ring. Records
+    the choice in p and returns the unit vector."""
     natoms = len(atoms)
-    p = {'mode': '3d', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
-
     # the field
     ring = args.ring or (rec and rec.get('ring'))
     field = args.field or (rec and rec.get('field_spec'))
@@ -961,6 +971,15 @@ def main_3d(args, ask, atoms, rec):
             sys.exit('--field: three numbers, "molecule" or "ring"')
     else:
         sys.exit('--field needs three components, "molecule" or "ring"')
+    return B
+
+
+def main_3d(args, ask, atoms, rec):
+    """the current density on a grid in a box around the molecule"""
+    natoms = len(atoms)
+    p = {'mode': '3d', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+
+    B = choose_field(args, ask, atoms, rec, p)
     p['field'] = B
     if B[2] > 1e-12:
         # magnet.f90, check_field: a field with a positive component along
@@ -1084,11 +1103,489 @@ def main_3d(args, ask, atoms, rec):
     print('In ParaView open %s/jvec.vti and %s/mol-bohr.cml; both are in bohr.' % (dirname, dirname))
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
 
+# -------------------------------------------------------------- shielding densities
+
+INPUT_SHIELDING = """# GIMIC input written by gimic-prepare {version} on {date}
+# shielding constants and magnetizability by integration over a molecular
+# grid (numgrid); the integrands as .vtu files for ParaView
+
+calc=cdens
+title="shielding densities"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell=false
+magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]   # only jvec.vtu depends on the field
+
+# the grid of gimic-prepare: gridfile.grd with its weights (grid_w.grd), the
+# number of points of each atom (nelpts.info) and the nuclei (coord.au)
+Grid(file) {{
+    file=gridfile.grd
+}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+    vtu_format={vtu_format}
+}}
+
+Essential {{
+    prop=on
+    acid=off
+    jmod=off
+}}
+
+Properties {{
+    shielding={shielding}
+    magnetizability={magnetizability}{nuclei}
+}}
+"""
+
+GRID_FILES = ('gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info')
+
+
+def read_mol_basis(fname='MOL'):
+    """the atoms of a MOL file in its order, each a dict with the element,
+    the nuclear charge, the coordinates in bohr, the largest exponent
+    (alpha_max) and the smallest exponent of each angular momentum
+    (alpha_min: {l: exponent}): what numgrid needs for the grid of the atom.
+    A '#' starts a comment, also when it touches the number before it."""
+    def fail(what):
+        sys.exit('%s, line %d: %s' % (fname, n[0], what))
+    with open(fname) as f:
+        lines = f.read().splitlines()
+    n = [0]
+    def line():
+        if n[0] >= len(lines):
+            fail('the file ends in the middle of the basis set')
+        n[0] += 1
+        return lines[n[0] - 1].split('#')[0].split()
+    atoms = []
+    try:
+        for _ in range(3):
+            line()
+        ntypes = int(line()[0])
+        line()
+        for _ in range(ntypes):
+            w = line()
+            charge, nat, nl = int(float(w[0])), int(w[1]), int(w[2])
+            blocks = [int(x) for x in w[3:3 + nl]]
+            if len(blocks) != nl:
+                fail('%d angular momenta announced, %d block counts given' % (nl, len(blocks)))
+            centres = []
+            for _ in range(nat):
+                # "C 1 x y z" or "C1 x y z": the coordinates are the last three fields
+                w = line()
+                centres.append((re.sub(r'\d+$', '', w[0]), float(w[-3]), float(w[-2]), float(w[-1])))
+            alpha_min, alpha_max = {}, 0.0
+            for l, nblocks in enumerate(blocks):
+                for _ in range(nblocks):
+                    w = line()
+                    nprim, ncontr = int(w[0]), int(w[1])
+                    # each primitive: the exponent and ncontr coefficients, which may continue on the next lines
+                    values = []
+                    while len(values) < nprim * (1 + ncontr):
+                        values += [float(x.replace('D', 'E').replace('d', 'e')) for x in line()]
+                    for alpha in values[::1 + ncontr]:
+                        alpha_max = max(alpha_max, alpha)
+                        alpha_min[l] = min(alpha_min.get(l, alpha), alpha)
+            for sym, x, y, z in centres:
+                atoms.append({'element': sym, 'charge': charge, 'xyz': (x, y, z),
+                              'alpha_max': alpha_max, 'alpha_min': dict(alpha_min)})
+    except (ValueError, IndexError):
+        fail('not what a MOL file has here')
+    if not atoms:
+        sys.exit('no atoms found in %s' % fname)
+    return atoms
+
+
+def build_numgrid(batoms, dirname, angular, precision):
+    """the molecular integration grid of numgrid, atom by atom in the order
+    of MOL, in the files GIMIC reads: the points (gridfile.grd), their
+    weights (grid_w.grd), the number of points of each atom (nelpts.info)
+    and the nuclei (coord.au). Returns the number of points of each atom."""
+    try:
+        import numgrid
+    except ImportError:
+        sys.exit('--mode shielding needs numgrid: pip install numgrid\n'
+                 '(where pip finds no ready-made package it compiles numgrid, which needs Rust; the grid can\n'
+                 'then be made on another machine and taken from that run directory with --grid-from DIR)')
+    if not hasattr(numgrid, 'atom_grid'):
+        sys.exit('--mode shielding needs numgrid 2 or later: pip install --upgrade numgrid')
+    hardness = 3
+    charges = [a['charge'] for a in batoms]
+    centres = [a['xyz'] for a in batoms]
+    with open(os.path.join(dirname, 'coord.au'), 'w') as f:
+        for c in centres:
+            f.write(' '.join(map(str, c)) + '\n')
+    counts = []
+    with open(os.path.join(dirname, 'gridfile.grd'), 'w') as fg, \
+            open(os.path.join(dirname, 'grid_w.grd'), 'w') as fw, \
+            open(os.path.join(dirname, 'nelpts.info'), 'w') as fn:
+        for i, a in enumerate(batoms):
+            coordinates, weights = numgrid.atom_grid(a['alpha_min'], a['alpha_max'], precision,
+                                                     angular[0], angular[1], charges, i, centres, hardness)
+            counts.append(len(coordinates))
+            fn.write('%d %d\n' % (i + 1, len(coordinates)))
+            for c, w in zip(coordinates, weights):
+                fg.write(' '.join(map(str, c)) + '\n')
+                fw.write(str(w) + '\n')
+    return counts
+
+
+def copy_grid(src, dirname, batoms, with_mesh):
+    """the grid files of another run directory (--grid-from), after checking
+    that they belong to this molecule. Returns the number of points of each
+    atom and whether the mesh grid.1.ele came along."""
+    for name in GRID_FILES:
+        if not os.path.isfile(os.path.join(src, name)):
+            sys.exit('--grid-from: %s has no %s' % (src, name))
+    with open(os.path.join(src, 'coord.au')) as f:
+        centres = [[float(x) for x in l.split()] for l in f if l.strip()]
+    if len(centres) != len(batoms):
+        sys.exit('--grid-from: the grid in %s is for %d atoms, MOL has %d' % (src, len(centres), len(batoms)))
+    for i, (c, a) in enumerate(zip(centres, batoms), 1):
+        if max(abs(x - y) for x, y in zip(c, a['xyz'])) > 1e-6:
+            sys.exit('--grid-from: atom %d of the grid in %s is not where atom %d of MOL is' % (i, src, i))
+    with open(os.path.join(src, 'nelpts.info')) as f:
+        counts = [int(l.split()[1]) for l in f if l.strip()]
+    if len(counts) != len(batoms):
+        sys.exit('--grid-from: %s/nelpts.info has %d lines for %d atoms' % (src, len(counts), len(batoms)))
+    for name in ('gridfile.grd', 'grid_w.grd'):
+        with open(os.path.join(src, name)) as f:
+            nlines = sum(1 for l in f if l.strip())
+        if nlines != sum(counts):
+            sys.exit('--grid-from: %s/%s has %d points, nelpts.info counts %d' % (src, name, nlines, sum(counts)))
+    for name in GRID_FILES:
+        shutil.copy(os.path.join(src, name), os.path.join(dirname, name))
+    mesh = with_mesh and os.path.isfile(os.path.join(src, 'grid.1.ele'))
+    if mesh:
+        shutil.copy(os.path.join(src, 'grid.1.ele'), os.path.join(dirname, 'grid.1.ele'))
+    return counts, mesh
+
+
+def mesh_report(points, cells, centres, seconds=None):
+    """print what the mesh holds and which grid points it leaves out;
+    cells holds the point numbers from 0. Returns the number of tetrahedra,
+    the number of points left out and their largest distance from the
+    nearest nucleus (bohr)."""
+    import numpy
+    used = numpy.zeros(len(points), dtype=bool)
+    used[cells.ravel()] = True
+    out = points[~used]
+    far = 0.0
+    if len(out):
+        nuclei = numpy.array(centres)
+        d = numpy.full(len(out), numpy.inf)
+        for c in nuclei:
+            d = numpy.minimum(d, numpy.sqrt(((out - c) ** 2).sum(axis=1)))
+        far = float(d.max())
+    print('Mesh: %d tetrahedra from %d points%s' % (len(cells), len(points), ' in %.0f s' % seconds if seconds is not None else ''))
+    if len(out) and far > 1e-3:
+        print('  WARNING: %d points are not part of the mesh, up to %.2g bohr from the nearest nucleus.' % (len(out), far))
+        print('  The pictures may show a gap there. The numbers are not affected: GIMIC integrates all points.')
+    elif len(out):
+        print('  %d points are not part of the mesh (all within %.2g bohr of a nucleus).' % (len(out), far))
+        print('  They are too close together for the triangulation; GIMIC still integrates')
+        print('  them, only the pictures do without them.')
+    else:
+        print('  All points are part of the mesh.')
+    return len(cells), int(len(out)), far
+
+
+def triangulate(dirname, centres):
+    """the tetrahedral mesh of the grid points for the .vtu files, as
+    grid.1.ele: the number of tetrahedra, then for each its number and its
+    four points, counted from 1"""
+    try:
+        import numpy
+        from scipy.spatial import Delaunay
+    except ImportError:
+        sys.exit('the mesh of the .vtu files needs SciPy: pip install scipy\n'
+                 '(or --no-vtu for the shielding constants and the magnetizability alone)')
+    points = numpy.loadtxt(os.path.join(dirname, 'gridfile.grd'), ndmin=2)
+    t0 = time.time()
+    cells = Delaunay(points).simplices
+    seconds = time.time() - t0
+    table = numpy.column_stack((numpy.arange(1, len(cells) + 1), cells + 1))
+    numpy.savetxt(os.path.join(dirname, 'grid.1.ele'), table, fmt='%d', header='%d 4 0' % len(cells), comments='')
+    return mesh_report(points, cells, centres, seconds)
+
+
+def read_mesh(dirname, centres):
+    """the report on a mesh that was copied (--grid-from); None without numpy"""
+    try:
+        import numpy
+    except ImportError:
+        return None
+    points = numpy.loadtxt(os.path.join(dirname, 'gridfile.grd'), ndmin=2)
+    cells = numpy.loadtxt(os.path.join(dirname, 'grid.1.ele'), dtype=int, skiprows=1, ndmin=2)[:, 1:5] - 1
+    if cells.min() < 0 or cells.max() >= len(points):
+        sys.exit('--grid-from: grid.1.ele refers to points the grid does not have')
+    return mesh_report(points, cells, centres)
+
+
+def vtu_size(npoints, ncells, narrays, ncomp, ascii):
+    """size in bytes of a .vtu file with narrays arrays of ncomp components"""
+    if ascii:
+        return npoints * (69 + narrays * (9 + 20 * ncomp)) + ncells * 68 + 1200
+    return narrays * (8 + 4 * ncomp * npoints) + 12 * npoints + 21 * ncells + 1200
+
+
+def read_shieldings(path):
+    """the shieldings (ppm) of each nucleus and the magnetizability from the
+    GIMIC output"""
+    sig, chi, atom, block = {}, {}, None, None
+    with open(path) as f:
+        for l in f:
+            w = l.split()
+            if len(w) == 2 and w[0] == 'atom' and w[1].isdigit() and not l.startswith('atom'):
+                atom = int(w[1])
+                sig[atom] = {}
+                block = sig[atom]
+            elif w and w[0] in ('chi_xx', 'chi_yy', 'chi_zz') and len(w) == 2:
+                chi[w[0]] = float(w[1])
+                block, atom = chi, None
+            elif block is None:
+                continue
+            elif w and w[0] in ('sigma_xx', 'sigma_yy', 'sigma_zz') and len(w) == 2:
+                block[w[0]] = float(w[1])
+            elif l.strip().startswith('shielding constant'):
+                block['constant'] = float(w[-1])
+            elif l.strip().startswith('isotropic magnetizability'):
+                block['si' if 'au' in block else 'au'] = float(w[-1])
+            elif l.strip().startswith('positive contribution'):
+                block['si_positive' if 'si' in block else 'positive'] = float(w[-1])
+            elif l.strip().startswith('negative contribution'):
+                block['si_negative' if 'si' in block else 'negative'] = float(w[-1])
+    return sig, chi
+
+
+def shielding_table(batoms, sig, chi):
+    out = []
+    if sig:
+        out.append('Shieldings (ppm)')
+        out.append('%5s %-3s %12s %12s %12s %12s %12s %12s' % ('atom', '', 'sigma_xx', 'sigma_yy', 'sigma_zz', 'constant', 'positive', 'negative'))
+        for k in sorted(sig):
+            s = sig[k]
+            out.append('%5d %-3s %12.4f %12.4f %12.4f %12.4f %12.4f %12.4f'
+                       % (k, batoms[k - 1]['element'], s['sigma_xx'], s['sigma_yy'], s['sigma_zz'],
+                          s['constant'], s['positive'], s['negative']))
+        out.append('  constant = (sigma_xx + sigma_yy + sigma_zz)/3 = positive + negative: the contributions of')
+        out.append('  the grid points where the shielding density is positive and where it is negative')
+    if chi:
+        if out:
+            out.append('')
+        out.append('Magnetizability')
+        out.append('%20s %14s %14s %14s' % ('', 'isotropic', 'positive', 'negative'))
+        out.append('%20s %14.6f %14.6f %14.6f' % ('a.u.', chi['au'], chi['positive'], chi['negative']))
+        out.append('%20s %14.6e %14.6e %14.6e' % ('SI (J/T^2)', chi['si'], chi['si_positive'], chi['si_negative']))
+        out.append('  diagonal (a.u.): chi_xx %.6f  chi_yy %.6f  chi_zz %.6f' % (chi['chi_xx'], chi['chi_yy'], chi['chi_zz']))
+    return out
+
+
+def main_shielding(args, ask, rec):
+    """shielding constants, magnetizability and their integrands as .vtu
+    files, on a numgrid grid. Everything about the molecule comes from MOL,
+    so that the atom numbers are those of GIMIC, and nothing is written
+    outside the run directory."""
+    def setting(name, given, default):
+        return given if given is not None else (rec[name] if rec and rec.get(name) is not None else default)
+
+    for name in ('MOL', 'XDENS'):
+        if not os.path.exists(name):
+            sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
+    if args.openshell or (rec and rec.get('openshell')):
+        sys.exit('--mode shielding is not available for open-shell molecules yet')
+    batoms = read_mol_basis()
+    natoms = len(batoms)
+    atoms = [(a['element'],) + a['xyz'] for a in batoms]
+    print('%d atoms from MOL (coordinates in bohr)' % natoms)
+    p = {'mode': 'shielding', 'openshell': False}
+
+    p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
+    p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
+    if not p['shielding'] and not p['magnetizability']:
+        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute')
+
+    # the nuclei
+    def nuclei(text):
+        w = text.replace(',', ' ').split()
+        if len(w) == 1 and w[0].lower() == 'all':
+            return None
+        idx = [int(x) for x in w]
+        if not idx:
+            raise ValueError('atom numbers, or "all"')
+        for i in idx:
+            if not 1 <= i <= natoms:
+                raise ValueError('atom numbers between 1 and %d' % natoms)
+        return sorted(set(idx))
+    p['nuclei'] = None
+    if p['shielding']:
+        try:
+            if args.nuclei:
+                p['nuclei'] = nuclei(' '.join(args.nuclei))
+            elif rec and 'nuclei' in rec:
+                p['nuclei'] = rec['nuclei'] and nuclei(' '.join(str(i) for i in rec['nuclei']))
+            else:
+                print('Atoms: ' + '  '.join('%d %s' % (i, a['element']) for i, a in enumerate(batoms, 1)))
+                p['nuclei'] = ask.ask('Nuclei whose shieldings are computed (atom numbers, or all)', 'all', nuclei)
+        except ValueError as e:
+            sys.exit('--nuclei: %s' % e)
+    chosen = (p['nuclei'] or list(range(1, natoms + 1))) if p['shielding'] else []
+
+    # the .vtu files
+    if args.no_vtu:
+        p['vtu'] = False
+    elif rec and 'vtu' in rec:
+        p['vtu'] = rec['vtu']
+    else:
+        p['vtu'] = ask.ask('Write the .vtu files for ParaView (shielding densities as contours or slices)?', 'y', str).lower() == 'y'
+    p['vtu_format'] = setting('vtu_format', args.vtu_format, 'binary')
+
+    B = choose_field(args, ask, atoms, rec, p) if (args.field or (rec and rec.get('field_spec'))) else None
+    if B is None:
+        p['field_spec'], p['ring'], B = ['0', '0', '-1'], None, [0.0, 0.0, -1.0]
+    p['field'] = B
+
+    # the grid: made here, or that of another run directory (also on a
+    # rerun, as long as that directory is still there)
+    grid_from = args.grid_from and os.path.abspath(args.grid_from)
+    if grid_from and not os.path.isdir(grid_from):
+        sys.exit('--grid-from: %s is not a directory' % args.grid_from)
+    if not grid_from and rec and rec.get('grid_from') and args.angular is None and args.radial_precision is None \
+            and os.path.isdir(rec['grid_from']):
+        grid_from = rec['grid_from']
+    if grid_from and (args.angular is not None or args.radial_precision is not None):
+        sys.exit('--grid-from takes the grid as it is: --angular and --radial-precision do not go with it')
+    p['grid_from'] = grid_from or None
+    if grid_from:
+        # what the grid was made with, as far as that run recorded it
+        made = {}
+        try:
+            with open(os.path.join(grid_from, 'settings.json')) as f:
+                made = json.load(f)
+        except (OSError, ValueError):
+            pass
+        p['angular'], p['radial_precision'] = made.get('angular'), made.get('radial_precision')
+    else:
+        p['angular'] = setting('angular', args.angular, [86, 302])
+        p['radial_precision'] = setting('radial_precision', args.radial_precision, 1.0e-12)
+        if p['angular'][0] > p['angular'][1] or p['angular'][0] < 1:
+            sys.exit('--angular: the fewest and the most angular points per shell, MIN not above MAX')
+        if p['radial_precision'] <= 0:
+            sys.exit('--radial-precision must be positive')
+
+    # directory
+    dirname = 'shielding' + (('_' + args.suffix) if args.suffix else '')
+    if grid_from and os.path.abspath(dirname) == grid_from:
+        sys.exit('--grid-from: %s is the directory of this run; give it another name with --suffix' % dirname)
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+
+    # the grid
+    mesh = None
+    if grid_from:
+        counts, copied = copy_grid(grid_from, dirname, batoms, p['vtu'])
+        print('Grid taken from %s%s' % (grid_from, ' with its mesh' if copied else ''))
+        if copied:
+            mesh = read_mesh(dirname, [a['xyz'] for a in batoms])
+    else:
+        t0 = time.time()
+        counts = build_numgrid(batoms, dirname, p['angular'], p['radial_precision'])
+        print('Grid (numgrid, %d to %d angular points per shell, radial precision %g) in %.0f s:'
+              % (p['angular'][0], p['angular'][1], p['radial_precision'], time.time() - t0))
+    for i, (a, c) in enumerate(zip(batoms, counts), 1):
+        print('  atom %3d %-2s %8d points' % (i, a['element'], c))
+    npts = sum(counts)
+    print('  %d points in total' % npts)
+    p['grid_points'] = npts
+    p['points_per_atom'] = counts
+    if p['vtu'] and not os.path.isfile(os.path.join(dirname, 'grid.1.ele')):
+        mesh = triangulate(dirname, [a['xyz'] for a in batoms])
+    if mesh:
+        p['mesh_tetrahedra'], p['mesh_points_left_out'], p['mesh_left_out_max_distance'] = mesh
+
+    text = INPUT_SHIELDING.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                                  bx=B[0], by=B[1], bz=B[2], vtu_format=p['vtu_format'],
+                                  shielding='on' if p['shielding'] else 'off',
+                                  magnetizability='on' if p['magnetizability'] else 'off',
+                                  nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '')
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    for l in info:
+        print('  ' + l)
+    print('  The run time depends on the number of grid points and hardly on the number of nuclei chosen:')
+    print('  it goes into the current density on the grid, which all nuclei share.')
+    if p['vtu']:
+        ncells = p.get('mesh_tetrahedra')
+        if ncells is None:          # a copied mesh that could not be read without numpy
+            with open(os.path.join(dirname, 'grid.1.ele')) as f:
+                ncells = int(f.readline().split()[0])
+        ascii = p['vtu_format'] == 'ascii'
+        one = vtu_size(npts, ncells, 3, 1, ascii)
+        files = ['sigma%d.vtu' % k for k in chosen] + (['intchi.vtu'] if p['magnetizability'] else [])
+        total = one * len(files) + vtu_size(npts, ncells, 1, 3, ascii)
+        print('  .vtu files (%s): %s%s and jvec.vtu, about %s each, %s in all'
+              % (p['vtu_format'], '%d sigma<N>.vtu' % len(chosen) if chosen else '',
+                 (', ' if chosen else '') + 'intchi.vtu' if p['magnetizability'] else '',
+                 size_string(one), size_string(total)))
+    else:
+        print('  No mesh (--no-vtu): GIMIC writes no .vtu files')
+
+    p['dirname'] = dirname
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    if args.dry_run:
+        print('Grid, input and settings.json written; not running (--dry-run)')
+        return
+    if not run_gimic(args, ask, p, dirname,
+                     result='grep -E "^ atom  |shielding constant|isotropic magnetizability" gimic.out; ls -l *.vtu 2>/dev/null'):
+        return
+    sig, chi = read_shieldings(os.path.join(dirname, 'gimic.out'))
+    if (p['shielding'] and sorted(sig) != chosen) or (p['magnetizability'] and 'si' not in chi):
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC did not print the properties: see %s/gimic.out' % dirname)
+    table = shielding_table(batoms, sig, chi)
+    print('\n' + '\n'.join(table))
+    with open(os.path.join(dirname, 'shieldings.txt'), 'w') as f:
+        f.write('\n'.join(table) + '\n')
+    print('\nTable written to %s/shieldings.txt; the contributions of each atom are in %s/gimic.out' % (dirname, dirname))
+    made = sorted(n for n in os.listdir(dirname) if n.endswith('.vtu'))
+    for n in made:
+        print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
+    if made:
+        print('In ParaView open %s/sigma<N>.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are sigma_xx,' % (dirname, dirname))
+        print('sigma_yy and sigma_zz (ppm per bohr^3); the shielding density is their sum divided by 3.')
+    elif p['vtu']:
+        sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
 # -------------------------------------------------------------- main
 
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d'], default=None,
+    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'shielding'], default=None,
                     help='slices along the width (current), the height (vertical), both (squares), or no slices (integral); '
                          '3d: the current density in a box around the molecule (jvec.vti for ParaView)')
     ap.add_argument('--bond', nargs=2, type=int, metavar=('A1', 'A2'), help='the two atoms of the bond (1-based)')
@@ -1111,6 +1608,14 @@ def parse_args():
     ap.add_argument('--fixcoord', nargs=3, type=float, metavar='C', help='reference centre as coordinates (bohr, or Angstrom with --angstrom)')
     ap.add_argument('--rotation', nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar='DEG', help='rotate the plane (Euler angles, degrees)')
     ap.add_argument('--rotation-origin', nargs=3, type=float, metavar='C', help='origin of the rotation [bond midpoint]')
+    ap.add_argument('--nuclei', nargs='+', metavar='N', help='shielding: the nuclei whose shieldings are computed (atom numbers as in MOL) [all]')
+    ap.add_argument('--no-shielding', action='store_true', help='shielding: do not compute the shieldings')
+    ap.add_argument('--no-magnetizability', action='store_true', help='shielding: do not compute the magnetizability')
+    ap.add_argument('--no-vtu', action='store_true', help='shielding: no mesh, so that GIMIC writes no .vtu files')
+    ap.add_argument('--vtu-format', choices=['binary', 'ascii'], help='shielding: format of the .vtu files [binary]')
+    ap.add_argument('--angular', nargs=2, type=int, metavar=('MIN', 'MAX'), help='shielding: fewest and most angular grid points per shell [86 302]')
+    ap.add_argument('--radial-precision', type=float, metavar='X', help='shielding: radial precision of the grid [1e-12]')
+    ap.add_argument('--grid-from', metavar='DIR', help='shielding: take the grid (and its mesh, if there) from this run directory instead of making it')
     ap.add_argument('--openshell', action='store_true', help='open-shell density')
     ap.add_argument('--tropicity', action='store_true',
                     help='also split the current into its diatropic and paratropic parts by following the streamline '
@@ -1179,14 +1684,16 @@ def main():
         return
 
     ask = Asker(args.yes, args.angstrom)
-    atoms = load_geometry()
-    natoms = len(atoms)
-    print('%d atoms (coordinates in bohr)' % natoms)
-
     rec = None
     if args.rerun:
         with open(args.rerun) as f:
             rec = json.load(f)
+    if (args.mode or (rec and rec['mode'])) == 'shielding':
+        return main_shielding(args, ask, rec)
+
+    atoms = load_geometry()
+    natoms = len(atoms)
+    print('%d atoms (coordinates in bohr)' % natoms)
 
     def atom_index(text):
         i = int(text)

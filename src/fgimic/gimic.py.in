@@ -33,11 +33,14 @@ class GimicDriver:
         status = os.system(command)
 
         os.unlink(infile)
-
-        # pass on the exit code of gimic.bin, so that job scripts see a
-        # stop (for example the electron count check) as a failure
-        if os.name == 'posix':
-            return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
-        return status
+        # the exit status of gimic.bin, for the caller of the launcher
+        if hasattr(os, 'waitstatus_to_exitcode'):
+            try:
+                code = os.waitstatus_to_exitcode(status)
+            except ValueError:
+                code = 1
+        else:
+            code = status >> 8 if status >> 8 else (1 if status else 0)
+        return code if code >= 0 else 1
 
 # vim:et:ts=4:sw=4
