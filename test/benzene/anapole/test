@@ -4,7 +4,8 @@
 # magnetizability test. With the origin at the centre every element is zero
 # by symmetry, so the origin is moved by 1 bohr along x: the tensor is then
 # a = -1/2 d x chi, with the elements a(2,3) = chi_zz/2 and
-# a(3,2) = -chi_yy/2 (the latter to within the leakage of the current).
+# a(3,2) = -chi_yy/2 (the latter only to 0.7 %; the relation assumes a
+# conserved current).
 
 import os
 import sys

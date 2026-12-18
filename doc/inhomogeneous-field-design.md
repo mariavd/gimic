@@ -10,13 +10,15 @@ Checks done for Part A:
   divergence-free model current: curl A = B and curl B = C; the three forms
   of the anapole moment agree; the energy is -C.a; an origin shift d changes
   a by -1/2 d x m.
-- Benzene, origin at the centre: every element is zero to 1e-13 au
-  (inversion symmetry).
+- Benzene, origin at the centre: every element is zero in all eight
+  printed decimals (inversion symmetry).
 - Benzene, origin moved by 1 bohr along x: a(2,3) = -10.4215 au, equal to
   chi_zz/2 as predicted. a(3,2) = 3.610 au against the predicted
-  -chi_yy/2 = 3.636 au; the 0.7 % difference is the leakage of the current
-  in this basis set (the prediction assumes a conserved current). This case
-  is the test `test/benzene/anapole`.
+  -chi_yy/2 = 3.636 au, a difference of 0.7 %. The prediction assumes a
+  conserved current, so leakage of the current in this basis set is the
+  likely cause; that has not been tested separately (the coarser grid of
+  the `gimic-prepare` test gives 3.531 au, so the grid matters as well).
+  This case is the test `test/benzene/anapole`.
 - Cyclooctatetraene (D2d, `test/cot`): a_xx = -a_yy = -2.2654 au, a_zz and
   all other elements zero to 1e-13 au. This is the form a pseudotensor must
   have in D2d with the twofold axes along x and y, and the trace is zero as
@@ -56,10 +58,51 @@ Lu-aug-cc-pVQZ values halved and transposed:
 
 The signs agree for the same enantiomer, and the mirror image gives the
 opposite sign of the diagonal. All elements agree with M' to 0.6 %. Against
-M and M'' the two large diagonal elements are 5.5 % and 7 % smaller; their
-three tensors differ from each other by the same amount in that basis set.
-Moving the origin by (1,1,1) bohr changes the isotropic value by 0.7 %
-(def2-TZVP: about 20 %).
+M and M'' the two large diagonal elements are 5.5 % and 7 % smaller. M and
+M'' agree with each other; only M' differs from them. Moving the origin by
+(1,1,1) bohr changes the isotropic value by 0.7 %.
+
+The difference to M and M'' is not a basis-set effect on our side and is not
+explained:
+
+- With the basis set uncontracted, as in the paper, GIMIC gives the same
+  tensor (table below).
+- In the paper's own tables M - M' is nearly the same in every basis set,
+  from STO-3G to aug-cc-pVQZ, contracted or not, with or without London
+  orbitals (about -0.03 in xx, +0.033 in yy, +0.008 in zy, in their units),
+  although the three tensors should coincide in the basis-set limit.
+- Their tables are generalised Hartree-Fock with spin. For a closed-shell
+  singlet the spin terms should not contribute to the mixed tensor (the
+  uniform field couples to the total spin, which gives zero on a singlet),
+  so spin is not an obvious explanation. This argument is ours and has not
+  been checked with the authors.
+
+By its definition GIMIC's tensor is the anapole moment induced by a uniform
+field, which is M''; numerically it reproduces M'. This is an open question
+for the authors of the paper.
+
+Basis-set dependence at the same geometry and origin (HF, densities from
+PySCF with `tools/pyscf2gimic` of PR 21, the numgrid grid of the
+aug-cc-pVQZ run; au). The origin test is the change of the isotropic value
+when the origin moves by (1,1,1) bohr, relative to the value.
+
+| basis set | xx | yy | yz | zy | isotropic | origin test |
+|---|---|---|---|---|---|---|
+| def2-TZVP | -0.2595 | 0.2311 | 0.2685 | -0.1732 | -0.01501 | 31 % |
+| def2-TZVPD | -0.2618 | 0.2294 | 0.3359 | -0.2105 | -0.01627 | 5.0 % |
+| aug-cc-pVTZ | -0.2688 | 0.2345 | 0.3415 | -0.2064 | -0.01744 | 2.1 % |
+| aug-cc-pVQZ | -0.2679 | 0.2328 | 0.3439 | -0.2090 | -0.01753 | 0.7 % |
+| aug-cc-pVQZ, uncontracted | -0.2679 | 0.2328 | 0.3439 | -0.2090 | -0.01754 | 0.6 % |
+| aug-cc-pVQZ, Turbomole | -0.2679 | 0.2327 | 0.3434 | -0.2088 | -0.01754 | 0.7 % |
+
+PySCF and Turbomole densities give the same tensor. Diffuse functions
+matter more than the cardinal number: aug-cc-pVTZ is within 1 % of
+aug-cc-pVQZ in every element and 0.5 % in the isotropic value, def2-TZVPD
+within 2.5 % in the elements and 7 % in the isotropic value, and def2-TZVP
+without diffuse functions is not usable. The integrand weights the current
+with r squared, and the isotropic value is a small remainder of large
+elements of opposite sign, so it is the most sensitive number. One molecule
+and Hartree-Fock only; aug-cc-pV5Z was not run.
 
 Note on the input: the `MOL` file of this run listed the contractions in the
 order of the Turbomole basis file, with the diffuse functions of the aug-
@@ -161,8 +204,8 @@ used because it follows directly from the energy expression.
 - Output: the tensor, ā, the positive and negative parts, the atomic
   contributions, the origin test; `anapole.vtu` with ā(r) and the diagonal
   elements. Binary `.vtu` as decided for the shielding densities.
-- `gimic-prepare --mode shielding` gets `--anapole` once that mode exists
-  (`doc/shielding-density-design.md`, branch `claude/happy-tesla-64rjom`).
+- `gimic-prepare --mode shielding --anapole [--anapole-origin X Y Z]` runs
+  it in one command.
 
 ### Validation
 
@@ -170,8 +213,8 @@ used because it follows directly from the energy expression.
    inversion symmetry. A null test for the implementation and the grid.
 2. A small chiral molecule with published values, for example H2O2 at a
    fixed dihedral angle: compare ā with Tellgren and Fliegl (finite linear
-   fields) and with the Lazzeretti group's response values. This fixes the
-   sign and unit conventions, which this note does not.
+   fields) and with the Lazzeretti group's response values. Done against
+   Sen, Lange and Tellgren, see the comparison at the top of this note.
 3. Both enantiomers: ā changes sign, magnitude equal to grid precision.
 4. Origin test as above, with and without GIAOs.
 
@@ -245,13 +288,13 @@ magnetizability, is already available from Part A.
 
 - (M) Which definition and units of the anapole magnetizability to print,
   so that the numbers compare directly with the papers you use.
-- (M) Which QM program should supply the nuclear-moment perturbed densities.
-  Turbomole, CFOUR and Dalton all compute the PSO response; whether any can
-  write the matrices without source changes has to be checked.
+- Why the published M and M'' differ from M' (and from GIMIC) by an amount
+  that does not depend on the basis set; a question for the authors.
+- Decided: PySCF supplies the nuclear-moment perturbed densities
+  (`pyscf2gimic.py --nuclei`, file `XDENS_NUC`). The reader in GIMIC is not
+  written yet.
 - (call) Default origin for the anapole density: implemented as the centre
   of the nuclei; centre of mass or of the grid are alternatives.
-- (call) Whether Part A waits for the shielding mode of `gimic-prepare` or
-  is added to `get_property` first and used with a hand-written input.
 
 ## References
 

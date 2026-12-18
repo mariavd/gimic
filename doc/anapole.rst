@@ -88,5 +88,51 @@ current is not exactly conserved, so the printed change of the isotropic
 value with the origin should be small compared to the value itself. If it
 is not, the basis set or the grid is not sufficient.
 
+Basis sets
+----------
+
+The integrand weights the current with :math:`r^2`, so the outer region of
+the molecule counts more than for shielding constants or ring currents, and
+the isotropic value is usually a small remainder of large tensor elements
+of opposite sign. Basis sets with diffuse functions are needed. For
+H\ :sub:`2`\ O\ :sub:`2` at the Hartree-Fock level (dihedral angle
+120°, origin at the O-O midpoint, atomic units):
+
+=========================  =======  ======  =========  ===========
+basis set                  xx       yy      isotropic  origin test
+=========================  =======  ======  =========  ===========
+def2-TZVP                  -0.2595  0.2311  -0.01501   31 %
+def2-TZVPD                 -0.2618  0.2294  -0.01627   5.0 %
+aug-cc-pVTZ                -0.2688  0.2345  -0.01744   2.1 %
+aug-cc-pVQZ                -0.2679  0.2328  -0.01753   0.7 %
+aug-cc-pVQZ, uncontracted  -0.2679  0.2328  -0.01754   0.6 %
+=========================  =======  ======  =========  ===========
+
+The origin test is the printed change of the isotropic value for an origin
+moved by (1,1,1) bohr, relative to the value. aug-cc-pVTZ is within 1 % of
+aug-cc-pVQZ in every element; def2-TZVP without diffuse functions is not
+sufficient. This is one molecule at one level of theory: check the origin
+test of your own calculation.
+
+.. note::
+
+   ``MOL`` files written by Turbomole's ``mpshift`` for augmented basis
+   sets can list the diffuse shells after the others. GIMIC assigns the
+   angular momentum by position and stops with an error if the electron
+   count is not a whole number; regenerate the file with ``turbo2gimic.py``
+   in that case.
+
+Comparison with published values
+--------------------------------
+
+Sen, Lange and Tellgren (arXiv:1803.04776) define the anapole moment as
+:math:`-\frac{1}{3}\int \mathbf{r}\times(\mathbf{r}\times\mathbf{j})
+\,d^3r` and put the field index first, so GIMIC's tensor corresponds to
+half the transpose of theirs. For H\ :sub:`2`\ O\ :sub:`2` GIMIC agrees
+with their tensor :math:`\mathcal{M}'` to 0.6 % in every element. Their
+:math:`\mathcal{M}` and :math:`\mathcal{M}''` are 5.5 % and 7 % larger
+in the xx and yy elements, by an amount that is the same in all basis sets
+of their tables; the reason is not known.
+
 The integrand is not unique: the three expressions above have the same
 integral for a conserved current, but different densities.
