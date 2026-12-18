@@ -22,10 +22,26 @@ Checks done for Part A:
   have in D2d with the twofold axes along x and y, and the trace is zero as
   it must be for an achiral molecule.
 
-Not yet done: a chiral molecule and a comparison with published values
-(validation step 2 below). It needs `MOL` and `XDENS` of a chiral molecule,
-which are not in the repository. Until then the overall sign and the
-definition relative to the literature are not confirmed.
+- H2O2 (r(OO) 1.475 Å, r(OH) 0.950 Å, OOH 94.8°, dihedral ±111.5°; XDENS
+  from Turbomole in what appears to be def2-TZVP, C2 axis along z, origin at
+  the centre of the nuclei): isotropic value -0.0111 au for +111.5° and
+  +0.0111 au for -111.5°; the tensors of the two enantiomers are related
+  exactly as a pseudotensor requires, and the tensor has the form required
+  by C2. a_zz = -0.309, a_xx + a_yy = 0.275 au. Moving the origin by 1 bohr
+  changes the isotropic value by up to 0.002 au (about 20 %), so this basis
+  set is too small for a converged isotropic value.
+
+Not yet done: a number-for-number comparison with published values. Sen,
+Lange and Tellgren (arXiv:1803.04776, Table VIII) give for H2O2 at a
+dihedral angle of 120° a mixed tensor M with the diagonal (-0.567, 0.501,
+-0.035) au (C2 element first) in Lu-aug-cc-pVQZ; their geometry and
+reference point are not in the paper's text. Our values at 111.5° have the
+same structure and order of magnitude, but the elements that do not depend
+on the origin differ by a factor of about 0.55 to 0.6. Whether that is the
+geometry (their trace changes sign at 86°, so the dependence on the dihedral
+angle is strong) or a factor in the definition is open until the same
+geometry is run. The overall sign also depends on which enantiomer they
+used.
 
 ## Why
 
