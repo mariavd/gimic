@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""
+The electron count check, tr(D S), at start-up.
+
+Uses the benzene MOL and XDENS on a small grid, and requires:
+  * the correct MOL to give 42 electrons and a normal run;
+  * a MOL with the contractions of each carbon in the wrong order (the last
+    s contraction moved behind the p contractions, as the diffuse shells of
+    an aug- basis set come at the end of TURBOMOLE's basis library) to stop
+    the run with a non-zero exit code and a message on the basis order;
+  * Advanced.check_electrons=off to let that run go on with a warning.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CASE = os.path.join(HERE, '..', 'benzene')
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def misorder(mol):
+    """Move the last s contraction of every carbon behind its p ones.
+
+    The atom header still says 5 s, 3 p, ..., so GIMIC reads the first p
+    contraction as an s shell and the moved s contraction as a p shell.
+    """
+    lines = mol.split('\n')
+    out = lines[:5]
+    i = 5
+    natoms = int(lines[3].split()[0])
+    for _ in range(natoms):
+        head = lines[i].split()
+        nl = [int(x) for x in head[3:]]
+        out += lines[i:i + 2]
+        i += 2
+        blocks = []
+        for _ in range(sum(nl)):
+            n = int(lines[i].split()[0])
+            blocks.append(lines[i:i + 1 + n])
+            i += 1 + n
+        if head[0].startswith('6'):
+            ns, npp = nl[0], nl[1]
+            s_last = blocks[ns - 1]
+            blocks = blocks[:ns - 1] + blocks[ns:ns + npp] + [s_last] \
+                + blocks[ns + npp:]
+        for b in blocks:
+            out += b
+    out += lines[i:]
+    return '\n'.join(out)
+
+
+def run(binary_dir, work, mol, check=None):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    shutil.copy(os.path.realpath(os.path.join(CASE, 'XDENS')),
+                os.path.join(work, 'XDENS'))
+    with open(os.path.join(work, 'MOL'), 'w') as f:
+        f.write(mol)
+    with open(os.path.join(CASE, 'integration-gauss', 'gimic.inp')) as f:
+        lines = f.readlines()
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        for l in lines:
+            l = re.sub(r'grid_points=\[[^]]*\]', 'grid_points=[4, 4, 0]', l)
+            l = re.sub(r'gauss_order=\d+', 'gauss_order=3', l)
+            f.write(l)
+            if check is not None and re.match(r'\s*Advanced\s*{', l):
+                f.write('    check_electrons={0}\n'.format(check))
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'],
+                             cwd=work, env=env, stdout=out,
+                             stderr=subprocess.STDOUT)
+    with open(os.path.join(work, 'stdout'), errors='replace') as f:
+        return rc, f.read()
+
+
+def nel(text):
+    m = re.search(r'tr\(DS\):\s+(\S+)', text)
+    if m is None:
+        fail('no electron count in the output')
+    return float(m.group(1))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--binary-dir', required=True)
+    p.add_argument('--work-dir', required=True)
+    a = p.parse_args()
+
+    with open(os.path.join(CASE, 'MOL')) as f:
+        good = f.read()
+    bad = misorder(good)
+    if bad == good:
+        fail('could not reorder the MOL file')
+
+    rc, text = run(a.binary_dir, os.path.join(a.work_dir, 'ok'), good)
+    if rc != 0:
+        fail('correct MOL: exit code {0}'.format(rc))
+    if abs(nel(text) - 42.0) > 1e-6:
+        fail('correct MOL: {0} electrons, not 42'.format(nel(text)))
+    if 'Integrating current density' not in text:
+        fail('correct MOL: the run did not go on')
+
+    rc, text = run(a.binary_dir, os.path.join(a.work_dir, 'misordered'), bad)
+    if rc == 0:
+        fail('misordered MOL: the run did not stop')
+    if abs(nel(text) - round(nel(text))) < 1e-3:
+        fail('misordered MOL: {0} electrons is too close to an integer'
+             .format(nel(text)))
+    if 'not grouped by angular momentum' not in text:
+        fail('misordered MOL: no message on the basis order')
+    if 'Integrating current density' in text:
+        fail('misordered MOL: the run went on')
+
+    rc, text = run(a.binary_dir, os.path.join(a.work_dir, 'check-off'), bad,
+                   check='off')
+    if rc != 0:
+        fail('check_electrons=off: exit code {0}'.format(rc))
+    if 'check_electrons=off' not in text \
+            or 'Integrating current density' not in text:
+        fail('check_electrons=off: the run did not go on with a warning')
+
+    print('electron-count: passed')
+
+
+main()

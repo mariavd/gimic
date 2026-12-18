@@ -31,7 +31,7 @@ module jfield_class
 
     public new_jfield, del_jfield, calc_jtensors, calc_jvectors
     public jfield_t, jvector_plots, jfield_eta, compute_jvectors
-    public tropicity_plots
+    public tropicity_plots, check_property_files
     private
 
 
@@ -780,43 +780,118 @@ contains
         deallocate(val)
     end subroutine
 
+    ! With prop=on: stop with a message if the grid is not read from a file,
+    ! if one of the files of get_property is missing, if their numbers of
+    ! atoms or points do not agree with each other and with the grid, or if
+    ! Properties.nuclei names an atom that is not there. Called before the
+    ! current density is computed (also in a dry run) and by get_property.
+    subroutine check_property_files(grid)
+        type(grid_t), intent(in) :: grid
+
+        integer :: i, natoms, nlines, npts, nw, nsum, idx, n
+        logical :: exists
+        character(len=12), dimension(4), parameter :: needed = &
+            (/ 'coord.au    ', 'gridfile.grd', 'grid_w.grd  ', 'nelpts.info ' /)
+
+        if (trim(grid%mode) /= 'file') then
+            call msg_error('prop=on needs the grid read from a file: &
+                &Grid(file) { file=gridfile.grd }')
+            stop 1
+        end if
+        ! with prop=on the properties were asked for: a missing file is an error
+        do i=1,size(needed)
+            inquire(FILE=trim(needed(i)), EXIST=exists)
+            if (.not.exists) then
+                call msg_error('prop=on: the file ' // trim(needed(i)) // &
+                    ' is missing (gimic-prepare --mode shielding writes it)')
+                stop 1
+            end if
+        end do
+
+        open(unit=15, file="nelpts.info")
+        natoms = getnlines(15)
+        nsum = 0
+        do i=1,natoms
+            read(15,*) idx, n
+            nsum = nsum + n
+        end do
+        close(15)
+        open(unit=15, file="coord.au")
+        nlines = getnlines(15)
+        close(15)
+        if (nlines /= natoms) then
+            write(str_g, '(a,i0,a,i0,a)') 'prop=on: coord.au has ', nlines, &
+                ' atoms, nelpts.info ', natoms, ': the files do not belong together'
+            call msg_error(str_g)
+            stop 1
+        end if
+
+        ! the property routine assumes the same points in the same order in
+        ! all files and in the grid the current density is computed on
+        open(unit=15, file="grid_w.grd")
+        nw = getnlines(15)
+        close(15)
+        open(unit=15, file="gridfile.grd")
+        npts = getnlines(15)
+        close(15)
+        if (nw /= npts .or. nsum /= npts .or. product(grid%npts) /= npts) then
+            write(str_g, '(a,4(a,i0))') 'prop=on: the numbers of points differ: ', &
+                'gridfile.grd ', npts, ', grid_w.grd ', nw, &
+                ', nelpts.info ', nsum, ', grid ', product(grid%npts)
+            call msg_error(str_g)
+            stop 1
+        end if
+
+        if (allocated(settings%nuclei)) then
+            do i=1,size(settings%nuclei)
+                if (settings%nuclei(i) < 1 .or. settings%nuclei(i) > natoms) then
+                    write(str_g, '(a,i0,a,i0)') 'Properties.nuclei: ', &
+                        settings%nuclei(i), ' is not an atom number from 1 to ', natoms
+                    call msg_error(str_g)
+                    stop 1
+                end if
+            end do
+        end if
+    end subroutine
+
+    ! Shielding constants and magnetizability by integrating the current
+    ! density tensor over a molecular grid (numgrid, written by
+    ! gimic-prepare --mode shielding). Needs, next to the input:
+    !   gridfile.grd  the points (bohr), in the order of the grid GIMIC read
+    !   grid_w.grd    their integration weights
+    !   nelpts.info   per atom: atom number, number of points of its grid
+    !   coord.au      the nuclei (bohr), in the order of MOL
+    ! and, for the .vtu files only, the tetrahedral mesh grid.1.ele.
+    ! Properties.nuclei chooses the nuclei, Properties.shielding and
+    ! Properties.magnetizability switch the two parts.
     subroutine get_property(this)
       use vtkplot_module
-        ! assume external grid is read in correctly via read grid
-        ! assume grid_w.grd, coord.au, gridfile.grd are in the same directory
-        ! for visualization of unstructured grid file grid.1.ele is needed
-        ! assume this has been generated with tetgen and is in the same directory
         type(jfield_t) :: this
         real(DP), dimension(:,:), pointer :: jtens
         real(DP), allocatable :: wg(:), coord(:,:), grd(:,:), grd_tmp(:,:)
-        real(DP), allocatable :: intchi(:,:), pdata(:), intsigma(:,:)  
-        real(DP), allocatable :: scont(:,:) 
+        real(DP), allocatable :: intchi(:,:), pdata(:), intsigma(:,:)
+        real(DP), allocatable :: scont(:,:)
         real(DP), dimension(3) :: d, bb, jvec, sigma, chi, csum
         real(DP), dimension(3) :: tmpscont, R0
         real(DP) :: f, tmp, si_tmp, spos, sneg
-        integer :: i, j, k, npts, natoms, dummy, ncells
+        integer :: i, j, k, n, npts, natoms, dummy, ncells
         integer :: iatom, iatom_npts, l
         integer(int32), allocatable :: cells(:,:) ! for vtu file
-        integer(int32), allocatable :: nelpts(:,:) 
-        logical :: coords_exists, points_exists, weights_exists
-        logical :: elements_exists, nelpts_exists
-        logical :: testflag 
+        integer(int32), allocatable :: nelpts(:,:)
+        integer, allocatable :: nuclei(:)
+        logical :: elements_exists
+        logical :: testflag
         real(DP), parameter :: fac_au2simag = 7.89104d-29
         character(len=70) :: filename
-        character(len=70) :: formatstring
+        character(len=12), dimension(3), parameter :: &
+            sigma_names = (/ 'sigma_xx    ', 'sigma_yy    ', 'sigma_zz    ' /), &
+            chi_names = (/ 'intchi_xx   ', 'intchi_yy   ', 'intchi_zz   ' /)
 
         ! testflag to check if int J d^3 is indeed zero
         testflag = .false.
 
-        inquire(FILE='coord.au',     EXIST=coords_exists)
-        inquire(FILE='gridfile.grd', EXIST=points_exists)
-        inquire(FILE='grid_w.grd',   EXIST=weights_exists)
-        inquire(FILE='nelpts.info',  EXIST=nelpts_exists)
-        if(.not. (coords_exists .and. points_exists .and. weights_exists)) then
-          write(*,*) 'at least one of the files coord.au, gridfile.grd, and grid_w.grd is missing.',&
-                     'Therefore any property calculation is skipped.'
-          return
-        endif
+        ! stops if a file is missing or the files do not belong together
+        call check_property_files(this%grid)
 
         jtens => this%tens
 
@@ -824,16 +899,14 @@ contains
         ! needed for atom decomposition of contributions
         open(unit=15, file="nelpts.info")
         natoms = getnlines(15)
-        allocate(nelpts(natoms,2)) 
+        allocate(nelpts(natoms,2))
         do i = 1, natoms
           read(15,*) nelpts(i,1:2)
-          ! write(*,*) nelpts(i,1:2)
         end do
         close(15)
 
         ! get atom coordinates in bohr
         open(unit=15, file="coord.au")
-        natoms = getnlines(15)
         allocate(coord(natoms,3))
         do i=1, natoms
           read(15,*) coord(i,1:3)
@@ -854,22 +927,27 @@ contains
         close(15)
         close(16)
 
+        ! the nuclei whose shieldings are computed
+        if (allocated(settings%nuclei)) then
+            allocate(nuclei(size(settings%nuclei)))
+            nuclei = settings%nuclei
+        else
+            allocate(nuclei(natoms))
+            nuclei = (/ (i, i=1,natoms) /)
+        end if
+
         ! test if int J d^3 eq. zero
         if (testflag) then
           allocate(grd_tmp(npts,3))
           ! hardcode here gauge origin
-          R0(1) = 100.0d0 
-          R0(2) = 100.0d0 
-          R0(3) = 100.0d0 
-          do i=1, npts
-            grd_tmp(:,1) = grd(:,1) - R0(1) 
-            grd_tmp(:,2) = grd(:,2) - R0(2) 
-            grd_tmp(:,3) = grd(:,3) - R0(3) 
-          end do
-          ! check if int j d^3 eq. zero
-          !grd_tmp = 1.0d0
+          R0(1) = 100.0d0
+          R0(2) = 100.0d0
+          R0(3) = 100.0d0
+          grd_tmp(:,1) = grd(:,1) - R0(1)
+          grd_tmp(:,2) = grd(:,2) - R0(2)
+          grd_tmp(:,3) = grd(:,3) - R0(3)
           grd = grd_tmp
-          deallocate(grd_tmp) 
+          deallocate(grd_tmp)
         end if
 
         ! get cell information for printing vtu file
@@ -882,14 +960,16 @@ contains
             read(GRIDELE, *) dummy, cells(1:4, i)
           end do
           close(GRIDELE)
-        end if 
+        end if
 
         ! assume jtens has been calculated in the same order
         ! calculate shielding tensor diagonal elements
         allocate(intsigma(npts,3),pdata(npts))
         allocate(scont(natoms,3))
         ! loop  atoms
-        do k=1, natoms
+        do n=1, size(nuclei)
+          if (.not.settings%shielding) exit
+          k = nuclei(n)
           ! loop grid points
           sigma = 0.0d0
           spos  = 0.0d0
@@ -927,29 +1007,28 @@ contains
             ! sigma_zz
             intsigma(i,3) = 1.0d6*f*(d(1)*jvec(2) - d(2)*jvec(1))
             sigma(3) = sigma(3) + 1.0d6*wg(i)*f*(d(1)*jvec(2) - d(2)*jvec(1))
-            pdata(i) = (intsigma(i,1) + intsigma(i,2) + intsigma(i,3)) 
+            pdata(i) = (intsigma(i,1) + intsigma(i,2) + intsigma(i,3))
             ! collect positive and negative contributions
             if (pdata(i).ge.0.0d0) then
                 spos = spos + pdata(i)*wg(i)
-            else 
+            else
                 sneg = sneg + pdata(i)*wg(i)
             end if
-            ! collect atom contributions 
+            ! collect atom contributions
             if (i == iatom_npts) then
-                scont(iatom,1) = (sigma(1)+sigma(2)+sigma(3))/3.0d0  
-                scont(iatom,2) = (spos)/3.0d0  
-                scont(iatom,3) = (sneg)/3.0d0  
-                !write(*,*) scont(iatom, 1), scont(iatom, 2), scont(iatom,3)
-                iatom = iatom + 1 
+                scont(iatom,1) = (sigma(1)+sigma(2)+sigma(3))/3.0d0
+                scont(iatom,2) = (spos)/3.0d0
+                scont(iatom,3) = (sneg)/3.0d0
+                iatom = iatom + 1
                 if (iatom.le.natoms) then
-                  iatom_npts = iatom_npts + nelpts(iatom,2) 
-                end if 
+                  iatom_npts = iatom_npts + nelpts(iatom,2)
+                end if
             end if
             !
           end do ! loop npts
           !
           write(*,*) "atom ",k
-          write(*,*) "in ppm" 
+          write(*,*) "in ppm"
           write(*,"(X,A10,2X,F14.6)") "sigma_xx ", sigma(1)
           write(*,"(X,A10,2X,F14.6)") "sigma_yy ", sigma(2)
           write(*,"(X,A10,2X,F14.6)") "sigma_zz ", sigma(3)
@@ -959,58 +1038,42 @@ contains
           write(*,"(A30,2X,F14.6)") "negative contribution = ", sneg/3.0d0
           write(*,"(A30,2X,F14.6)") "sum = ", (spos + sneg)/3.0d0
           write(*,*) " "
-          write(*,*) "atom contributions, total, positive, negative" 
+          write(*,*) "atom contributions, total, positive, negative"
           csum = 0.0d0
           tmpscont = 0.0d0
           do l=1, natoms
             if (l==1) then
               write(*,"(A5,I5,3F14.6)") "atom ", l, scont(l,1),scont(l,2),scont(l,3)
-              csum(1) = csum(1) + scont(l,1) 
-              csum(2) = csum(2) + scont(l,2) 
-              csum(3) = csum(3) + scont(l,3) 
-            else 
-              tmpscont(1) = scont(l,1) - scont(l-1,1) 
-              tmpscont(2) = scont(l,2) - scont(l-1,2) 
-              tmpscont(3) = scont(l,3) - scont(l-1,3) 
-              write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)  
-              csum(1) = csum(1) + tmpscont(1) 
-              csum(2) = csum(2) + tmpscont(2) 
-              csum(3) = csum(3) + tmpscont(3) 
+              csum(1) = csum(1) + scont(l,1)
+              csum(2) = csum(2) + scont(l,2)
+              csum(3) = csum(3) + scont(l,3)
+            else
+              tmpscont(1) = scont(l,1) - scont(l-1,1)
+              tmpscont(2) = scont(l,2) - scont(l-1,2)
+              tmpscont(3) = scont(l,3) - scont(l-1,3)
+              write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)
+              csum(1) = csum(1) + tmpscont(1)
+              csum(2) = csum(2) + tmpscont(2)
+              csum(3) = csum(3) + tmpscont(3)
             end if
           end do
           write(*,"(A10, 3F14.6)") "sum ", csum(1), csum(2), csum(3)
           write(*,*) "****************************************************"
 
-          ! plot integrand intsigma
+          ! the integrand: sigma<N>.vtu with sigma_xx, sigma_yy and sigma_zz;
+          ! their sum is pdata, three times the integrand of the constant
           if(elements_exists) then
-            if (k < 10) then
-              formatstring = "(A5,I1,A4)"
-            else
-              formatstring = "(A5,I2,A4)"
-            endif
-            write (filename,formatstring) "sigma", k, ".vtu"
-            ! print *, trim(filename)
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, pdata, cells)
-            if (k < 10) then
-              formatstring = "(A8,I1,A4)"
-            else
-              formatstring = "(A8,I2,A4)"
-            endif
-            write (filename,formatstring) "sigma_xx", k, ".vtu"
-            print *, filename 
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, intsigma(:,1), cells)
-            write (filename,formatstring) "sigma_yy", k, ".vtu"
-            print *, filename 
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, intsigma(:,2), cells)
-            write (filename,formatstring) "sigma_zz", k, ".vtu"
-            print *, filename 
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, intsigma(:,3), cells)
+            write (filename,'(a,i0,a)') "sigma", k, ".vtu"
+            call write_vtk_scalars_unstructuredgrid(trim(filename), this%grid%xdata, &
+                sigma_names, intsigma, cells)
+            write(*,*) 'written ', trim(filename)
           end if
         end do !loop atoms
         write(*,*) ""
-        
+
         ! calculate diagonal elements of magnetizabilitz tensor
-        ! for magnetizability no loop over coords is needed 
+        ! for magnetizability no loop over coords is needed
+        if (settings%magnetizability) then
         allocate(intchi(npts,3))
         chi = 0.0d0
         spos = 0.0d0
@@ -1045,27 +1108,26 @@ contains
           intchi(i,3) = 0.5d0*(grd(i,1)*jvec(2) - grd(i,2)*jvec(1))
           chi(3) = chi(3) + wg(i)*0.5d0*(grd(i,1)*jvec(2) - grd(i,2)*jvec(1))
           ! calculate sum of integrands
-          pdata(i) = (intchi(i,1) + intchi(i,2) + intchi(i,3)) 
+          pdata(i) = (intchi(i,1) + intchi(i,2) + intchi(i,3))
           ! collect positive and negative contributions
           if (pdata(i).ge.0.0d0) then
               spos = spos + pdata(i)*wg(i)
-          else 
+          else
               sneg = sneg + pdata(i)*wg(i)
           end if
-          ! collect atom contributions 
+          ! collect atom contributions
           if (i == iatom_npts) then
-              scont(iatom,1) = (chi(1)+chi(2)+chi(3))/3.0d0  
-              scont(iatom,2) = (spos)/3.0d0  
-              scont(iatom,3) = (sneg)/3.0d0  
-              !write(*,*) scont(iatom, 1), scont(iatom, 2), scont(iatom,3)
-              iatom = iatom + 1 
+              scont(iatom,1) = (chi(1)+chi(2)+chi(3))/3.0d0
+              scont(iatom,2) = (spos)/3.0d0
+              scont(iatom,3) = (sneg)/3.0d0
+              iatom = iatom + 1
               if (iatom.le.natoms) then
-                iatom_npts = iatom_npts + nelpts(iatom,2) 
-              end if 
+                iatom_npts = iatom_npts + nelpts(iatom,2)
+              end if
           end if
           !
         end do !npts
-        ! 
+        !
         write(*,*) ""
         write(*,"(X,A7,2X,F14.8)") "chi_xx ", chi(1)
         write(*,"(X,A7,2X,F14.8)") "chi_yy ", chi(2)
@@ -1077,54 +1139,196 @@ contains
         write(*,"(X,A30,2X,F14.6)") "negative contribution         = ", sneg/3.0d0
         write(*,"(X,A30,2X,F14.6)") "sum ", (spos + sneg)/3.0d0
         write(*,*) ""
-        si_tmp = tmp*fac_au2simag 
-        write(*,*) "in SI units J/T^2 " 
-        write(*,*) "conversion factor: 7.89104*10^-29 J/T^2 " 
+        si_tmp = tmp*fac_au2simag
+        write(*,*) "in SI units J/T^2 "
+        write(*,*) "conversion factor: 7.89104*10^-29 J/T^2 "
         write(*,*) ""
-        write(*,"(A30,2X,E14.6)") "isotropic magnetizability = ", si_tmp 
+        write(*,"(A30,2X,E14.6)") "isotropic magnetizability = ", si_tmp
         write(*,"(A30,2X,E14.6)") "positive contribution     = ", (spos/3.0d0)*fac_au2simag
         write(*,"(A30,2X,E14.6)") "negative contribution     = ", (sneg/3.0d0)*fac_au2simag
         write(*,"(A30,2X,E14.6)") "sum ", ((spos + sneg)/3.0d0)*fac_au2simag
         write(*,*) "****************************************************"
         write(*,*) ""
-        write(*,*) "atom contributions, total, positive, negative" 
+        write(*,*) "atom contributions, total, positive, negative"
         csum = 0.0d0
         tmpscont = 0.0d0
         do l=1, natoms
           if (l==1) then
             write(*,"(A5,I5,3F14.6)") "atom ", l, scont(l,1),scont(l,2),scont(l,3)
-            csum(1) = csum(1) + scont(l,1) 
-            csum(2) = csum(2) + scont(l,2) 
-            csum(3) = csum(3) + scont(l,3) 
-          else 
-            tmpscont(1) = scont(l,1) - scont(l-1,1) 
-            tmpscont(2) = scont(l,2) - scont(l-1,2) 
-            tmpscont(3) = scont(l,3) - scont(l-1,3) 
-            write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)  
-            csum(1) = csum(1) + tmpscont(1) 
-            csum(2) = csum(2) + tmpscont(2) 
-            csum(3) = csum(3) + tmpscont(3) 
+            csum(1) = csum(1) + scont(l,1)
+            csum(2) = csum(2) + scont(l,2)
+            csum(3) = csum(3) + scont(l,3)
+          else
+            tmpscont(1) = scont(l,1) - scont(l-1,1)
+            tmpscont(2) = scont(l,2) - scont(l-1,2)
+            tmpscont(3) = scont(l,3) - scont(l-1,3)
+            write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)
+            csum(1) = csum(1) + tmpscont(1)
+            csum(2) = csum(2) + tmpscont(2)
+            csum(3) = csum(3) + tmpscont(3)
           end if
         end do
         write(*,"(A10, 3F14.6)") "sum ", csum(1), csum(2), csum(3)
         write(*,*) "****************************************************"
 
-        ! plot integrand intchi 
+        ! the integrand: intchi.vtu with intchi_xx, intchi_yy and intchi_zz
         if(elements_exists) then
-          call write_vtk_scalar_unstructuredgrid("intchi.vtu", this%grid%xdata, pdata, cells)
-          call write_vtk_scalar_unstructuredgrid("intchi_xx.vtu", this%grid%xdata, intchi(:,1), cells)
-          call write_vtk_scalar_unstructuredgrid("intchi_yy.vtu", this%grid%xdata, intchi(:,2), cells)
-          call write_vtk_scalar_unstructuredgrid("intchi_zz.vtu", this%grid%xdata, intchi(:,3), cells)
-        end if 
+          call write_vtk_scalars_unstructuredgrid("intchi.vtu", this%grid%xdata, &
+              chi_names, intchi, cells)
+          write(*,*) 'written intchi.vtu'
+        end if
+        deallocate(intchi)
+        end if ! magnetizability
 
+        if (settings%anapole) then
+          call anapole_property(this, grd, wg, coord, nelpts, &
+                                elements_exists, cells)
+        end if
 
         ! clean up
-        deallocate(wg, coord, nelpts)
-        deallocate(intchi, pdata, intsigma)
+        deallocate(wg, coord, nelpts, nuclei, grd)
+        deallocate(pdata, intsigma, scont)
         if(elements_exists) then
           deallocate(cells)
-        end if 
+        end if
 
+    end subroutine
+
+    ! The anapole magnetizability a, the anapole (toroidal) moment induced
+    ! by a uniform magnetic field: a_ind = a B, with
+    !
+    !    a(alpha,beta) = 1/6 int [ r x (r x J^B_beta(r)) ]_alpha d^3r
+    !
+    ! r is taken from the origin Properties.anapole_origin (default: the
+    ! centre of the nuclei). The same tensor gives the magnetic moment
+    ! induced by a field with a curl. See doc/anapole.rst.
+    !
+    ! The sign convention of the current is that of the magnetizability
+    ! above (the tensor is contracted with -B).
+    !
+    ! The isotropic value, tr(a)/3, does not depend on the origin when the
+    ! current is conserved, and is zero for achiral molecules. It is
+    ! evaluated a second time with the origin moved by (1,1,1) bohr; the
+    ! difference measures how well the current is conserved on this grid
+    ! and in this basis set.
+    subroutine anapole_property(this, grd, wg, coord, nelpts, &
+            elements_exists, cells)
+        use vtkplot_module
+        type(jfield_t) :: this
+        real(DP), dimension(:,:), intent(in) :: grd, coord
+        real(DP), dimension(:), intent(in) :: wg
+        integer(int32), dimension(:,:), intent(in) :: nelpts
+        logical, intent(in) :: elements_exists
+        integer(int32), allocatable, intent(in) :: cells(:,:)
+
+        real(DP), dimension(:,:), pointer :: jtens
+        real(DP), allocatable :: dens(:,:), iso(:), acont(:,:), vdata(:,:)
+        character(len=12), dimension(4), parameter :: anapole_names = &
+            (/ 'anapole     ', 'anapole_xx  ', 'anapole_yy  ', 'anapole_zz  ' /)
+        real(DP), dimension(3,3) :: a, ashift, t
+        real(DP), dimension(3) :: r0, r, jv, v
+        real(DP) :: aiso, aiso_shift, apos, aneg, x
+        integer :: i, b, npts, natoms, iatom, last
+        ! e^2 a0^3 / m_e in J T^-2 m
+        real(DP), parameter :: fac_au2si = 7.89104d-29*5.29177210903d-11
+        real(DP), dimension(3), parameter :: shift = (/1.d0, 1.d0, 1.d0/)
+
+        jtens => this%tens
+        npts = size(wg)
+        natoms = size(coord, 1)
+
+        if (settings%anapole_origin_set) then
+          r0 = settings%anapole_origin
+        else
+          r0 = sum(coord, 1)/dble(natoms)
+        end if
+
+        allocate(dens(npts,3), iso(npts), acont(natoms,3))
+        a = 0.d0
+        ashift = 0.d0
+        apos = 0.d0
+        aneg = 0.d0
+        acont = 0.d0
+        iatom = 1
+        last = nelpts(1,2)
+        do i=1, npts
+          do while (i > last .and. iatom < natoms)
+            iatom = iatom + 1
+            last = last + nelpts(iatom,2)
+          end do
+          t = reshape(jtens(:,i), (/3,3/))
+          do b=1, 3
+            jv = -t(:,b)
+            r = grd(i,:) - r0
+            v = cross3(r, cross3(r, jv))/6.d0
+            a(:,b) = a(:,b) + wg(i)*v
+            dens(i,b) = v(b)
+            r = r - shift
+            ashift(:,b) = ashift(:,b) + wg(i)*cross3(r, cross3(r, jv))/6.d0
+          end do
+          iso(i) = (dens(i,1) + dens(i,2) + dens(i,3))/3.d0
+          x = wg(i)*iso(i)
+          acont(iatom,1) = acont(iatom,1) + x
+          if (x >= 0.d0) then
+            apos = apos + x
+            acont(iatom,2) = acont(iatom,2) + x
+          else
+            aneg = aneg + x
+            acont(iatom,3) = acont(iatom,3) + x
+          end if
+        end do
+        aiso = (a(1,1) + a(2,2) + a(3,3))/3.d0
+        aiso_shift = (ashift(1,1) + ashift(2,2) + ashift(3,3))/3.d0
+
+        write(*,*) ""
+        write(*,*) "anapole magnetizability in au"
+        write(*,"(X,A,3F14.8)") "origin (bohr): ", r0
+        write(*,*) "tensor a(alpha,beta): row = component of the anapole,"
+        write(*,*) "column = direction of the magnetic field"
+        do i=1, 3
+          write(*,"(X,A9,I1,3ES18.8)") "a row ", i, a(i,:)
+        end do
+        write(*,*) ""
+        write(*,"(X,A38,2X,ES16.8)") "isotropic anapole magnetizability = ", aiso
+        write(*,"(X,A38,2X,ES16.8)") "positive contribution             = ", apos
+        write(*,"(X,A38,2X,ES16.8)") "negative contribution             = ", aneg
+        write(*,"(X,A38,2X,ES16.8)") "origin moved by (1,1,1) bohr      = ", aiso_shift
+        write(*,"(X,A38,2X,ES16.8)") "change with the origin            = ", &
+            aiso_shift - aiso
+        write(*,*) ""
+        write(*,*) "in SI units J T^-2 m"
+        write(*,*) "conversion factor: 4.17576*10^-39 J T^-2 m "
+        write(*,"(X,A38,2X,E16.8)") "isotropic anapole magnetizability = ", &
+            aiso*fac_au2si
+        write(*,*) ""
+        write(*,*) "anapole atom contributions, total, positive, negative"
+        do i=1, natoms
+          write(*,"(A5,I5,3ES16.6)") "atom ", i, acont(i,:)
+        end do
+        write(*,"(A10,3ES16.6)") "sum ", sum(acont(:,1)), sum(acont(:,2)), &
+            sum(acont(:,3))
+        write(*,*) "****************************************************"
+
+        ! the integrand: anapole.vtu with the isotropic density and the
+        ! densities of the diagonal elements
+        if (elements_exists) then
+          allocate(vdata(npts,4))
+          vdata(:,1) = iso
+          vdata(:,2:4) = dens
+          call write_vtk_scalars_unstructuredgrid("anapole.vtu", &
+              this%grid%xdata, anapole_names, vdata, cells)
+          deallocate(vdata)
+          write(*,*) 'written anapole.vtu'
+        end if
+        deallocate(dens, iso, acont)
+    contains
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
     end subroutine
 end module
 

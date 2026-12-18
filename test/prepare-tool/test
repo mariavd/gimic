@@ -138,3 +138,134 @@ compile(pv, 'paraview_profile_1.2.py', 'exec')
 if "'3D', 'jvec.vti'" not in pv or 'mol-bohr.cml' not in pv:
     sys.exit('the ParaView script does not look for 3D/jvec.vti and mol-bohr.cml')
 print('gimic-prepare --mode 3d: %d grid points, jvec.vti and mol-bohr.cml written' % npts)
+
+# --mode shielding: the numgrid grid, the mesh, shieldings of two nuclei and
+# the magnetizability, one binary .vtu per nucleus. Needs numgrid and SciPy.
+try:
+    import numgrid, scipy.spatial
+except ImportError as e:
+    print('gimic-prepare --mode shielding: SKIPPED (%s); pip install numgrid scipy' % e)
+    sys.exit(0)
+before = sorted(os.listdir(a.work_dir))
+# a coarse grid (14 angular points per shell) to keep the test short
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--nuclei', '7', '1',
+       '--angular', '14', '14', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode shielding failed')
+ds = os.path.join(a.work_dir, 'shielding')
+for n in ('gimic.inp', 'gimic.out', 'gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info', 'grid.1.ele',
+          'mol-bohr.cml', 'settings.json', 'shieldings.txt', 'sigma1.vtu', 'sigma7.vtu', 'intchi.vtu', 'jvec.vtu'):
+    if not os.path.exists(os.path.join(ds, n)):
+        sys.exit('missing %s' % os.path.join(ds, n))
+sigma = sorted(n for n in os.listdir(ds) if n.startswith('sigma'))
+if sigma != ['sigma1.vtu', 'sigma7.vtu']:
+    sys.exit('sigma files %s, expected those of nuclei 1 and 7 only' % sigma)
+# nothing is written next to MOL and XDENS
+if sorted(os.listdir(a.work_dir)) != sorted(before + ['shielding']):
+    sys.exit('--mode shielding wrote outside its directory: %s' % sorted(set(os.listdir(a.work_dir)) - set(before)))
+with open(os.path.join(ds, 'settings.json')) as f:
+    recs = json.load(f)
+npts = sum(1 for _ in open(os.path.join(ds, 'gridfile.grd')))
+with open(os.path.join(ds, 'grid.1.ele')) as f:
+    ncells = int(f.readline().split()[0])
+if recs['mode'] != 'shielding' or recs['nuclei'] != [1, 7] or recs['angular'] != [14, 14] \
+        or recs['grid_points'] != npts or sum(recs['points_per_atom']) != npts or recs['mesh_tetrahedra'] != ncells:
+    sys.exit('settings.json does not hold the settings and the grid of the run')
+# the points the triangulation leaves out are counted, and lie at the nuclei
+left = recs.get('mesh_points_left_out')
+if left is None or not 0 <= left < npts // 10 or not 0.0 <= recs['mesh_left_out_max_distance'] < 1e-3:
+    sys.exit('settings.json: %s points left out of the mesh, up to %s bohr from a nucleus'
+             % (left, recs.get('mesh_left_out_max_distance')))
+if left and '%d points are not part of the mesh' % left not in r.stdout:
+    sys.exit('the points left out of the mesh are not reported')
+with open(os.path.join(ds, 'gimic.inp')) as f:
+    inp = f.read()
+if 'nuclei=[1, 7]' not in inp or 'prop=on' not in inp or 'vtu_format=binary' not in inp:
+    sys.exit('gimic.inp of the shielding mode lacks its keywords')
+# the table: benzene has 49.59 (C) and 24.27 ppm (H) and -11.795 a.u. on the
+# full grid (test/benzene/magnetizability); this coarse grid is within 1 ppm
+with open(os.path.join(ds, 'shieldings.txt')) as f:
+    table = f.read()
+if table not in r.stdout:
+    sys.exit('shieldings.txt is not the table printed')
+rows = {int(l.split()[0]): [float(x) for x in l.split()[2:]] for l in table.splitlines() if re.match(r'\s+\d+ [A-Z]', l)}
+if sorted(rows) != [1, 7] or abs(rows[1][3] - 49.59) > 1.0 or abs(rows[7][3] - 24.27) > 1.0:
+    sys.exit('shieldings %s, expected about 49.6 (atom 1) and 24.3 ppm (atom 7)' % rows)
+for k, row in rows.items():
+    if abs(sum(row[:3]) / 3 - row[3]) > 1e-3 or abs(row[4] + row[5] - row[3]) > 1e-3:
+        sys.exit('shieldings.txt: the columns of atom %d do not add up' % k)
+m = re.search(r'a\.u\.\s+(-?\d+\.\d+)', table)
+if not m or abs(float(m.group(1)) + 11.795) > 0.3:
+    sys.exit('magnetizability %s, expected about -11.8 a.u.' % (m and m.group(1)))
+# binary .vtu with the three components
+with open(os.path.join(ds, 'sigma7.vtu'), 'rb') as f:
+    head = f.read(1500)
+for word in (b'format="appended"', b'Name="sigma_xx"', b'Name="sigma_yy"', b'Name="sigma_zz"',
+             ('NumberOfPoints="%d"' % npts).encode(), ('NumberOfCells="%d"' % ncells).encode()):
+    if word not in head:
+        sys.exit('sigma7.vtu: %s not in the header' % word.decode())
+
+# the grid of that run for another one, without the magnetizability or the mesh
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'H', '--nuclei', '7', '--no-magnetizability', '--no-vtu', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode shielding --grid-from failed')
+dh = os.path.join(a.work_dir, 'shielding_H')
+for n in ('gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info'):
+    with open(os.path.join(dh, n), 'rb') as f, open(os.path.join(ds, n), 'rb') as g:
+        if f.read() != g.read():
+            sys.exit('--grid-from: %s is not that of the first run' % n)
+if [n for n in os.listdir(dh) if n.endswith('.vtu') or n == 'grid.1.ele']:
+    sys.exit('--no-vtu still left a mesh or .vtu files')
+with open(os.path.join(dh, 'shieldings.txt')) as f:
+    th = f.read()
+rh = {int(l.split()[0]): [float(x) for x in l.split()[2:]] for l in th.splitlines() if re.match(r'\s+\d+ [A-Z]', l)}
+if rh != {7: rows[7]} or 'Magnetizability' in th:
+    sys.exit('--grid-from --nuclei 7 --no-magnetizability: table\n%s' % th)
+
+# the anapole magnetizability alone, on the grid and the mesh of the first
+# run: benzene has a centre of inversion, so the tensor is zero at the default
+# origin, and a(2,3) = chi_zz/2 = -10.42 with the origin moved by 1 bohr along x
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'A', '--no-shielding', '--no-magnetizability', '--anapole-origin', '1', '0', '0', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode shielding --anapole-origin failed')
+da = os.path.join(a.work_dir, 'shielding_A')
+with open(os.path.join(da, 'settings.json')) as f:
+    reca = json.load(f)
+if reca['anapole'] is not True or reca['anapole_origin'] != [1.0, 0.0, 0.0]:
+    sys.exit('settings.json of the anapole run: %s' % reca)
+with open(os.path.join(da, 'shieldings.txt')) as f:
+    ta = f.read()
+if 'Anapole magnetizability' not in ta or 'Shieldings' in ta or 'Magnetizability\n' in ta:
+    sys.exit('--anapole-origin: table\n%s' % ta)
+tens = [[float(x) for x in l.split()] for l in ta.splitlines()[2:5]]
+if abs(tens[1][2] + 10.42) > 0.15 or abs(tens[2][1] - 3.61) > 0.15 or abs(tens[0][0]) > 1e-6:  # coarse grid
+    sys.exit('anapole tensor of benzene at (1,0,0): %s' % tens)
+if sorted(n for n in os.listdir(da) if n.endswith('.vtu')) != ['anapole.vtu', 'jvec.vtu']:
+    sys.exit('the anapole run should write anapole.vtu and jvec.vtu: %s' % sorted(os.listdir(da)))
+with open(os.path.join(da, 'anapole.vtu'), 'rb') as f:
+    head = f.read(1500)
+for word in (b'Name="anapole"', b'Name="anapole_xx"', b'Name="anapole_yy"', b'Name="anapole_zz"'):
+    if word not in head:
+        sys.exit('anapole.vtu: %s not in the header' % word.decode())
+
+# what the mode refuses
+for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),
+                    (['--nuclei', '13'], 'between 1 and 12'), (['--openshell'], 'open-shell')):
+    r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--suffix', 'x',
+                        '--yes'] + extra, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    if r.returncode == 0 or word not in r.stdout or os.path.exists(os.path.join(a.work_dir, 'shielding_x')):
+        sys.exit('gimic-prepare --mode shielding %s: exit status %d, output\n%s' % (' '.join(extra), r.returncode, r.stdout))
+print('gimic-prepare --mode shielding: %d grid points, %d left out of the mesh, shieldings %.2f and %.2f ppm'
+      % (npts, left, rows[1][3], rows[7][3]))
