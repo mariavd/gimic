@@ -35,7 +35,22 @@ divergence calculation (``calc=divj``):
 * ``divj.vti``: the divergence of the current density, written for evenly spaced grids
 * ``divj.vtu``: the divergence of the current density on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
 
-For open-shell calculations the files ``divjalpha``, ``divjbeta`` and ``divjspindens`` are written in addition.
+With ``vorticity=on`` (Essential section):
+
+* ``vorticity.txt``: one line per grid point: x,y,z in bohr, the vorticity (curl J) w_x, w_y, w_z, its component along the unit vector of the magnetic field and the Q criterion, in atomic units
+* ``vorticity.vti``: the vorticity vector, written for evenly spaced grids
+* ``vorticity_b.vti``: the component of the vorticity along the magnetic field, written for evenly spaced grids
+* ``qcriterion.vti``: the Q criterion, written for evenly spaced grids
+
+For open-shell calculations the files ``divjalpha``, ``divjbeta`` and ``divjspindens`` are written in addition, and likewise ``vorticityalpha``, ``vorticity_balpha``, ``qcriterionalpha`` and so on.
+
+electron density (``calc=edens``):
+
+* ``edens.txt``: one line per grid point, in the order of the grid points: x,y,z in bohr and the electron density in electrons per bohr³
+* ``edens.vti``: the electron density, written for evenly spaced grids
+* ``edens.vtu``: the electron density on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
+
+For open-shell calculations ``edens`` is the total density, and the files ``edensalpha``, ``edensbeta`` and ``edensspindens`` (alpha − beta) are written in addition.
 
 shieldings and magnetizability (``prop=on``, see ``gimic-prepare --mode shielding``), if the mesh ``grid.1.ele`` is present:
 
@@ -70,7 +85,7 @@ grid point, which can be read by a spreadsheet, gnuplot or pandas::
 
 The columns are ``x,y,z,jx,jy,jz`` for a file with vectors (``jvec.vti``) and
 ``x,y,z,value`` for a file with one number per point (``jmod.vti``,
-``acid.vti``, ``divj.vti``, ``tropicity.vti``). The coordinates are those of
+``acid.vti``, ``divj.vti``, ``edens.vti``, ``tropicity.vti``). The coordinates are those of
 the ".vti" file, in bohr, with x running fastest; the data are in the units of
 the file. A ".vti" file describes a grid along the Cartesian axes, so the
 coordinates are those of the grid points only if the basis vectors of the grid

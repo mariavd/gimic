@@ -24,12 +24,13 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral,divj
+calc=cdens,integral,divj,edens
     This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
     ’integral’ – integrate the current flow through a cut-plane,
     ’divj’ – calculate the divergence of the current density in every
-    grid point (see below). Each of these options
+    grid point, ’edens’ – calculate the electron density in every grid
+    point (see below for both). Each of these options
     have their own respective sections to specify options and grids.
 
 title
@@ -238,7 +239,7 @@ vti_format=binary
     (see :doc:`output`).
 
 vtu_format=binary
-    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``sigma_<N>.vtu``,
+    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``edens.vtu``, ``sigma_<N>.vtu``,
     ``intchi.vtu``): ``binary`` (the default) or ``ascii``. As for the
     ".vti" files, binary files are several times smaller and hold single
     precision numbers.
@@ -320,6 +321,95 @@ printed in the output.
 The divergence vanishes for the exact current density. With finite basis
 sets it does not, and its magnitude shows where and how much charge
 conservation is violated.
+
+Vorticity and Q criterion
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The six displaced points give all nine derivatives
+:math:`G_{ac} = \partial J_a / \partial x_c`, not only the three that make up
+the divergence. With ``vorticity=on`` in the Essential section a
+``calc=divj`` calculation also writes, at no extra cost:
+
+* the vorticity :math:`\boldsymbol{\omega} = \nabla \times \mathbf{J}`;
+* its component along the unit vector of the magnetic field,
+  :math:`\boldsymbol{\omega} \cdot \hat{\mathbf{B}}`;
+* the Q criterion
+
+  .. math::
+
+     Q = \tfrac{1}{2}\left(\lVert \mathbf{W} \rVert^2 - \lVert \mathbf{S} \rVert^2\right)
+       = -\tfrac{1}{2} \sum_{a,c} G_{ac} G_{ca},
+
+  where :math:`\mathbf{S}` and :math:`\mathbf{W}` are the symmetric and the
+  antisymmetric parts of :math:`\mathbf{G}`. Q is positive where rotation
+  dominates over strain, that is, inside vortices.
+
+calc=divj
+
+Essential {
+  vorticity=on
+}
+
+The quantities are the same as those of ParaView's Gradient filter
+("Compute Vorticity", "Compute QCriterion"), but the derivatives come from
+the current density itself instead of from neighbouring grid points, so they
+do not depend on the grid spacing.
+
+The sign of :math:`\boldsymbol{\omega} \cdot \hat{\mathbf{B}}` does not change
+when the field is reversed. Around a vortex core it is positive for a
+diatropic and negative for a paratropic vortex. On a plane 1 bohr above
+benzene it is negative in the paratropic region at the centre of the ring and
+positive above the C–C bonds. It is not a tropicity, however. The vorticity
+changes sign in the outer part of any vortex whose current falls off faster
+than 1/r, and it is non-zero in shear flow. Above benzene it is negative
+between 3.5 and 4.5 bohr from the axis on the line through the bond midpoints, where the current is diatropic and Q
+is positive. For the tropicity use ``tropicity=on`` (see below), which
+follows the streamlines.
+
+Electron density
+-----------------
+
+With ``calc=edens`` the electron density of the unperturbed density matrix in
+the density file,
+
+.. math::
+
+   \rho(\mathbf{r}) = \sum_{\mu\nu} D_{\mu\nu}\,
+   \chi_\mu(\mathbf{r})\,\chi_\nu(\mathbf{r}),
+
+is calculated in every point of the grid, in electrons per bohr³. The basis
+functions are those of the current density calculation, so the density is the
+one that the currents come from. No magnetic field is needed: ``magnet`` and
+``magnet_axis`` can be left out. All grids can be used, for example an evenly
+spaced box for isosurfaces in ParaView::
+
+   calc=edens
+
+   Grid(base) {
+       type=even
+       origin=[-8.0, -8.0, -5.0]
+       ivec=[1.0, 0.0, 0.0]
+       jvec=[0.0, 1.0, 0.0]
+       lengths=[16.0, 16.0, 10.0]
+       spacing=[0.1, 0.1, 0.1]
+   }
+
+The density is written to ``edens.txt``, ``edens.vti`` (evenly spaced grids)
+and ``edens.vtu`` (grids read from a file and Gauss grids, if the mesh
+``grid.1.ele`` is there), see the description of the generated files. For
+open shells the alpha, beta and spin (alpha − beta) densities are written as
+well.
+
+On a three-dimensional grid the density is also integrated, and the number of
+electrons inside the grid is printed next to tr(DS), the number of electrons
+in the density. Gauss and Lobatto grids use their quadrature weights, evenly
+spaced grids the trapezoidal rule, and a grid read from a file the weights in
+``grid_w.grd`` if that file is in the directory (the grids made by
+``gimic-prepare --mode shielding``). The density has cusps at the nuclei,
+which a box grid resolves only with a very fine spacing: for benzene a Gauss
+grid with 0.2 bohr spacing gives 41.9 electrons, while the molecular grid of
+``gimic-prepare --mode shielding`` gives 42.0000. Use the count on a box grid
+as a rough check only.
 
 Section: Essential
 ----------------------
@@ -408,6 +498,13 @@ nuclei=[1, 7]
     time, which goes into the current density on the grid. The
     contributions printed for each nucleus still list all atoms: they say
     from which atom's grid points the shielding comes.
+
+Vorticity
+~~~~~~~~~
+vorticity=off
+    With ``calc=divj``: also write the vorticity, its component along the
+    magnetic field and the Q criterion, see "Vorticity and Q criterion"
+    above. Ignored with a warning for other kinds of calculation.
 
 Tropicity by streamline tracing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -21,6 +21,7 @@ program gimic
     use jtensor_class
     use jfield_class
     use divj_class
+    use edens_class
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -159,6 +160,11 @@ contains
             stop 1
         end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)
+        call getkw(input, 'Essential.vorticity', settings%vorticity)
+        if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
+            call msg_warn('vorticity=on needs calc=divj, ignored')
+            settings%vorticity=.false.
+        end if
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
         call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)
         call getkw(input, 'Tropicity.tolerance', settings%trop_tol)
@@ -300,7 +306,12 @@ contains
             call check_property_files(grid)
         end if
 
-        call get_magnet(grid, magnet)
+        ! the electron density needs no magnetic field
+        if (settings%calc(1:5) /= 'edens') then
+            call get_magnet(grid, magnet)
+        else
+            magnet=0.d0
+        end if
 
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation')
@@ -320,6 +331,8 @@ contains
             call run_integral()
         else if (settings%calc(1:4) == 'divj') then
             call run_divj(mol,xdens)
+        else if (settings%calc(1:5) == 'edens') then
+            call run_edens(mol,xdens)
         else
             call msg_error('gimic(): Unknown operation!')
         end if
@@ -396,19 +409,39 @@ contains
         if (.not. settings%dryrun) then
             call calc_divj(dj, mol, xdens)
             call divj_plots(dj)
+            call vorticity_plots(dj)
 
             if (settings%is_uhf) then
                 call calc_divj(dj, mol, xdens, 'alpha')
                 call divj_plots(dj, 'alpha')
+                call vorticity_plots(dj, 'alpha')
 
                 call calc_divj(dj, mol, xdens, 'beta')
                 call divj_plots(dj, 'beta')
+                call vorticity_plots(dj, 'beta')
 
                 call calc_divj(dj, mol, xdens, 'spindens')
                 call divj_plots(dj, 'spindens')
+                call vorticity_plots(dj, 'spindens')
             end if
         end if
         call del_divj(dj)
+    end subroutine
+
+    subroutine run_edens(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+        type(edens_t) :: ed
+
+        call msg_out('Calculating the electron density')
+        call msg_out('*****************************************')
+        call nl
+        if (settings%dryrun) return
+
+        call new_edens(ed, grid)
+        call calc_edens(ed, mol, xdens)
+        call edens_plots(ed)
+        call del_edens(ed)
     end subroutine
 
     subroutine run_integral()
