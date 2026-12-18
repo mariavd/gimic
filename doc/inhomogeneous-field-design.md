@@ -31,20 +31,42 @@ Checks done for Part A:
   changes the isotropic value by up to 0.002 au (about 20 %), so this basis
   set is too small for a converged isotropic value.
 
-Not yet done: a number-for-number comparison with published values. Sen and
-Tellgren (arXiv:1803.04776, Table VIII; values read from the TeX source)
-give for H2O2 at a dihedral angle of 120° (HF, GHF = RHF for this tensor) a
-mixed tensor M with the rows (-0.567, 0, 0), (0, 0.501, -0.419),
-(0, 0.699, -0.035) au in Lu-aug-cc-pVQZ, C2 axis along x, O-O along z. Their
-anapole moment is defined as -1/3 int r x (r x j), twice ours in magnitude,
-and their first index is the field. Our values at 111.5° and another
-geometry are 0.55 to 0.6 times theirs in the elements that do not depend on
-the origin, which is consistent with the factor of two in the definition
-plus a difference from the geometry. Their geometry (supplementary
-information, bohr): H (0.902593, -1.563337, -1.726149),
-H (0.902593, 1.563337, 1.726149), O (0, 0, -1.407846), O (0, 0, 1.407846).
-A run at this geometry is pending. The overall sign depends on their sign
-convention for the current.
+Comparison with published values: Sen and Tellgren (arXiv:1803.04776,
+Table VIII; values read from the TeX source) give for H2O2 at a dihedral
+angle of 120° (HF) the mixed tensors M (energy derivative), M' (derivative
+of the induced magnetic moment with respect to the curl) and M'' (derivative
+of the induced anapole moment with respect to the uniform field). Their
+anapole moment is -1/3 int r x (r x j), twice ours, and their first index is
+the field, so our tensor corresponds to half the transpose of theirs.
+Geometry from their supplementary information (bohr):
+H (0.902593, -1.563337, -1.726149), H (0.902593, 1.563337, 1.726149),
+O (0, 0, -1.407846), O (0, 0, 1.407846); origin at the O-O midpoint.
+
+GIMIC, HF/aug-cc-pVQZ (contracted, Turbomole, GIAO), against their
+Lu-aug-cc-pVQZ values halved and transposed:
+
+| element | GIMIC | from M' | from M | from M'' |
+|---|---|---|---|---|
+| xx | -0.2679 | -0.2685 | -0.2835 | -0.2830 |
+| yy | 0.2327 | 0.2335 | 0.2505 | 0.2490 |
+| zz | -0.0175 | -0.0175 | -0.0175 | -0.0175 |
+| yz | 0.3434 | 0.3455 | 0.3495 | 0.3485 |
+| zy | -0.2088 | -0.2095 | -0.2095 | -0.2110 |
+| isotropic | -0.0175 | -0.0175 | -0.0168 | -0.0172 |
+
+The signs agree for the same enantiomer, and the mirror image gives the
+opposite sign of the diagonal. All elements agree with M' to 0.6 %. Against
+M and M'' the two large diagonal elements are 5.5 % and 7 % smaller; their
+three tensors differ from each other by the same amount in that basis set.
+Moving the origin by (1,1,1) bohr changes the isotropic value by 0.7 %
+(def2-TZVP: about 20 %).
+
+Note on the input: the `MOL` file of this run listed the contractions in the
+order of the Turbomole basis file, with the diffuse functions of the aug-
+set after the g functions. GIMIC assigns the angular momentum by position,
+so the shells were misassigned (electron count 18.013, magnetizability
+-5.69 au instead of -3.88 au). The values above are from the `MOL` file
+with the contractions sorted by angular momentum.
 
 ## Why
 
