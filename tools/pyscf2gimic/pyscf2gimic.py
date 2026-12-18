@@ -143,7 +143,8 @@ def write_mol(mol, blocks, path):
         counts = [sum(1 for b in bl if b[1] == l) for l in range(lmax + 1)]
         out.append(f"{mol.atom_charge(ia):.1f}    1 {lmax + 1} " + " ".join(map(str, counts)))
         x, y, z = mol.atom_coord(ia)
-        # GIMIC reads this line in fixed columns: symbol 1-2, index 3-4, coordinates from 5
+        # older GIMIC versions read this line in fixed columns: symbol 1-2, index 3-4,
+        # coordinates from 5, so keep the layout of turbo2gimic
         out.append(f"{mol.atom_pure_symbol(ia):>2s} 1 {x:18.12f} {y:18.12f} {z:18.12f}")
         for _, l, ib, ic in bl:
             exps = mol.bas_exp(ib)

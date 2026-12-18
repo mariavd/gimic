@@ -30,8 +30,9 @@ The geometry is read in Ångström. From Python, after a converged SCF:
   rescaled from PySCF's normalisation accordingly (Tr DS equals the number of
   electrons to 1e-10 with GIMIC's functions).
 - The perturbed densities in XDENS are -2 times PySCF's dD/dB.
-- GIMIC reads the atom line of `MOL` in fixed columns (symbol 1-2, index 3-4,
-  coordinates from column 5).
+- The atom line of `MOL` is written as `%2s%2i` with the index 1, like
+  turbo2gimic does. Older GIMIC versions read that line in fixed columns
+  (coordinates from column 5) and silently misread other layouts.
 - `pyscf-properties` 0.1.0 fails with recent PySCF versions in the GIAO
   response (`cannot reshape array`); the script replaces the routine that
   breaks.

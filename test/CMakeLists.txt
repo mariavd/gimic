@@ -72,6 +72,16 @@ gimic_test(cot/tropicity-integration)
 gimic_test(benzene/divj)
 gimic_test(c4h4/divj-file)
 gimic_test(open-shell/divj)
+# the atom line of MOL in the layouts of the interface scripts; see test/mol-atom-line/test
+add_test(
+  NAME
+    mol-atom-line
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/mol-atom-line/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/mol-atom-line
+           --case=${PROJECT_SOURCE_DIR}/test/benzene
+  )
 # calc=divj against itself and against calc=cdens; see test/divj-consistency/test
 add_test(
   NAME
