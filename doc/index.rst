@@ -21,3 +21,4 @@ GIMIC: gauge-including magnetically induced currents
    interpretation.rst
    anapole.rst
    rotational.rst
+   nuclear-moment.rst

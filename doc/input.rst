@@ -43,6 +43,16 @@ basis=MOL
 density=XDENS
     Name of the density file (eg. XDENS). A relative path can also be given.
 
+nucleus=K
+    Compute the current induced by the magnetic moment of nucleus K (atom
+    number in MOL) instead of the current induced by a uniform field; see
+    :doc:`nuclear-moment`. ``magnet`` is then the direction of the moment.
+    Default 0: uniform field.
+
+xdens\_nuc=XDENS\_NUC
+    Name of the file with the densities for ``nucleus`` (written by
+    ``pyscf2gimic.py --nuclei``).
+
 debug=1
     Set debug level. The higher the number, the more useless output one
     gets.

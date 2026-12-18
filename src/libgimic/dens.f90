@@ -53,11 +53,16 @@ contains
 
     end subroutine
 
-    subroutine read_dens(this, xdens_file)
+    ! nucleus: read the densities of that nucleus from a file written by
+    ! pyscf2gimic --nuclei: the number of nuclei, their numbers, the density
+    ! matrix, then three perturbed densities (m_x, m_y, m_z) per nucleus
+    subroutine read_dens(this, xdens_file, nucleus)
         type(dens_t), intent(inout) :: this
-        character(80), intent(in) :: xdens_file
+        character(*), intent(in) :: xdens_file
+        integer(I4), intent(in), optional :: nucleus
 
-        integer(I4) :: b, ispin, s
+        integer(I4) :: b, ispin, s, nnuc, pos, i
+        integer(I4), allocatable :: nuclei(:)
         type(reorder_t) :: order
         real(DP), dimension(:,:), allocatable :: array
 
@@ -76,6 +81,32 @@ contains
         s=size(this%da(:,1,1))
         allocate(array(s,s))
 
+        if (present(nucleus)) then
+            read(XDFD, *, err=43, end=43) nnuc
+            if (nnuc < 1) goto 43
+            allocate(nuclei(nnuc))
+            read(XDFD, *, err=43, end=43) nuclei
+            pos=0
+            do i=1,nnuc
+                if (nuclei(i) == nucleus) pos=i
+            end do
+            if (pos == 0) then
+                write(str_g, '(3a,i0,a,*(i0,1x))') 'read_dens(): ', &
+                    trim(xdens_file), ' has no densities for nucleus ', &
+                    nucleus, '; it has those of ', nuclei
+                call msg_error(str_g)
+                stop 1
+            end if
+            call read_array(XDFD,s*s,array)
+            dens(:,:,0)=array
+            do i=1,3*(pos-1)
+                call read_array(XDFD,s*s,array)
+            end do
+            do b=1,3
+                call read_array(XDFD,s*s,array)
+                dens(:,:,b)=array
+            end do
+        else
         do ispin=1,this%spin
             if (ispin == 2) dens=>this%db
             if (this%pdens_p) then
@@ -88,6 +119,7 @@ contains
                 dens(:,:,0)=array
             end if
         end do
+        end if
 
         deallocate(array)
 
@@ -107,6 +139,10 @@ contains
 
         close(XDFD)
         return
+
+43      call msg_error('read_dens(): ' // trim(xdens_file) // ' does not &
+            &start with the number of nuclei and their numbers')
+        stop 1
 
 42      your_results_are_questionable = .true.
         call get_debug_level(b)

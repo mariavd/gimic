@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""
+The current induced by the magnetic moment of a nucleus (nucleus=K with the
+densities of XDENS_NUC) against analytic values.
+
+Water, RHF/cc-pVDZ. XDENS_NUC is written by pyscf2gimic.py --nuclei all for
+the MOL of test/rotational/h2o, whose grid (gimic-prepare --mode shielding
+--angular 50 194 --radial-precision 1e-10) is used here too. References,
+all from PySCF in the same basis set, so that only the grid separates them
+from GIMIC:
+
+  * The magnetic moment of the current is minus the moment times the
+    shielding tensor of the nucleus for a common gauge origin at the
+    coordinate origin (reciprocity): pyscf.prop.nmr with gauge_orig.
+  * The field of the current at another nucleus is the orbital part of the
+    indirect spin-spin coupling, the diamagnetic and paramagnetic
+    spin-orbit terms: pyscf.prop.ssc, make_dso and make_pso. PySCF only
+    prints the isotropic coupling; for the tensors, its DSO has the row on
+    the second atom of a pair and its PSO on the first, so the reference
+    is DSO + PSO^T.
+  * J in Hz: the isotropic K times the nuclear g factors, as PySCF does.
+
+and without a reference:
+
+  * K(L,K) from the moment of K is the transpose of K(K,L) from the moment
+    of L: two runs with different densities and different integrands.
+  * The contributions of the atoms and of the signs add up.
+  * calc=integral prints the current in pA per nuclear magneton, 96.0468
+    times the value in atomic units.
+  * A nucleus that XDENS_NUC does not have, or that the molecule does not
+    have, stops the run.
+  * gimic-prepare --nucleus: --mode 3d writes the box, --mode shielding
+    (where numgrid and SciPy are installed) the couplings on a grid it
+    makes itself; other modes refuse the option.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GRID = os.path.join(os.path.dirname(HERE), 'rotational', 'h2o')
+
+INPUT = """calc=cdens
+title="nuclear moment"
+basis="MOL"
+nucleus={0}
+xdens_nuc="{1}"
+openshell=false
+magnet=[0.0, 0.0, 1.0]
+Grid(file) {{
+    file=gridfile.grd
+}}
+Advanced {{
+    spherical=off
+    screening=on
+    screening_thrs=1.d-8
+}}
+Essential {{
+    prop=on
+}}
+"""
+
+INTEGRAL = """calc=integral
+title="nuclear moment"
+basis="MOL"
+nucleus=1
+openshell=false
+magnet=[1.0, 0.0, 0.0]
+Grid(bond) {
+    type=gauss
+    bond=[1,2]
+    fixpoint=3
+    distance=0.9
+    gauss_order=9
+    grid_points=[30, 30, 0]
+    height=[-4.0, 4.0]
+    width=[-4.0, 4.0]
+}
+Advanced {
+    spherical=off
+    screening=on
+    screening_thrs=1.d-8
+}
+"""
+
+# ppm; row = component of the field, column = component of the moment
+SIGMA = {1: [[278.53554, 0.0, 0.0], [0.0, 332.145747, 0.0], [0.0, 0.0, 268.939219]],
+         2: [[21.897574, 0.0, 0.0], [0.0, 37.86249, -8.654317], [0.0, -8.763999, 29.709366]],
+         3: [[21.897574, 0.0, 0.0], [0.0, 37.86249, 8.654317], [0.0, 8.763999, 29.709366]]}
+# 10^19 T^2 J^-1; (L, K): row = component at L, column = moment of K
+COUPLING = {(1, 2): [[6.497604, 0.0, 0.0], [0.0, 8.537834, 7.390423], [0.0, 6.227994, 6.974393]],
+            (1, 3): [[6.497604, 0.0, 0.0], [0.0, 8.537834, -7.390423], [0.0, -6.227994, 6.974393]],
+            (2, 3): [[-0.645758, 0.0, 0.0], [0.0, 0.834293, -0.356659], [0.0, 0.356659, -0.24968]]}
+G = {1: -0.757516, 2: 5.585695, 3: 5.585695}           # 17O, 1H
+# J (Hz) per unit of K (10^19 T^2 J^-1) and of g_K g_L: mu_N^2 E_h/h over
+# the atomic unit of K
+HZ = (0.5/1836.15267343)**2*6.579683920502e15/1.26726063e9
+TOL_SIGMA = 3.0e-3      # ppm
+TOL_K = 5.0e-4
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def transpose(m):
+    return [[m[j][i] for j in range(3)] for i in range(3)]
+
+
+def setup(work, text, xdens_nuc=None):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for name in ('MOL', 'coord.au', 'grid_w.grd', 'nelpts.info', 'gridfile.grd'):
+        shutil.copy(os.path.join(GRID, name), work)
+    shutil.copy(xdens_nuc or os.path.join(HERE, 'h2o', 'XDENS_NUC'), os.path.join(work, 'XDENS_NUC'))
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(text)
+
+
+def gimic(binary_dir, work):
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out, open(os.path.join(work, 'stderr'), 'w') as err:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env, stdout=out, stderr=err)
+    text = ''
+    for name in ('stdout', 'stderr'):
+        with open(os.path.join(work, name), errors='replace') as f:
+            text += f.read()
+    return rc, text
+
+
+def results(text):
+    """the shielding tensor and, per partner nucleus, the coupling tensor
+    with the isotropic values and the contributions of the atoms"""
+    sigma, coupling, cur = [], {}, None
+    for line in text.splitlines():
+        w = line.split()
+        t = line.strip()
+        if t.startswith('sigma row'):
+            sigma.append([float(x) for x in w[3:]])
+        elif t.startswith('spin-spin coupling') and 'orbital part' in t:
+            cur = coupling.setdefault(int(w[2]), {'K': [], 'atoms': []})
+        elif cur is None:
+            continue
+        elif t.startswith('K row'):
+            cur['K'].append([float(x) for x in w[3:]])
+        elif t.startswith('isotropic K'):
+            cur['iso'] = float(w[-1])
+        elif t.startswith('positive contribution'):
+            cur['positive'] = float(w[-1])
+        elif t.startswith('negative contribution'):
+            cur['negative'] = float(w[-1])
+        elif t.startswith('isotropic J (Hz)'):
+            cur['J'] = float(w[4])
+            cur['g'] = (float(w[8].rstrip(',')), float(w[9]))
+        elif len(w) == 5 and w[0] == 'atom' and line.startswith('atom'):
+            cur['atoms'].append([float(x) for x in w[2:]])
+        elif len(w) == 4 and w[0] == 'sum':
+            cur['sum'] = [float(x) for x in w[1:]]
+    return sigma, coupling
+
+
+def compare(name, got, ref, tol):
+    worst = max(abs(got[i][j] - ref[i][j]) for i in range(3) for j in range(3))
+    if worst > tol:
+        fail('{0}: differs from the reference by {1:.2e} (allowed {2:.0e})\n  {3}\n  {4}'.format(name, worst, tol, got, ref))
+    return worst
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    args = ap.parse_args()
+
+    found = {}
+    for k in (1, 2, 3):
+        work = os.path.join(args.work_dir, 'nucleus{0}'.format(k))
+        setup(work, INPUT.format(k, 'XDENS_NUC'))
+        rc, text = gimic(args.binary_dir, work)
+        if rc != 0:
+            fail('nucleus={0}: gimic returned {1}\n{2}'.format(k, rc, text[-2000:]))
+        if 'GIAOs not used' not in text or 'pA/mu_N' not in text:
+            fail('nucleus={0}: the notes on GIAOs and on the unit are missing'.format(k))
+        sigma, coupling = results(text)
+        if len(sigma) != 3 or sorted(coupling) != [l for l in (1, 2, 3) if l != k]:
+            fail('nucleus={0}: the output is incomplete'.format(k))
+        d = compare('shielding of nucleus {0} by reciprocity'.format(k), sigma, SIGMA[k], TOL_SIGMA)
+        if args.verbose:
+            print('nucleus {0}: shielding within {1:.1e} ppm'.format(k, d))
+        for l, c in coupling.items():
+            if len(c['K']) != 3 or len(c['atoms']) != 3 or 'sum' not in c:
+                fail('coupling {0}-{1}: the output is incomplete'.format(l, k))
+            ref = COUPLING[(l, k)] if (l, k) in COUPLING else transpose(COUPLING[(k, l)])
+            d = compare('coupling tensor {0}-{1}'.format(l, k), c['K'], ref, TOL_K)
+            iso = sum(c['K'][i][i] for i in range(3))/3.0
+            if abs(iso - c['iso']) > 2.0e-6:
+                fail('coupling {0}-{1}: the isotropic K is not the mean of the diagonal'.format(l, k))
+            if not (c['positive'] >= 0.0 >= c['negative']) or abs(c['positive'] + c['negative'] - c['iso']) > 1.0e-5:
+                fail('coupling {0}-{1}: positive + negative is not the total'.format(l, k))
+            for col, total in enumerate((c['iso'], c['positive'], c['negative'])):
+                if abs(sum(a[col] for a in c['atoms']) - total) > 1.0e-5 or abs(c['sum'][col] - total) > 1.0e-5:
+                    fail('coupling {0}-{1}: the atoms do not add up'.format(l, k))
+            if abs(c['g'][0] - G[l]) > 1e-6 or abs(c['g'][1] - G[k]) > 1e-6:
+                fail('coupling {0}-{1}: nuclear g factors {2}'.format(l, k, c['g']))
+            if abs(c['J'] - c['iso']*G[l]*G[k]*HZ) > 2.0e-5:
+                fail('coupling {0}-{1}: J = {2} Hz, expected {3}'.format(l, k, c['J'], c['iso']*G[l]*G[k]*HZ))
+            found[(l, k)] = c['K']
+            if args.verbose:
+                print('coupling {0}-{1}: tensor within {2:.1e}, J = {3:.4f} Hz'.format(l, k, d, c['J']))
+
+    # the same coupling from the moment of either nucleus
+    for (l, k), t in found.items():
+        compare('K({0},{1}) against the transpose of K({1},{0})'.format(l, k), t, transpose(found[(k, l)]), 3.0e-4)
+
+    # Properties.nuclei chooses the partners, Properties.nuclear_g the isotopes
+    work = os.path.join(args.work_dir, 'deuterium')
+    setup(work, INPUT.format(1, 'XDENS_NUC') + 'Properties {\n    nuclei=[2]\n    nuclear_g=[0.0, 0.857438, 0.0]\n}\n')
+    rc, text = gimic(args.binary_dir, work)
+    sigma, coupling = results(text)
+    if rc != 0 or sorted(coupling) != [2]:
+        fail('Properties.nuclei=[2]: expected the coupling with nucleus 2 only')
+    c = coupling[2]
+    if abs(c['J'] - c['iso']*0.857438*G[1]*HZ) > 2.0e-5:
+        fail('Properties.nuclear_g: J = {0} Hz'.format(c['J']))
+
+    # the current through a plane, in pA per nuclear magneton
+    work = os.path.join(args.work_dir, 'integral')
+    setup(work, INTEGRAL)
+    rc, text = gimic(args.binary_dir, work)
+    if rc != 0:
+        fail('calc=integral: gimic returned {0}\n{1}'.format(rc, text[-2000:]))
+    au = si = factor = None
+    for line in text.splitlines():
+        w = line.split()
+        if 'Induced current (au)' in line:
+            au = float(w[-1])
+        elif 'Induced current (pA/mu_N)' in line:
+            si = float(w[-1])
+        elif '(conversion factor)' in line:
+            factor = float(w[-1])
+    if au is None or si is None or factor is None or 'nA/T' in text:
+        fail('calc=integral: the current in au and in pA/mu_N is not printed, or nA/T is')
+    if abs(factor - 96.0468) > 1.0e-4 or abs(si - au*96.0468) > 1.0e-4 or abs(au) < 1.0e-3:
+        fail('calc=integral: {0} au, {1} pA/mu_N, factor {2}'.format(au, si, factor))
+    if args.verbose:
+        print('integral: {0} au = {1} pA/mu_N'.format(au, si))
+
+    # a nucleus without densities in the file, and one outside the molecule
+    work = os.path.join(args.work_dir, 'missing')
+    short = os.path.join(args.work_dir, 'XDENS_NUC.short')
+    with open(os.path.join(HERE, 'h2o', 'XDENS_NUC')) as f:
+        values = [l for l in f.read().splitlines()[2:] if l.strip()]
+    n = 25*25
+    with open(short, 'w') as f:
+        f.write('1\n3\n' + '\n'.join(values[:n] + values[7*n:10*n]) + '\n')
+    setup(work, INPUT.format(2, 'XDENS_NUC'), short)
+    rc, text = gimic(args.binary_dir, work)
+    if rc == 0 or 'has no densities for nucleus 2' not in text:
+        fail('a nucleus that XDENS_NUC does not have must stop the run')
+    setup(work, INPUT.format(3, 'XDENS_NUC'), short)
+    rc, text = gimic(args.binary_dir, work)
+    sigma, coupling = results(text)
+    if rc != 0:
+        fail('XDENS_NUC with nucleus 3 only: gimic returned {0}'.format(rc))
+    compare('shielding of nucleus 3 from a file with that nucleus only', sigma, SIGMA[3], TOL_SIGMA)
+    setup(work, INPUT.format(4, 'XDENS_NUC'))
+    rc, text = gimic(args.binary_dir, work)
+    if rc == 0 or 'the molecule has 3 atoms' not in text:
+        fail('nucleus=4 in a molecule of 3 atoms must stop the run')
+    prepare(args)
+    print('passed')
+
+
+def prepare(args):
+    """gimic-prepare --nucleus: the box of --mode 3d and, where numgrid and
+    SciPy are there, the couplings of --mode shielding, from MOL and
+    XDENS_NUC alone"""
+    work = os.path.join(args.work_dir, 'prepare')
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    shutil.copy(os.path.join(GRID, 'MOL'), work)
+    shutil.copy(os.path.join(HERE, 'h2o', 'XDENS_NUC'), work)
+    env = dict(os.environ, PATH=args.binary_dir + os.pathsep + os.environ.get('PATH', ''),
+               OPENBLAS_NUM_THREADS='1', MPLBACKEND='Agg')
+
+    def run(*options):
+        cmd = [sys.executable, os.path.join(args.binary_dir, 'gimic-prepare')] + list(options) + ['--threads', '2', '--yes']
+        r = subprocess.run(cmd, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        if args.verbose:
+            print(r.stdout)
+        return r
+
+    r = run('--mode', '3d', '--nucleus', '2', '--field', '0', '0', '-1', '--margin', '3', '--spacing', '0.5')
+    d = os.path.join(work, '3D_nucleus2')
+    if r.returncode != 0 or not os.path.isfile(os.path.join(d, 'jvec.vti')):
+        fail('gimic-prepare --mode 3d --nucleus 2\n' + r.stdout[-2000:])
+    with open(os.path.join(d, 'gimic.inp')) as f:
+        inp = f.read()
+    if 'nucleus=2\n' not in inp or 'xdens_nuc="../XDENS_NUC"' not in inp:
+        fail('gimic-prepare --nucleus: the input lacks the keywords')
+    r = run('--mode', '3d', '--nucleus', '4')
+    if r.returncode == 0 or 'atom numbers between 1 and 3' not in r.stdout:
+        fail('gimic-prepare --nucleus 4 must be refused')
+    r = run('--bond', '1', '2', '--nucleus', '1')
+    if r.returncode == 0 or '--mode 3d and --mode shielding only' not in r.stdout:
+        fail('gimic-prepare --nucleus must be refused for a current profile')
+
+    try:
+        import numgrid, scipy.spatial   # noqa: F401
+    except ImportError as e:
+        print('gimic-prepare --mode shielding --nucleus: SKIPPED ({0}); pip install numgrid scipy'.format(e))
+        return
+    r = run('--mode', 'shielding', '--nucleus', '1', '--nuclei', '2', '--angular', '50', '194',
+            '--radial-precision', '1e-10')
+    d = os.path.join(work, 'coupling_1')
+    if r.returncode != 0:
+        fail('gimic-prepare --mode shielding --nucleus 1\n' + r.stdout[-2000:])
+    for name in ('couplings.txt', 'settings.json', 'ssc_2_1.vtu', 'jvec.vtu', 'mol-bohr.cml'):
+        if not os.path.isfile(os.path.join(d, name)):
+            fail('gimic-prepare --mode shielding --nucleus 1: {0} is missing'.format(name))
+    if os.path.exists(os.path.join(d, 'ssc_3_1.vtu')):
+        fail('--nuclei 2: ssc_3_1.vtu should not be written')
+    with open(os.path.join(d, 'couplings.txt')) as f:
+        sigma, coupling = results(f.read())
+    if sorted(coupling) != [2]:
+        fail('couplings.txt: expected the coupling with nucleus 2')
+    compare('gimic-prepare: shielding of nucleus 1', sigma, SIGMA[1], TOL_SIGMA)
+    compare('gimic-prepare: coupling tensor 2-1', coupling[2]['K'], transpose(COUPLING[(1, 2)]), TOL_K)
+    with open(os.path.join(d, 'ssc_2_1.vtu'), 'rb') as f:
+        head = f.read(4000)
+    for word in (b'Name="ssc"', b'Name="ssc_xx"', b'Name="ssc_yy"', b'Name="ssc_zz"'):
+        if word not in head:
+            fail('ssc_2_1.vtu: {0} not in the header'.format(word.decode()))
+
+
+if __name__ == '__main__':
+    main()

@@ -331,7 +331,7 @@ contains
             '      Negative contribution:', tot(3), '  (',au2si(tot(3)),' )'
         call msg_out(str_g)
         call nl
-        write(str_g, '(a,f13.6)') '   Induced current (nA/T)  :', au2si(tot(1))
+        write(str_g, '(a,f13.6)') '   Induced current ('//trim(current_unit)//')  :', au2si(tot(1))
         call msg_out(str_g)
         write(str_g, '(a,f13.6)') '      (conversion factor)  :', au2si(1.d0)
         call msg_out(str_g)
@@ -339,7 +339,7 @@ contains
         if (trop) then
             call nl
             call msg_out('   Split by tropicity (streamline tracing), &
-                &au (nA/T), points:')
+                &au ('//trim(current_unit)//'), points:')
             write(str_g, '(a,f13.6,a,f11.6,a,i8)') &
                 '      Diatropic            :', tot(4), '  (', &
                 au2si(tot(4)), ' )', tcount(1)
@@ -498,7 +498,7 @@ contains
             '      Negative contribution:', nsum3, '  (',au2si(nsum3),' )'
         call msg_out(str_g)
         call nl
-        write(str_g, '(a,f13.6)') 'Induced mod current (nA/T) :', au2si(xsum3)
+        write(str_g, '(a,f13.6)') 'Induced mod current ('//trim(current_unit)//') :', au2si(xsum3)
         call msg_out(str_g)
         write(str_g, '(a,f13.6)') '      (conversion factor)  :', au2si(1.d0)
         call msg_out(str_g)
@@ -578,7 +578,7 @@ contains
         write(str_g, '(a,3f13.6)') '                            ', xsum(3,:)
         call msg_out(str_g)
         call nl
-        write(str_g, '(a,3f13.6)') '   Induced current (nA/T)  :', &
+        write(str_g, '(a,3f13.6)') '   Induced current ('//trim(current_unit)//')  :', &
             (au2si(xsum(1,i)), i=1,3)
         call msg_out(str_g)
         write(str_g, '(a,3f13.6)') '                            ', &
@@ -694,7 +694,7 @@ contains
         call msg_out(repeat('*', 60))
         write(str_g, '(a,f13.6)') '   ACID (au) sqrt(delta J^2):', acid_val
         call msg_out(str_g)
-        write(str_g, '(a,f13.6)') '   ACID (nA/T)              :', au2si(acid_val)
+        write(str_g, '(a,f13.6)') '   ACID ('//trim(current_unit)//')              :', au2si(acid_val)
         call msg_out(str_g)
         call nl
         call msg_out(repeat('*', 60))
