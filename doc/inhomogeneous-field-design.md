@@ -31,17 +31,20 @@ Checks done for Part A:
   changes the isotropic value by up to 0.002 au (about 20 %), so this basis
   set is too small for a converged isotropic value.
 
-Not yet done: a number-for-number comparison with published values. Sen,
-Lange and Tellgren (arXiv:1803.04776, Table VIII) give for H2O2 at a
-dihedral angle of 120° a mixed tensor M with the diagonal (-0.567, 0.501,
--0.035) au (C2 element first) in Lu-aug-cc-pVQZ; their geometry and
-reference point are not in the paper's text. Our values at 111.5° have the
-same structure and order of magnitude, but the elements that do not depend
-on the origin differ by a factor of about 0.55 to 0.6. Whether that is the
-geometry (their trace changes sign at 86°, so the dependence on the dihedral
-angle is strong) or a factor in the definition is open until the same
-geometry is run. The overall sign also depends on which enantiomer they
-used.
+Not yet done: a number-for-number comparison with published values. Sen and
+Tellgren (arXiv:1803.04776, Table VIII; values read from the TeX source)
+give for H2O2 at a dihedral angle of 120° (HF, GHF = RHF for this tensor) a
+mixed tensor M with the rows (-0.567, 0, 0), (0, 0.501, -0.419),
+(0, 0.699, -0.035) au in Lu-aug-cc-pVQZ, C2 axis along x, O-O along z. Their
+anapole moment is defined as -1/3 int r x (r x j), twice ours in magnitude,
+and their first index is the field. Our values at 111.5° and another
+geometry are 0.55 to 0.6 times theirs in the elements that do not depend on
+the origin, which is consistent with the factor of two in the definition
+plus a difference from the geometry. Their geometry (supplementary
+information, bohr): H (0.902593, -1.563337, -1.726149),
+H (0.902593, 1.563337, 1.726149), O (0, 0, -1.407846), O (0, 0, 1.407846).
+A run at this geometry is pending. The overall sign depends on their sign
+convention for the current.
 
 ## Why
 
