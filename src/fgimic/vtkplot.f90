@@ -418,107 +418,225 @@ contains
     end subroutine
 
 
-    ! fname: output filename
-    ! grid: grid point coordinates
-    ! pdata: vectors at grid points
-    ! cell definitions
-    subroutine write_vtk_vector_unstructuredgrid(fname, grid, pdata, cells)
-    ! for writing vtu files:
-    ! https://lorensen.github.io/VTKExamples/site/VTKFileFormats/#unstructuredgrid
-        character(*), intent(in)   :: fname
-        real(real64), intent(in)   :: grid(:, :)  ! which is (3, npoints)
-        real(real64), intent(in)   :: pdata(:, :) ! which is (npoints, 3)
-        integer(int32), intent(in) :: cells(:, :) ! which is (4, ncells)
+    ! The .vtu files: values at the points of a tetrahedral mesh. Binary by
+    ! default (Advanced.vtu_format), in the same layout as the binary .vti
+    ! files: the XML header, then one raw appended block in which each array
+    ! is its length in bytes (eight bytes) followed by the values. Points and
+    ! values are Float32, connectivity and offsets Int32, cell types UInt8.
+    !
+    ! grid: point coordinates (3, npoints)
+    ! cells: the four 1-based point numbers of each tetrahedron (4, ncells)
 
-        integer(int32) :: fd
-        integer(int32) :: p, c
-        integer(int32) :: npoints, ncells
+    ! one vector array "vectors" (npoints, 3)
+    subroutine write_vtk_vector_unstructuredgrid(fname, grid, pdata, cells)
+        character(*), intent(in)   :: fname
+        real(real64), intent(in)   :: grid(:, :)
+        real(real64), intent(in)   :: pdata(:, :)
+        integer(int32), intent(in) :: cells(:, :)
+
+        character(16), dimension(1) :: names
+
+        names(1) = 'vectors'
+        call write_vtu(fname, grid, names, 3, pdata, cells)
+    end subroutine
+
+    ! one scalar array "scalars" (npoints)
+    subroutine write_vtk_scalar_unstructuredgrid(fname, grid, pdata, cells)
+        character(*), intent(in)   :: fname
+        real(real64), intent(in)   :: grid(:, :)
+        real(real64), intent(in)   :: pdata(:)
+        integer(int32), intent(in) :: cells(:, :)
+
+        character(16), dimension(1) :: names
+
+        names(1) = 'scalars'
+        call write_vtu(fname, grid, names, 1, reshape(pdata, (/size(pdata), 1/)), cells)
+    end subroutine
+
+    ! several named scalar arrays: column k of pdata (npoints, narrays) is
+    ! the array names(k)
+    subroutine write_vtk_scalars_unstructuredgrid(fname, grid, names, pdata, cells)
+        character(*), intent(in)   :: fname
+        real(real64), intent(in)   :: grid(:, :)
+        character(*), intent(in)   :: names(:)
+        real(real64), intent(in)   :: pdata(:, :)
+        integer(int32), intent(in) :: cells(:, :)
+
+        call write_vtu(fname, grid, names, 1, pdata, cells)
+    end subroutine
+
+    ! size(names) arrays of ncomp components each; the components of array
+    ! k are the columns (k-1)*ncomp+1 .. k*ncomp of pdata
+    subroutine write_vtu(fname, grid, names, ncomp, pdata, cells)
+        character(*), intent(in)   :: fname
+        real(real64), intent(in)   :: grid(:, :)
+        character(*), intent(in)   :: names(:)
+        integer(I4), intent(in)    :: ncomp
+        real(real64), intent(in)   :: pdata(:, :)
+        integer(int32), intent(in) :: cells(:, :)
+
+        if (settings%vtu_ascii) then
+            call write_vtu_ascii(fname, grid, names, ncomp, pdata, cells)
+        else
+            call write_vtu_binary(fname, grid, names, ncomp, pdata, cells)
+        end if
+    end subroutine
+
+    subroutine write_vtu_binary(fname, grid, names, ncomp, pdata, cells)
+        character(*), intent(in)   :: fname
+        real(real64), intent(in)   :: grid(:, :)
+        character(*), intent(in)   :: names(:)
+        integer(I4), intent(in)    :: ncomp
+        real(real64), intent(in)   :: pdata(:, :)
+        integer(int32), intent(in) :: cells(:, :)
+
+        integer(I4) :: fd, one, k, p, c
+        integer(int8), dimension(4) :: bytes
+        integer(int64) :: npoints, ncells, offset, nbytes
+        character(16) :: byte_order
+        character(512) :: buf
+        real(real32), allocatable :: rbuf(:,:)
+        integer(int32), allocatable :: ibuf(:,:), obuf(:)
+        integer(int8), allocatable :: tbuf(:)
 
         npoints = size(grid, 2)
         ncells = size(cells, 2)
-        ! write(*,*) npoints, ncells
+
+        one = 1
+        bytes = transfer(one, bytes)
+        if (bytes(1) == 1) then
+            byte_order = 'LittleEndian'
+        else
+            byte_order = 'BigEndian'
+        end if
 
         call getfd(fd)
-        open(fd, file=trim(fname), form='formatted', status='unknown')
-        ! write(*,*) fname, " opened"
+        open(fd, file=trim(fname), access='stream', form='unformatted', &
+            status='replace')
+        call put(fd, '<?xml version="1.0"?>')
+        call put(fd, '<VTKFile type="UnstructuredGrid" version="1.0" byte_order="' // &
+            trim(byte_order) // '" header_type="UInt64">')
+        call put(fd, '  <UnstructuredGrid>')
+        write(buf, '(a,i0,a,i0,a)') '    <Piece NumberOfPoints="', npoints, &
+            '" NumberOfCells="', ncells, '">'
+        call put(fd, trim(buf))
 
-        write(fd, '(a)') '<?xml version="1.0"?>'
-        write(fd, '(a)') '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">'
-        write(fd, '(a)') '  <UnstructuredGrid>'
-        write(fd, '(a, i10, a, i10, a)') '    <Piece NumberOfPoints="', npoints, '" NumberOfCells="', ncells, '">'
-        write(fd, '(a)') '      <Points>'
-        write(fd, '(a)') '        <DataArray type="Float32" NumberOfComponents="3" Format="ascii">'
-        do p=1, npoints ! loop over points, write coords
-            write(fd, '(a, 3e20.10)') '        ', grid(1,p), grid(2,p), grid(3,p)
+        ! the arrays in the order they follow in the appended block
+        offset = 0
+        if (ncomp == 3) then
+            call put(fd, '      <PointData Vectors="' // trim(names(1)) // '">')
+        else
+            call put(fd, '      <PointData Scalars="' // trim(names(1)) // '">')
+        end if
+        nbytes = 4_int64*ncomp*npoints
+        do k=1,size(names)
+            call put_vtu_dataarray(fd, trim(names(k)), 'Float32', ncomp, offset)
+            offset = offset + 8 + nbytes
         end do
-        write(fd, '(a)') '        </DataArray>'
-        write(fd, '(a)') '      </Points>'
-        write(fd, '(a)') '      <PointData Scalars="scalars">'
-        write(fd, '(a)') '        <DataArray Name="vectors" type="Float64" NumberOfComponents="3" Format="ascii">'
-        do p=1, npoints ! loop over points, write vectors
-            write(fd, '(a, 3e20.10)') '        ', pdata(p,1), pdata(p,2), pdata(p,3)
-        end do
-        write(fd, '(a)') '        </DataArray>'
-        write(fd, '(a)') '      </PointData>'
-        write(fd, '(a)') '      <Cells>'
-        write(fd, '(a)') '        <DataArray type="Int32" Name="connectivity" Format="ascii">'
-        do c=1, ncells ! loop over cells, print node indices (base 0)
-            write(fd, '(a, 4i10)') '        ', cells(1,c)-1, cells(2,c)-1, cells(3,c)-1, cells(4,c)-1
-        end do
-        write(fd, '(a)') '        </DataArray>'
-        write(fd, '(a)') '        <DataArray type="Int32" Name="offsets" Format="ascii">'
-        write(fd, '(a)', advance="no") '        '
-        do c=1, ncells ! loop over cells, print offsets, which are effectively the index of the last element in each tetrahedron (base 1)
-            write(fd, '(i10)', advance="no") 4*c
-        end do
-        write(fd, '(a)') ''
-        write(fd, '(a)') '        </DataArray>'
-        write(fd, '(a)') '        <DataArray type="Int32" Name="types" Format="ascii">'
-        write(fd, '(a)', advance="no") '        '
-        do c=1, ncells ! loop over cells, print cell type.  tetrahedra have type '10'
-            write(fd, '(i5)', advance="no") 10
-        end do
-        write(fd, '(a)') ''
-        write(fd, '(a)') '        </DataArray>'
-        write(fd, '(a)') '      </Cells>'
-        write(fd, '(a)') '      <CellData Scalars="foo">'
-        write(fd, '(a)', advance="no") '        '
-        do c=1, ncells ! loop over cells, print a value ... what about 0.0?
-            write(fd, '(f4.1)', advance="no") 0.0
-        end do
-        write(fd, '(a)') ''
-        write(fd, '(a)') '      </CellData>'
-        write(fd, '(a)') '    </Piece>'
-        write(fd, '(a)') '  </UnstructuredGrid>'
-        write(fd, '(a)') '</VTKFile>'
+        call put(fd, '      </PointData>')
+        call put(fd, '      <Points>')
+        call put_vtu_dataarray(fd, '', 'Float32', 3, offset)
+        offset = offset + 8 + 12_int64*npoints
+        call put(fd, '      </Points>')
+        call put(fd, '      <Cells>')
+        call put_vtu_dataarray(fd, 'connectivity', 'Int32', 1, offset)
+        offset = offset + 8 + 16_int64*ncells
+        call put_vtu_dataarray(fd, 'offsets', 'Int32', 1, offset)
+        offset = offset + 8 + 4_int64*ncells
+        call put_vtu_dataarray(fd, 'types', 'UInt8', 1, offset)
+        call put(fd, '      </Cells>')
+        call put(fd, '    </Piece>')
+        call put(fd, '  </UnstructuredGrid>')
+        call put(fd, '  <AppendedData encoding="raw">')
+        write(fd) '_'
 
+        allocate(rbuf(ncomp, npoints))
+        do k=1,size(names)
+            do p=1,npoints
+                rbuf(:,p) = real(pdata(p,(k-1)*ncomp+1:k*ncomp), real32)
+            end do
+            write(fd) nbytes
+            write(fd) rbuf
+        end do
+        deallocate(rbuf)
+
+        allocate(rbuf(3, npoints))
+        rbuf = real(grid(1:3,1:npoints), real32)
+        write(fd) 12_int64*npoints
+        write(fd) rbuf
+        deallocate(rbuf)
+
+        ! point numbers from 0
+        allocate(ibuf(4, ncells))
+        ibuf = cells(1:4,1:ncells) - 1
+        write(fd) 16_int64*ncells
+        write(fd) ibuf
+        deallocate(ibuf)
+
+        ! the end of each cell in the connectivity
+        allocate(obuf(ncells))
+        do c=1,ncells
+            obuf(c) = 4*c
+        end do
+        write(fd) 4_int64*ncells
+        write(fd) obuf
+        deallocate(obuf)
+
+        ! tetrahedra are type 10
+        allocate(tbuf(ncells))
+        tbuf = 10_int8
+        write(fd) 1_int64*ncells
+        write(fd) tbuf
+        deallocate(tbuf)
+
+        call put(fd, '')
+        call put(fd, '  </AppendedData>')
+        call put(fd, '</VTKFile>')
         call closefd(fd)
     end subroutine
 
-    ! fname: output filename
-    ! grid: grid point coordinates
-    ! pdata: vectors at grid points
-    ! cell definitions
-    subroutine write_vtk_scalar_unstructuredgrid(fname, grid, pdata, cells)
-    ! adapt for scalar value
-    ! for writing vtu files:
+    ! <DataArray> of an array that starts offset bytes into the appended
+    ! block; no Name attribute when name is empty
+    subroutine put_vtu_dataarray(fd, name, typ, ncomp, offset)
+        integer(I4), intent(in) :: fd
+        character(*), intent(in) :: name, typ
+        integer(I4), intent(in) :: ncomp
+        integer(int64), intent(in) :: offset
+
+        character(256) :: buf
+
+        if (len(name) > 0) then
+            write(buf, '(5a,i0,a,i0,a)') '        <DataArray Name="', name, &
+                '" type="', typ, '" NumberOfComponents="', ncomp, &
+                '" format="appended" offset="', offset, '"/>'
+        else
+            write(buf, '(3a,i0,a,i0,a)') '        <DataArray type="', typ, &
+                '" NumberOfComponents="', ncomp, &
+                '" format="appended" offset="', offset, '"/>'
+        end if
+        call put(fd, trim(buf))
+    end subroutine
+
+    ! the text layout: values in Float64, coordinates in Float32
     ! https://lorensen.github.io/VTKExamples/site/VTKFileFormats/#unstructuredgrid
+    subroutine write_vtu_ascii(fname, grid, names, ncomp, pdata, cells)
         character(*), intent(in)   :: fname
-        real(real64), intent(in)   :: grid(:, :)  ! which is (3, npoints)
-        real(real64), intent(in)   :: pdata(:)    ! which is (npoints)
-        integer(int32), intent(in) :: cells(:, :) ! which is (4, ncells)
+        real(real64), intent(in)   :: grid(:, :)
+        character(*), intent(in)   :: names(:)
+        integer(I4), intent(in)    :: ncomp
+        real(real64), intent(in)   :: pdata(:, :)
+        integer(int32), intent(in) :: cells(:, :)
 
         integer(int32) :: fd
-        integer(int32) :: p, c
+        integer(int32) :: p, c, k
         integer(int32) :: npoints, ncells
+        character(256) :: buf
 
         npoints = size(grid, 2)
         ncells = size(cells, 2)
-        ! write(*,*) npoints, ncells
 
         call getfd(fd)
         open(fd, file=trim(fname), form='formatted', status='unknown')
-        ! write(*,*) fname, " opened"
 
         write(fd, '(a)') '<?xml version="1.0"?>'
         write(fd, '(a)') '<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">'
@@ -531,12 +649,26 @@ contains
         end do
         write(fd, '(a)') '        </DataArray>'
         write(fd, '(a)') '      </Points>'
-        write(fd, '(a)') '      <PointData Scalars="scalars">'
-        write(fd, '(a)') '        <DataArray Name="scalars" type="Float64" NumberOfComponents="1" Format="ascii">'
-        do p=1, npoints ! loop over points, write scalar values
-            write(fd, '(a, e20.10)') '        ', pdata(p)
+        if (ncomp == 3) then
+            write(fd, '(a)') '      <PointData Scalars="scalars">'
+        else
+            write(fd, '(a)') '      <PointData Scalars="' // trim(names(1)) // '">'
+        end if
+        do k=1, size(names)
+            write(buf, '(3a,i0,a)') '        <DataArray Name="', trim(names(k)), &
+                '" type="Float64" NumberOfComponents="', ncomp, '" Format="ascii">'
+            write(fd, '(a)') trim(buf)
+            if (ncomp == 3) then
+                do p=1, npoints
+                    write(fd, '(a, 3e20.10)') '        ', pdata(p,3*k-2), pdata(p,3*k-1), pdata(p,3*k)
+                end do
+            else
+                do p=1, npoints
+                    write(fd, '(a, e20.10)') '        ', pdata(p,k)
+                end do
+            end if
+            write(fd, '(a)') '        </DataArray>'
         end do
-        write(fd, '(a)') '        </DataArray>'
         write(fd, '(a)') '      </PointData>'
         write(fd, '(a)') '      <Cells>'
         write(fd, '(a)') '        <DataArray type="Int32" Name="connectivity" Format="ascii">'
@@ -546,14 +678,14 @@ contains
         write(fd, '(a)') '        </DataArray>'
         write(fd, '(a)') '        <DataArray type="Int32" Name="offsets" Format="ascii">'
         write(fd, '(a)', advance="no") '        '
-        do c=1, ncells ! loop over cells, print offsets, which are effectively the index of the last element in each tetrahedron (base 1)
+        do c=1, ncells ! the index of the last element of each tetrahedron (base 1)
             write(fd, '(i10)', advance="no") 4*c
         end do
         write(fd, '(a)') ''
         write(fd, '(a)') '        </DataArray>'
         write(fd, '(a)') '        <DataArray type="Int32" Name="types" Format="ascii">'
         write(fd, '(a)', advance="no") '        '
-        do c=1, ncells ! loop over cells, print cell type.  tetrahedra have type '10'
+        do c=1, ncells ! tetrahedra have type 10
             write(fd, '(i5)', advance="no") 10
         end do
         write(fd, '(a)') ''
@@ -561,7 +693,7 @@ contains
         write(fd, '(a)') '      </Cells>'
         write(fd, '(a)') '      <CellData Scalars="foo">'
         write(fd, '(a)', advance="no") '        '
-        do c=1, ncells ! loop over cells, print a value ... what about 0.0?
+        do c=1, ncells
             write(fd, '(f4.1)', advance="no") 0.0
         end do
         write(fd, '(a)') ''
@@ -574,4 +706,3 @@ contains
     end subroutine
 
 end module
-

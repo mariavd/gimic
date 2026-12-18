@@ -49,8 +49,12 @@ cell array ``norm``.
      as the spacing in that direction, which stretches the plot; use the
      binary files for these grids.
 
-In case of vtu files we require an external program to create a tetrahedral
-mesh.  One choice for such a program is TetGen
+In case of vtu files GIMIC needs a tetrahedral mesh of the grid points, the
+file 'grid.1.ele'.  For the numgrid grids of the shielding densities,
+``gimic-prepare --mode shielding`` makes the grid and the mesh itself (with
+SciPy) and no other program is needed; see the section on shielding densities
+in :doc:`scripts`.  For a grid of your own the mesh comes from an external
+program.  One choice for such a program is TetGen
 (http://wias-berlin.de/software/index.jsp?id=TetGen&lang=1).  The workflow is:
 
 1. obtain a grid of your choice.  The file format should be: no header entries,
@@ -68,7 +72,8 @@ tetgen.
 quadruple of indices for each tetrahedral cell.
 
 4. run your gimic job to obtain 'jvec.vtu'.  The generated 'grid.1.ele' is read
-automatically.
+automatically.  The file is binary by default; ``vtu_format=ascii`` in the
+Advanced section gives a text file.
 
 (What we cannot do yet: it might for some systems be useful to visualise
 properties not in a volume but on a surface, as for example the surface of a

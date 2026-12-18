@@ -25,8 +25,11 @@ Advanced {
 
 Essential {
     prop=on
-    anapole=on
-    anapole_origin=[1.0, 0.0, 0.0]
     acid=off
     jmod=off
+}
+
+Properties {
+    anapole=on
+    anapole_origin=[1.0, 0.0, 0.0]
 }

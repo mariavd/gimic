@@ -48,6 +48,13 @@ module settings_module
         real(DP) :: divj_step=1.d-3
         ! .vti files as text instead of binary (Advanced.vti_format=ascii)
         logical :: vti_ascii=.false.
+        ! .vtu files as text instead of binary (Advanced.vtu_format=ascii)
+        logical :: vtu_ascii=.false.
+        ! with prop=on: what is computed (Properties section)
+        logical :: shielding=.true.
+        logical :: magnetizability=.true.
+        ! nuclei whose shieldings are computed; not allocated = all
+        integer(I4), allocatable :: nuclei(:)
     end type
 
     type(settings_t), save :: settings

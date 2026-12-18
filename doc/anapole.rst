@@ -31,17 +31,23 @@ Running the calculation
 -----------------------
 
 The integration uses the same numgrid grid as the shielding constants and
-the magnetizability (``tools/NumGrid/README``). In addition to ``prop=on``,
-set ``anapole=on``::
+the magnetizability, which ``gimic-prepare --mode shielding`` writes (see
+:doc:`scripts`). In addition to ``prop=on``, set ``anapole=on`` in the
+``Properties`` section::
 
     Essential {
         prop=on
+    }
+
+    Properties {
         anapole=on
         # anapole_origin=[0.0, 0.0, 0.0]
     }
 
 ``anapole_origin`` is the point from which **r** is measured, in bohr. The
 default is the centre of the nuclei (the mean of their positions).
+``shielding=off`` and ``magnetizability=off`` leave only the anapole
+magnetizability.
 
 Output
 ------
@@ -57,8 +63,8 @@ Output
   change. See below.
 * The contribution of the grid points of each atom to the isotropic value.
 * With a tetrahedral mesh (``grid.1.ele``): ``anapole.vtu`` with the
-  density of the isotropic value, and ``anapole_xx.vtu``,
-  ``anapole_yy.vtu`` and ``anapole_zz.vtu`` with the densities of the
+  arrays ``anapole``, the density of the isotropic value, and
+  ``anapole_xx``, ``anapole_yy`` and ``anapole_zz``, the densities of the
   diagonal elements.
 
 Dependence on the origin

@@ -71,7 +71,7 @@ contains
     subroutine initialize()
         integer(I4) :: hostnm, ierr, i
         character(BUFLEN) :: fdate, sys
-        character(BUFLEN) :: vti_format
+        integer(I4), dimension(:), pointer :: iptr
 
 
         call getkw(input, 'debug', debug_level)
@@ -100,38 +100,34 @@ contains
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
-        vti_format = 'binary'
-        call getkw(input, 'Advanced.vti_format', vti_format)
-        ! not case sensitive
-        do i=1,len_trim(vti_format)
-            if (vti_format(i:i) >= 'A' .and. vti_format(i:i) <= 'Z') then
-                vti_format(i:i) = achar(iachar(vti_format(i:i)) + 32)
-            end if
-        end do
-        select case (trim(adjustl(vti_format)))
-        case ('binary')
-            settings%vti_ascii = .false.
-        case ('ascii')
-            settings%vti_ascii = .true.
-        case default
-            call msg_error('vti_format must be binary or ascii, not ' // &
-                trim(vti_format))
-            stop 1
-        end select
+        settings%vti_ascii = read_format('vti_format')
+        settings%vtu_ascii = read_format('vtu_format')
 
         call getkw(input, 'Essential.acid', settings%acid)
         call getkw(input, 'Essential.jmod', settings%jmod)
         call getkw(input, 'Essential.prop', settings%prop)
-        call getkw(input, 'Essential.anapole', settings%anapole)
+        call getkw(input, 'Properties.shielding', settings%shielding)
+        call getkw(input, 'Properties.magnetizability', settings%magnetizability)
+        call getkw(input, 'Properties.anapole', settings%anapole)
         settings%anapole_origin_set = &
-            keyword_is_set(input, 'Essential.anapole_origin')
+            keyword_is_set(input, 'Properties.anapole_origin')
         if (settings%anapole_origin_set) then
-            call getkw(input, 'Essential.anapole_origin', &
+            call getkw(input, 'Properties.anapole_origin', &
                 settings%anapole_origin)
         end if
-        if (settings%anapole .and. .not.settings%prop) then
-            call msg_warn('anapole=on needs prop=on and a numgrid grid, &
-                &skipped')
+        if (keyword_is_set(input, 'Properties.nuclei')) then
+            nullify(iptr)
+            call getkw_ptr(input, 'Properties.nuclei', iptr)
+            if (associated(iptr)) then
+                allocate(settings%nuclei(size(iptr)))
+                settings%nuclei = iptr
+            end if
+        end if
+        if (settings%prop .and. .not.settings%shielding .and. &
+            .not.settings%magnetizability .and. .not.settings%anapole) then
+            call msg_error('prop=on with shielding=off, magnetizability=off &
+                &and anapole=off: nothing to compute')
+            stop 1
         end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
@@ -182,6 +178,33 @@ contains
         end if
     end subroutine
 
+    ! Advanced.vti_format or Advanced.vtu_format: true for ascii, false for
+    ! binary (the default); not case sensitive
+    function read_format(key) result(ascii)
+        character(*), intent(in) :: key
+        logical :: ascii
+
+        character(BUFLEN) :: fmt
+        integer(I4) :: i
+
+        fmt = 'binary'
+        call getkw(input, 'Advanced.' // key, fmt)
+        do i=1,len_trim(fmt)
+            if (fmt(i:i) >= 'A' .and. fmt(i:i) <= 'Z') then
+                fmt(i:i) = achar(iachar(fmt(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(fmt)))
+        case ('binary')
+            ascii = .false.
+        case ('ascii')
+            ascii = .true.
+        case default
+            call msg_error(key // ' must be binary or ascii, not ' // trim(fmt))
+            stop 1
+        end select
+    end function
+
     subroutine finalize()
         call del_basis(mol)
         call stop_mpi()
@@ -210,6 +233,12 @@ contains
         call new_grid(grid, input, mol)
         if (mpi_rank == 0) then
             call plot_grid_xyz(grid, 'grid.xyz', mol)
+        end if
+
+        ! before the current density is computed, and in a dry run
+        if (settings%prop .and. settings%calc(1:5) == 'cdens' .and. &
+            mpi_rank == 0) then
+            call check_property_files(grid)
         end if
 
         call get_magnet(grid, magnet)

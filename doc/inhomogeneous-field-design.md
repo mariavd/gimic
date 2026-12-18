@@ -156,7 +156,7 @@ used because it follows directly from the energy expression.
   the same loop over the grid points with the integrand of (2), using the
   tensors `jtens` that are already in memory. Note the sign convention there
   (`bb = -1`), which the new integrand must share.
-- Keywords in `Essential`: `anapole=on|off` (default off) and
+- Keywords in `Properties`: `anapole=on|off` (default off) and
   `anapole_origin` (default: the centre of the nuclei).
 - Output: the tensor, ā, the positive and negative parts, the atomic
   contributions, the origin test; `anapole.vtu` with ā(r) and the diagonal
