@@ -61,6 +61,9 @@ module settings_module
         ! rotational_property
         logical :: rotational_g=.false.
         logical :: spin_rotation=.false.
+        ! Properties.rotational_density=electronic: write xi - xi_dia and
+        ! sigma - sigma_dia densities instead of those of g and M
+        logical :: rotational_density_electronic=.false.
         ! per atom, 0 = the default: isotope mass (u) and nuclear g factor
         real(DP), allocatable :: isotope_masses(:)
         real(DP), allocatable :: nuclear_g(:)

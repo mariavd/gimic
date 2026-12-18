@@ -128,6 +128,7 @@ contains
         end if
         call getkw(input, 'Properties.rotational_g', settings%rotational_g)
         call getkw(input, 'Properties.spin_rotation', settings%spin_rotation)
+        settings%rotational_density_electronic = read_rotational_density()
         if (keyword_is_set(input, 'Properties.isotope_masses')) then
             nullify(dptr)
             call getkw_ptr(input, 'Properties.isotope_masses', dptr)
@@ -205,6 +206,33 @@ contains
             stop
         end if
     end subroutine
+
+    ! Properties.rotational_density: true for electronic, false for tensor
+    ! (the default); not case sensitive
+    function read_rotational_density() result(electronic)
+        logical :: electronic
+
+        character(BUFLEN) :: mode
+        integer(I4) :: i
+
+        mode = 'tensor'
+        call getkw(input, 'Properties.rotational_density', mode)
+        do i=1,len_trim(mode)
+            if (mode(i:i) >= 'A' .and. mode(i:i) <= 'Z') then
+                mode(i:i) = achar(iachar(mode(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(mode)))
+        case ('tensor')
+            electronic = .false.
+        case ('electronic')
+            electronic = .true.
+        case default
+            call msg_error('Properties.rotational_density must be tensor or &
+                &electronic, not ' // trim(mode))
+            stop 1
+        end select
+    end function
 
     ! Advanced.vti_format or Advanced.vtu_format: true for ascii, false for
     ! binary (the default); not case sensitive

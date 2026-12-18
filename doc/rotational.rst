@@ -168,6 +168,38 @@ electronic part of the diagonal elements in the principal axes, per
 bohr\ :sup:`3`; ``rotg`` (``nsr``) is their mean. The contribution of the
 nuclei is not a density and is only printed.
 
+Mass-free densities
+~~~~~~~~~~~~~~~~~~~
+
+The densities of g and M contain :math:`\mathbf{I}^{-1}`, and those of M
+also :math:`g_K \mu_N \alpha^2`. A molecule with larger moments of
+inertia therefore has smaller values everywhere, and one isovalue does not
+compare molecules, isotopologues or different nuclei. With
+``Properties.rotational_density=electronic`` (``gimic-prepare
+--rotational-density electronic``) the files contain instead the same
+integrands without these factors, in the units of familiar quantities:
+
+* ``rotg.vtu``: ``xi_p_aa``, ``xi_p_bb``, ``xi_p_cc`` and their mean
+  ``xi_p``, the density of :math:`\boldsymbol{\xi} -
+  \boldsymbol{\xi}_\mathrm{dia}` with the gauge origin at the centre of
+  mass, :math:`-\mathbf{D}/4`, in a.u. per bohr\ :sup:`3`;
+* ``nsr<N>.vtu``: ``sigma_p_aa``, ... and ``sigma_p``, the density of
+  :math:`\boldsymbol{\sigma}_K - \boldsymbol{\sigma}_{\mathrm{dia},K}`
+  with the gauge origin at the nucleus, :math:`\alpha^2
+  \mathbf{D}_K/(2 r_K^3)`, in ppm per bohr\ :sup:`3`.
+
+Here the diamagnetic part is the exact expectation value of the
+diamagnetic operator, not GIMIC's ``diamag`` switch, so the
+:math:`\sigma_\mathrm{p}` density is not the paramagnetic shielding
+density of a ``paramag=on`` run. The components are still the diagonal
+elements in the principal axes of inertia. Their integrals are printed in
+both modes (``xi_p``, ``sigma_p``: AA, BB, CC, mean); multiplied by the
+factors above they give the electronic part of g and M. Because
+:math:`\mathbf{I}^{-1}` is diagonal in the principal axes, a single
+component has the same shape in both modes and only the isovalue changes;
+the mean differs, because :math:`\mathbf{I}^{-1}` weights the axis with
+the smallest moment of inertia most.
+
 How to read the densities
 -------------------------
 

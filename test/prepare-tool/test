@@ -287,6 +287,17 @@ for word in (b'Name="nsr"', b'Name="nsr_aa"', b'Name="nsr_bb"', b'Name="nsr_cc"'
     if word not in head:
         sys.exit('nsr7.vtu: %s not in the header' % word.decode())
 
+# --rotational-density electronic reaches the input (dry run)
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+       '--suffix', 'E', '--no-shielding', '--no-magnetizability', '--spin-rotation', '--nuclei', '7',
+       '--rotational-density', 'electronic', '--dry-run', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+with open(os.path.join(a.work_dir, 'shielding_E', 'gimic.inp')) as f:
+    if r.returncode != 0 or 'rotational_density=electronic' not in f.read():
+        sys.exit('--rotational-density electronic is not in gimic.inp')
+
 # what the mode refuses
 for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),
                     (['--nuclei', '13'], 'between 1 and 12'), (['--openshell'], 'open-shell')):

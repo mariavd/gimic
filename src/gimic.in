@@ -95,6 +95,7 @@ def parse_keywords(args):
     # rotational g tensor and spin-rotation tensors (of the nuclei above)
     props.add_kw('rotational_g', 'BOOL', (False,))
     props.add_kw('spin_rotation', 'BOOL', (False,))
+    props.add_kw('rotational_density', 'STR', ('tensor',))
     # one number per atom, 0 = default: isotope mass (u), nuclear g factor
     props.add_kw('isotope_masses', 'DBL_ARRAY', -1)
     props.add_kw('nuclear_g', 'DBL_ARRAY', -1)
@@ -291,6 +292,10 @@ def check_advanced(adv):
             sys.exit(1)
 
 def check_properties(props):
+    mode=props.getkw('rotational_density')[0]
+    if mode.lower() not in ('tensor', 'electronic'):
+        print("Error: Properties.rotational_density must be tensor or electronic, not '%s'" % mode)
+        sys.exit(1)
     if check_opt(props, 'nuclei'):
         nuclei=[int(i) for i in props.getkw('nuclei')]
         if not nuclei:

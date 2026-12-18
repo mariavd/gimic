@@ -17,7 +17,8 @@ numbers themselves are checked by benzene/magnetizability. Requires:
     run;
   * shielding=off and magnetizability=off to drop their part and its files;
   * rotational_g=on and spin_rotation=on: rotg.vtu and nsr<N>.vtu with their
-    four arrays (the numbers are checked by test/rotational);
+    four arrays (the numbers are checked by test/rotational), and with
+    rotational_density=electronic the xi_p and sigma_p arrays instead;
   * a message naming the cause, a non-zero exit and no calculation for:
     both parts off, a nucleus that is not there, a missing nelpts.info,
     files with different numbers of points, an unknown vtu_format.
@@ -273,6 +274,19 @@ def main():
         n, c, a = read_binary(os.path.join(work('rotational'), name))
         if n != NPTS or sorted(a) != sorted(arrays + ['points', 'connectivity', 'offsets', 'types']):
             fail('{0}: {1} points, arrays {2}'.format(name, n, sorted(a)))
+    # rotational_density=electronic: xi - xi_dia and sigma - sigma_dia instead
+    setup(args.case, work('rotational-electronic'),
+          properties='shielding=off\n    magnetizability=off\n    rotational_g=on\n    spin_rotation=on\n    nuclei=[5]\n    rotational_density=Electronic')
+    rc, text = gimic(args.binary_dir, work('rotational-electronic'))
+    if rc != 0 or vtus(work('rotational-electronic')) != ['jvec.vtu', 'nsr5.vtu', 'rotg.vtu']:
+        fail('rotational_density=electronic: exit status {0}, files {1}'.format(rc, vtus(work('rotational-electronic'))))
+    for name, arrays in (('rotg.vtu', ['xi_p', 'xi_p_aa', 'xi_p_bb', 'xi_p_cc']),
+                         ('nsr5.vtu', ['sigma_p', 'sigma_p_aa', 'sigma_p_bb', 'sigma_p_cc'])):
+        n, c, a = read_binary(os.path.join(work('rotational-electronic'), name))
+        if n != NPTS or sorted(a) != sorted(arrays + ['points', 'connectivity', 'offsets', 'types']):
+            fail('{0} (electronic): {1} points, arrays {2}'.format(name, n, sorted(a)))
+    setup(args.case, work('rotational-density'), properties='rotational_g=on\n    rotational_density=foo')
+    must_stop(args.binary_dir, work('rotational-density'), 'rotational_density', 'rotational_density=foo')
     setup(args.case, work('masses'), properties='rotational_g=on\n    isotope_masses=[12.0, 1.0]')
     must_stop(args.binary_dir, work('masses'), 'isotope_masses', 'isotope_masses with two numbers')
 

@@ -36,7 +36,9 @@ molecule from MOL, and has the options --no-shielding, --no-magnetizability,
 --anapole-origin X Y Z sets its origin (bohr). --rotational-g and
 --spin-rotation add the rotational g tensor and the nuclear spin-rotation
 tensors of the chosen nuclei with their densities (rotg.vtu, nsr<N>.vtu);
---isotope-masses and --nuclear-g take one number per atom (0: the default).
+--isotope-masses and --nuclear-g take one number per atom (0: the default);
+--rotational-density electronic writes xi - xi_dia and sigma - sigma_dia
+densities (without the inertia tensor and the nuclear factors) instead.
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
@@ -1404,6 +1406,8 @@ def read_rotational(path):
                 continue
             if t.startswith('atom contributions'):
                 skip = True
+            if t.startswith('electronic part without'):
+                skip = False
             if t.startswith('written ') or t.startswith('not writing') or t.startswith('***'):
                 continue
             if not skip:
@@ -1475,7 +1479,10 @@ def main_shielding(args, ask, rec):
     p['spin_rotation'] = True if args.spin_rotation else setting('spin_rotation', None, False)
     p['isotope_masses'] = setting('isotope_masses', args.isotope_masses, None)
     p['nuclear_g'] = setting('nuclear_g', args.nuclear_g, None)
+    p['rotational_density'] = setting('rotational_density', args.rotational_density, 'tensor')
     rotational = p['rotational_g'] or p['spin_rotation']
+    if args.rotational_density and not rotational:
+        sys.exit('--rotational-density needs --rotational-g or --spin-rotation')
     for name in ('isotope_masses', 'nuclear_g'):
         if p[name] and not rotational:
             sys.exit('--%s needs --rotational-g or --spin-rotation' % name.replace('_', '-'))
@@ -1598,7 +1605,9 @@ def main_shielding(args, ask, rec):
                                   rotational=''.join(['\n    rotational_g=on' if p['rotational_g'] else '',
                                                       '\n    spin_rotation=on' if p['spin_rotation'] else ''] +
                                                      ['\n    %s=[%s]' % (name, ', '.join(repr(float(x)) for x in p[name]))
-                                                      for name in ('isotope_masses', 'nuclear_g') if p[name]]))
+                                                      for name in ('isotope_masses', 'nuclear_g') if p[name]] +
+                                                     ['\n    rotational_density=electronic'
+                                                      if rotational and p['rotational_density'] == 'electronic' else '']))
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1680,7 +1689,11 @@ def main_shielding(args, ask, rec):
         if p['anapole']:
             print('%s/anapole.vtu has the arrays anapole (density of the isotropic anapole magnetizability) and' % dirname)
             print('anapole_xx, anapole_yy, anapole_zz (densities of the diagonal elements), in a.u. per bohr^3.')
-        if rotational:
+        if rotational and p['rotational_density'] == 'electronic':
+            print('%s/rotg.vtu and nsr<N>.vtu have the densities of xi - xi_dia(centre of mass) in a.u. and of' % dirname)
+            print('sigma - sigma_dia(nucleus) in ppm, per bohr^3: the diagonal elements in the principal axes of')
+            print('inertia (xi_p_aa, ..., sigma_p_aa, ...) and their mean (xi_p, sigma_p).')
+        elif rotational:
             print('%s/rotg.vtu and nsr<N>.vtu have the densities of the electronic part of the rotational g tensor' % dirname)
             print('and of the spin-rotation tensors (kHz per bohr^3): the diagonal elements in the principal axes of')
             print('inertia (rotg_aa, ..., nsr_aa, ...) and their mean (rotg, nsr).')
@@ -1726,6 +1739,9 @@ def parse_args():
                     help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
     ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',
                     help='rotational properties: nuclear g factor of each atom, 0 for the default NMR isotope')
+    ap.add_argument('--rotational-density', choices=['tensor', 'electronic'],
+                    help='rotational properties: densities of g and M (tensor), or of xi - xi_dia and '
+                         'sigma - sigma_dia without the inertia tensor and nuclear factors (electronic) [tensor]')
     ap.add_argument('--anapole', action='store_true', help='shielding: also compute the anapole magnetizability (anapole.vtu)')
     ap.add_argument('--anapole-origin', nargs=3, type=float, metavar='C',
                     help='shielding: origin for the anapole magnetizability in bohr [centre of the nuclei]; implies --anapole')

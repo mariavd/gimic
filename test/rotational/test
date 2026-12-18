@@ -137,6 +137,8 @@ def results(text):
             cur['principal'].append([float(x) for x in w[4:]])
         elif len(w) == 5 and w[0] in ('gAA', 'gBB', 'gCC', 'MAA', 'MBB', 'MCC'):
             cur['parts'].append([float(x) for x in w[1:]])
+        elif len(w) == 5 and w[0] in ('xi_p', 'sigma_p'):
+            cur['electronic'] = [float(x) for x in w[1:]]
         elif len(w) == 4 and w[0][:2] in ('g_', 'M_'):
             cur['signs'][w[0][2:]] = [float(x) for x in w[1:]]
         elif len(w) == 6 and w[0] == 'atom' and line.startswith('atom'):
@@ -151,7 +153,7 @@ def results(text):
         if [len(val['input']), len(val['principal']), len(val['parts'])] != [3, 3, 3] \
                 or 'sum' not in val or 'sign_sum' not in val \
                 or sorted(val['signs']) != ['AA', 'BB', 'CC', 'mean'] \
-                or len(val['atoms']) != len(val['atom_signs']):
+                or len(val['atoms']) != len(val['atom_signs']) or 'electronic' not in val:
             fail('the output for {0} is incomplete'.format(key))
         # electronic part: mean, AA, BB, CC
         diag = [p[2] + p[3] for p in val['parts']]
@@ -177,6 +179,36 @@ def results(text):
     return res
 
 
+def check_electronic(res, text):
+    """xi - xi_dia and sigma - sigma_dia, printed without I^-1 and the
+    nuclear factors, must give back the electronic part of g and M"""
+    mp, amu, khz = 1836.15267343, 1822.888486209, 6.579683920502e12
+    moments, gfac = [], {}
+    for line in text.splitlines():
+        w = line.split()
+        if len(w) == 5 and w[0] in ('IA', 'IB', 'IC'):
+            moments.append(float(w[1])*amu)
+        elif len(w) >= 4 and w[0].isdigit() and len(w[1]) <= 2 and w[1].isalpha():
+            try:
+                gfac[int(w[0])] = float(w[3])
+            except ValueError:
+                pass
+    for key, val in res.items():
+        el = [p[2] + p[3] for p in val['parts']]
+        for a in range(3):
+            if moments[a] < 1.0e-8*max(moments):
+                continue
+            x = val['electronic'][a]
+            if key == 'g':
+                back = mp*(-4.0*x)/moments[a]
+            else:
+                back = gfac[key]/(2.0*mp)*2.0*x*1.0e-6/moments[a]*khz
+            if abs(back - el[a]) > 1.0e-5*max(1.0, abs(el[a])):
+                fail('{0}: the electronic part without I^-1 gives {1}, not {2}'.format(key, back, el[a]))
+        if abs(sum(val['electronic'][:3])/3.0 - val['electronic'][3]) > 1.0e-6*max(1.0, abs(val['electronic'][3])):
+            fail('{0}: the mean of the electronic part without I^-1 is wrong'.format(key))
+
+
 def close(what, got, ref, tol):
     worst = max(abs(g - r) for grow, rrow in zip(got, ref) for g, r in zip(grow, rrow))
     print('{0}: largest deviation {1:.2e} (allowed {2:.0e})'.format(what, worst, tol))
@@ -192,7 +224,9 @@ def run(args, case, name, properties='', rotate=False):
         fail('gimic failed in ' + work)
     if args.verbose:
         print(text[text.find(' rotational properties'):])
-    return results(text), text
+    res = results(text)
+    check_electronic(res, text)
+    return res, text
 
 
 def main():

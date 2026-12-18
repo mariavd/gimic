@@ -392,6 +392,15 @@ nuclear_g=[g1, g2, ...]
     For the spin-rotation tensors: the nuclear g factor of each atom; 0
     takes that of the usual NMR isotope of the element.
 
+rotational_density=tensor
+    What ``rotg.vtu`` and ``nsr<N>.vtu`` contain. ``tensor``: the densities
+    of the electronic part of g and of the spin-rotation tensors.
+    ``electronic``: the same integrands without the inertia tensor and the
+    nuclear factors, i.e. the densities of
+    :math:`\xi - \xi_\mathrm{dia}` (a.u.) and
+    :math:`\sigma - \sigma_\mathrm{dia}` (ppm), see :doc:`rotational`.
+    The printed tensors are the same in both cases.
+
 nuclei=[1, 7]
     The nuclei whose shieldings are computed, as atom numbers in the order
     of the basis-set file. Without the keyword: all nuclei. The choice

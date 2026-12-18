@@ -397,6 +397,12 @@ Options, each with its default:
 ``--isotope-masses M [M ...]``, ``--nuclear-g G [G ...]``
     For these two: the isotope mass (u) and the nuclear g factor of each
     atom in the order of ``MOL``, 0 for the default.
+``--rotational-density tensor|electronic``
+    What ``rotg.vtu`` and ``nsr<N>.vtu`` contain: the densities of g and of
+    the spin-rotation tensors (``tensor``, the default), or those of
+    :math:`\xi - \xi_\mathrm{dia}` and :math:`\sigma - \sigma_\mathrm{dia}`
+    without the inertia tensor and the nuclear factors (``electronic``),
+    which compare between molecules and isotopologues.
 
 ``--no-vtu``
     Do not build the mesh. GIMIC then writes no ``.vtu`` files, only the

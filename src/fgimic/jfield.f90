@@ -1432,18 +1432,23 @@ contains
 
         real(DP), dimension(:,:), pointer :: jtens
         real(DP), allocatable :: mass(:), gnuc(:), vdata(:,:), acont(:,:), &
-            apos(:,:), aneg(:,:)
+            apos(:,:), aneg(:,:), edata(:,:)
         integer, allocatable :: znum(:), owner(:)
         logical, allocatable :: nmr_default(:)
         character(len=12), dimension(4), parameter :: g_names = &
             (/ 'rotg        ', 'rotg_aa     ', 'rotg_bb     ', 'rotg_cc     ' /), &
             m_names = &
-            (/ 'nsr         ', 'nsr_aa      ', 'nsr_bb      ', 'nsr_cc      ' /)
+            (/ 'nsr         ', 'nsr_aa      ', 'nsr_bb      ', 'nsr_cc      ' /), &
+            xi_names = &
+            (/ 'xi_p        ', 'xi_p_aa     ', 'xi_p_bb     ', 'xi_p_cc     ' /), &
+            sigma_names = &
+            (/ 'sigma_p     ', 'sigma_p_aa  ', 'sigma_p_bb  ', 'sigma_p_cc  ' /)
         character(len=1), dimension(3), parameter :: axis = (/ 'A', 'B', 'C' /)
         real(DP), dimension(3,3) :: inertia, u, iinv, t, jb, dcur, dden, &
             tnuc, tcur, tden, ttot, d, dn
         real(DP), dimension(3) :: cm, w, winv, r, rl
-        real(DP) :: nel, r2, r3, fac, x
+        real(DP) :: nel, r2, r3, fac, x, escale
+        logical :: electronic
         integer :: i, k, n, a, b, npts, natoms, iatom, last
         character(len=70) :: filename
 
@@ -1543,6 +1548,15 @@ contains
         write(*,*) "column = component of the rotational angular momentum"
 
         allocate(vdata(npts,4))
+        ! Properties.rotational_density=electronic: the .vtu files get the
+        ! integrands without I^-1 and the nuclear factors (xi - xi_dia(CM)
+        ! in au, sigma - sigma_dia(R_K) in ppm) instead of those of g and M
+        electronic = settings%rotational_density_electronic
+        if (electronic) then
+            allocate(edata(npts,4))
+        else
+            allocate(edata(1,4))
+        end if
 
         if (settings%rotational_g) then
             dcur = 0.d0
@@ -1565,6 +1579,7 @@ contains
                 end do
                 vdata(i,1) = sum(vdata(i,2:4))/3.d0
                 call add_point(i)
+                if (electronic) call add_electronic(i, d, -0.25d0)
             end do
             tnuc = 0.d0
             do k=1, natoms
@@ -1580,7 +1595,13 @@ contains
             write(*,*) "(as accurate as the integrated magnetizability: needs"
             write(*,*) "a large basis set with diffuse functions)"
             call print_tensor('g', 'F16.8')
-            if (elements_exists) then
+            call print_electronic('xi - xi_dia(centre of mass), au', &
+                'xi_p', -0.25d0, 'F16.8')
+            if (elements_exists .and. electronic) then
+                call write_vtk_scalars_unstructuredgrid("rotg.vtu", &
+                    this%grid%xdata, xi_names, edata, cells)
+                write(*,*) 'written rotg.vtu (xi - xi_dia densities)'
+            else if (elements_exists) then
                 call write_vtk_scalars_unstructuredgrid("rotg.vtu", &
                     this%grid%xdata, g_names, vdata, cells)
                 write(*,*) 'written rotg.vtu'
@@ -1601,6 +1622,8 @@ contains
                 end if
                 ! g_K mu_N alpha^2 in kHz
                 fac = gnuc(k)/(2.d0*PROTON_MASS_AU)*ALPHA_FS**2*HARTREE_KHZ
+                ! sigma - sigma_dia(R_K) in ppm per unit of the integrand
+                escale = 0.5d0*ALPHA_FS**2*1.d6
                 dcur = 0.d0
                 dden = 0.d0
                 call clear_contributions()
@@ -1622,6 +1645,7 @@ contains
                     end do
                     vdata(i,1) = sum(vdata(i,2:4))/3.d0
                     call add_point(i)
+                    if (electronic) call add_electronic(i, d, escale)
                 end do
                 tnuc = 0.d0
                 do i=1, natoms
@@ -1636,8 +1660,15 @@ contains
                 ttot = tnuc + tcur + tden
 
                 call print_tensor('M', 'F16.6')
-                if (elements_exists) then
-                    write (filename,'(a,i0,a)') "nsr", k, ".vtu"
+                call print_electronic('sigma - sigma_dia(nucleus), ppm', &
+                    'sigma_p', escale, 'F16.6')
+                write (filename,'(a,i0,a)') "nsr", k, ".vtu"
+                if (elements_exists .and. electronic) then
+                    call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                        this%grid%xdata, sigma_names, edata, cells)
+                    write(*,*) 'written ', trim(filename), &
+                        ' (sigma - sigma_dia densities)'
+                else if (elements_exists) then
                     call write_vtk_scalars_unstructuredgrid(trim(filename), &
                         this%grid%xdata, m_names, vdata, cells)
                     write(*,*) 'written ', trim(filename)
@@ -1647,7 +1678,7 @@ contains
         end if
 
         deallocate(mass, gnuc, znum, nmr_default, owner, acont, apos, aneg, &
-            vdata)
+            vdata, edata)
     contains
         ! ttot, tnuc, tcur, tden in the input frame and in the principal
         ! axes, and the atomic contributions to the electronic part
@@ -1698,6 +1729,36 @@ contains
             end do
             write(*,"(A10,3"//fmt//")") "sum ", sum(acont(:,1)), &
                 sum(apos(:,1)), sum(aneg(:,1))
+        end subroutine
+
+        ! dcur + dden without I^-1 and the nuclear factors, times scale, in
+        ! the principal axes: the integral of what electronic mode writes
+        subroutine print_electronic(title, label, scale, fmt)
+            character(*), intent(in) :: title, label, fmt
+            real(DP), intent(in) :: scale
+
+            real(DP), dimension(3,3) :: p
+            integer :: l
+
+            p = scale*matmul(transpose(u), matmul(dcur + dden, u))
+            write(*,*) "electronic part without I^-1 and nuclear factors:"
+            write(*,*) title, ", diagonal in the principal axes and mean"
+            write(*,"(X,A10,4"//fmt//")") label, (p(l,l), l=1, 3), &
+                (p(1,1) + p(2,2) + p(3,3))/3.d0
+        end subroutine
+
+        ! integrand of print_electronic at grid point i, from the matrix dm
+        ! already in the principal axes
+        subroutine add_electronic(i, dm, scale)
+            integer, intent(in) :: i
+            real(DP), dimension(3,3), intent(in) :: dm
+            real(DP), intent(in) :: scale
+            integer :: c
+
+            do c=1, 3
+                edata(i,c+1) = scale*dm(c,c)
+            end do
+            edata(i,1) = sum(edata(i,2:4))/3.d0
         end subroutine
 
         subroutine clear_contributions()
