@@ -161,8 +161,10 @@ grid points and hardly on the number of nuclei chosen, and estimates the size
 of the `.vtu` files (number of nuclei x size of one file, from the numbers of
 points and tetrahedra).
 
-`tools/NumGrid/mk_grid.py`, its `README`, `MOL` and `gimic.inp` are removed;
-the documentation takes their place.
+`tools/NumGrid/` (`mk_grid.py`, its `README`, `MOL` and `gimic.inp`) stays
+for now **(M)**: its removal waits for the approval of a colleague. The
+documentation describes the new mode and names `mk_grid.py` as the earlier
+way.
 
 ### The points left out
 
@@ -303,6 +305,31 @@ same binary/ascii switch.
   the files, `settings.json` (including the left-out count), the table, and
   that `sigma1.vtu` and `sigma7.vtu` exist and no other `sigma*.vtu`. The
   part is skipped with a message when numgrid or SciPy is not installed.
+
+## As built
+
+Decided or found after the design was approved:
+
+- `--grid-from DIR` **(M)**: takes `gridfile.grd`, `grid_w.grd`, `coord.au`
+  and `nelpts.info` (and `grid.1.ele`, if there and wanted) from another run
+  directory, after checking the atoms and the point counts against `MOL`.
+  It serves clusters where numgrid has no ready-made package (glibc 2.28:
+  RHEL 8, Rocky 8), and reusing one grid. A `--rerun` of such a run takes
+  the same grid again while that directory exists.
+- The files are checked before the current density is computed, and in the
+  dry run (`check_property_files`), not only when the properties are
+  integrated.
+- The `gimic` launcher now returns the exit status of `gimic.bin`; it
+  returned 0 whatever happened, so a stopped run could not be told from a
+  finished one.
+- The MOL reader takes the largest exponent of the atom and the smallest of
+  each angular momentum by value, not by position, accepts several atoms
+  per basis-set block and coefficients continued on the next line. For the
+  benzene test it gives the grid of `mk_grid.py` to rounding.
+- The mesh numbers depend on the SciPy version: 1 379 569 tetrahedra and
+  3 093 points left out with SciPy 1.18, against 1 379 980 and 3 111 when
+  the design was written.
+- The prepare-tool test uses `--angular 14 14` (16 716 points, 3 s).
 
 ## Left to the builder
 

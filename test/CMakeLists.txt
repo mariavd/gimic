@@ -92,6 +92,16 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/vti-binary
            --case=${PROJECT_SOURCE_DIR}/test/benzene
   )
+# the Properties keywords and the binary .vtu files; see test/properties/test
+add_test(
+  NAME
+    properties
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/properties/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/properties
+           --case=${PROJECT_SOURCE_DIR}/test/c4h4/read-grid
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)
