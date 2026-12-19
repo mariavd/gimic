@@ -35,7 +35,30 @@ divergence calculation (``calc=divj``):
 * ``divj.vti``: the divergence of the current density, written for evenly spaced grids
 * ``divj.vtu``: the divergence of the current density on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
 
-For open-shell calculations the files ``divjalpha``, ``divjbeta`` and ``divjspindens`` are written in addition.
+With ``vorticity=on`` (Essential section):
+
+* ``vorticity.txt``: one line per grid point: x,y,z in bohr, the vorticity (curl J) w_x, w_y, w_z, its component along the unit vector of the magnetic field and the Q criterion, in atomic units
+* ``vorticity.vti``: the vorticity vector, written for evenly spaced grids
+* ``vorticity_b.vti``: the component of the vorticity along the magnetic field, written for evenly spaced grids
+* ``qcriterion.vti``: the Q criterion, written for evenly spaced grids
+
+For open-shell calculations the files ``divjalpha``, ``divjbeta`` and ``divjspindens`` are written in addition, and likewise ``vorticityalpha``, ``vorticity_balpha``, ``qcriterionalpha`` and so on.
+
+electron density (``calc=edens``):
+
+* ``edens.txt``: one line per grid point, in the order of the grid points: x,y,z in bohr and the electron density in electrons per bohr³
+* ``edens.vti``: the electron density, written for evenly spaced grids
+* ``edens.vtu``: the electron density on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
+
+For open-shell calculations ``edens`` is the total density, and the files ``edensalpha``, ``edensbeta`` and ``edensspindens`` (alpha − beta) are written in addition.
+
+shieldings and magnetizability (``prop=on``, see ``gimic-prepare --mode shielding``), if the mesh ``grid.1.ele`` is present:
+
+* ``sigma_<N>.vtu``: for each chosen nucleus *N* (the atom number, not padded) the integrands of the diagonal elements of its shielding tensor, as the arrays ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` in ppm per bohr³. Their sum divided by 3 is the shielding density, the integrand of the shielding constant
+* ``intchi.vtu``: the integrands of the diagonal elements of the magnetizability, as the arrays ``intchi_xx``, ``intchi_yy`` and ``intchi_zz`` in atomic units
+* ``jvec.vtu``: the current density vector on the same mesh, array ``vectors``
+
+The ".vtu" files are binary unless ``vtu_format=ascii`` is set in the Advanced section. Earlier versions wrote four text files per nucleus (``sigma<N>.vtu`` with the sum, ``sigma_xx<N>.vtu``, ``sigma_yy<N>.vtu``, ``sigma_zz<N>.vtu``) and likewise four ``intchi`` files; the three components are now arrays of one file and the sum is left to ParaView. The per-nucleus files were later renamed from ``sigma<N>.vtu`` to ``sigma_<N>.vtu`` (and ``nsr_<N>.vtu`` for the spin-rotation densities), so that the atom number stands apart.
 
 only for open-shell calculations:
 
@@ -62,7 +85,7 @@ grid point, which can be read by a spreadsheet, gnuplot or pandas::
 
 The columns are ``x,y,z,jx,jy,jz`` for a file with vectors (``jvec.vti``) and
 ``x,y,z,value`` for a file with one number per point (``jmod.vti``,
-``acid.vti``, ``divj.vti``, ``tropicity.vti``). The coordinates are those of
+``acid.vti``, ``divj.vti``, ``edens.vti``, ``tropicity.vti``). The coordinates are those of
 the ".vti" file, in bohr, with x running fastest; the data are in the units of
 the file. A ".vti" file describes a grid along the Cartesian axes, so the
 coordinates are those of the grid points only if the basis vectors of the grid

@@ -9,6 +9,7 @@ set(sources
     cao2sao.f90
     caos.f90
     dens.f90
+    edensity.F90
     factorial.f90
     gaussint.f90
     gtodefs.f90
@@ -17,10 +18,13 @@ set(sources
     jtensor_offload.F90
     kinds.f90
     lip.f90
+    nucdata.f90
+    overlap.f90
     reorder.f90
     settings.f90
     teletype.f90
     tensor.f90
+    textread.f90
     timer.f90
     acid.f90
     )

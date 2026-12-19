@@ -1,0 +1,77 @@
+# pyscf2gimic
+
+Writes the GIMIC input files `MOL` and `XDENS` from a [PySCF](https://pyscf.org)
+calculation. PySCF computes the GIAO magnetically perturbed densities with the
+NMR module of the `pyscf-properties` extension.
+
+    pip install pyscf pyscf-properties
+    pyscf2gimic.py benzene.xyz --basis def2-tzvp --xc b3lyp     # DFT
+    pyscf2gimic.py benzene.xyz --basis def2-tzvp --hf           # Hartree-Fock
+    gimic gimic.inp
+
+The geometry is read in Ångström. From Python, after a converged SCF:
+
+    import pyscf2gimic
+    pyscf2gimic.run(mf, outdir='.')
+
+## Currents induced by a nuclear magnetic moment
+
+    pyscf2gimic.py molecule.xyz --basis def2-tzvp --xc b3lyp --nuclei 1,4
+    pyscf2gimic.py molecule.xyz --basis def2-tzvp --xc b3lyp --nuclei all
+
+writes in addition `XDENS_NUC`, the response of the density to the magnetic
+moments of the listed nuclei (the paramagnetic spin-orbit perturbation
+(r_K x p)/r_K^3 of spin-spin coupling theory, from PySCF's `ssc` module).
+From Python: `pyscf2gimic.run(mf, nuclei=[0, 3])` (0-based).
+
+Layout of `XDENS_NUC`: a line with the number of nuclei, a line with their
+indices (1-based, the order of `MOL`), then the density matrix and three
+perturbed density matrices (m_x, m_y, m_z) per nucleus, each written as in
+`XDENS`. The densities are per unit of (r_K x p)/r_K^3, without the factor
+alpha^2, in the same convention as the field-perturbed ones (-2 times
+PySCF's). No London orbitals are involved, so there is no gauge origin.
+
+GIMIC does not read this file yet (see doc/inhomogeneous-field-design.md,
+Part B). `check_nuclear.py` verifies the file by reciprocity: contracted
+with the orbital Zeeman operator it gives the paramagnetic shielding tensor
+of the nucleus for a common gauge origin, which PySCF computes independently
+from the field response. Agreement for HF and B3LYP: 1e-7 or better.
+
+## Scope
+
+- Closed-shell RHF and RKS (pure and hybrid functionals). Open-shell (UHF/UKS)
+  is not done yet.
+- Spherical or Cartesian basis sets. GIMIC reads Cartesian functions, so
+  spherical densities are written in the equivalent Cartesian basis.
+- Up to h functions.
+
+## Conventions (checked against the Turbomole data in `test/benzene`)
+
+- The files use GIMIC's Turbomole layout: all s functions, then all p, and so
+  on, with Turbomole's order of the Cartesian components.
+- GIMIC normalises each contracted x^l function to (2l-1)!!; the densities are
+  rescaled from PySCF's normalisation accordingly (Tr DS equals the number of
+  electrons to 1e-10 with GIMIC's functions).
+- The perturbed densities in XDENS are -2 times PySCF's dD/dB.
+- The atom line of `MOL` is written as `%2s%2i` with the index 1, like
+  turbo2gimic does. Older GIMIC versions read that line in fixed columns
+  (coordinates from column 5) and silently misread other layouts.
+- `pyscf-properties` 0.1.0 fails with recent PySCF versions in the GIAO
+  response (`cannot reshape array` in the CPHF solver, and an
+  `AssertionError` in the DFT grid loop for small molecules); the script
+  works around both.
+
+## Validation
+
+Benzene, B3LYP/def2-TZVP, same geometry as `test/benzene`:
+
+| quantity | Turbomole (test data) | PySCF via pyscf2gimic |
+|---|---|---|
+| ring-current strength (`integration-gauss` input) | 11.80 nA/T | 12.04 nA/T |
+| current density in the molecular plane, relative L2 difference | | 1.0% |
+| current density 1 bohr above the plane, relative L2 difference | | 0.6% |
+
+The 2% difference in the strength does not come from the VWN flavour of B3LYP
+(B3LYP and B3LYP5 give the same strength) or from spherical versus Cartesian
+functions; it is likely from settings of the Turbomole run that the test data
+do not record. Hartree-Fock/def2-TZVP gives 12.93 nA/T.

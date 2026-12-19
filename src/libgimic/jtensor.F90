@@ -14,6 +14,9 @@ module jtensor_class
 
 !    intrinsic dtime
 
+    ! number of grid points contracted per matrix-matrix product
+    integer(I4), parameter :: JT_BLOCK=64
+
     type jtensor_t
         private
         type(molecule_t), pointer :: mol
@@ -37,6 +40,9 @@ module jtensor_class
         ! products. act(1:na) lists them; the slabs are compacted to those
         ! rows and dsub holds the corresponding sub-matrix of a density.
         integer(I4) :: na
+        ! electron density of the spin case at the points of the last
+        ! block that contract_batch worked on
+        real(DP), dimension(JT_BLOCK) :: rhoblk
         integer(I4), dimension(:), allocatable :: act
         real(DP), dimension(:,:), allocatable :: dsub, psub
     end type
@@ -47,9 +53,6 @@ module jtensor_class
 
     private
     integer(I4), parameter :: NOTIFICATION=1000
-    ! number of grid points contracted per matrix-matrix product
-    integer(I4), parameter :: JT_BLOCK=64
-
 #ifdef HAVE_BLAS
     ! Explicit interfaces (assumed-size dummies, as in reference BLAS).
     interface
@@ -131,11 +134,14 @@ contains
 ! Same as ctensor, for a batch of points r(3,npts) -> j(9,npts).
 ! Points are processed JT_BLOCK at a time; see contract_batch.
 !
-    subroutine ctensor_batch(this, r, j, op)
+    subroutine ctensor_batch(this, r, j, op, rho)
         type(jtensor_t) :: this
         real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(out) :: j
         character(*) :: op
+        ! the electron density at the points (for 'spindens' the spin
+        ! density), a by-product of the diamagnetic term
+        real(DP), dimension(:), intent(out), optional :: rho
 
         integer(I4) :: i0, i1, n, npts
         real(DP), dimension(9,JT_BLOCK) :: jt2
@@ -148,9 +154,11 @@ contains
             select case (op)
                 case ('alpha')
                     call contract_batch(this, n, r(:,i0:i1), j(:,i0:i1), spin_a)
+                    if (present(rho)) rho(i0:i1)=this%rhoblk(1:n)
                 case ('beta')
                     if (settings%is_uhf) then
                         call contract_batch(this, n, r(:,i0:i1), j(:,i0:i1), spin_b)
+                        if (present(rho)) rho(i0:i1)=this%rhoblk(1:n)
                     else
                         call msg_error('ctensor_batch(): &
                         &beta current requested, but not open-shell system!')
@@ -158,9 +166,11 @@ contains
                     end if
                 case ('total')
                     call contract_batch(this, n, r(:,i0:i1), j(:,i0:i1), spin_a)
+                    if (present(rho)) rho(i0:i1)=this%rhoblk(1:n)
                     if (settings%is_uhf) then
                         call contract_batch(this, n, r(:,i0:i1), jt2(:,1:n), spin_b)
                         j(:,i0:i1)=j(:,i0:i1)+jt2(:,1:n)
+                        if (present(rho)) rho(i0:i1)=rho(i0:i1)+this%rhoblk(1:n)
                     end if
                 case ('spindens')
                     if (.not.settings%is_uhf) then
@@ -169,8 +179,10 @@ contains
                         stop
                     end if
                     call contract_batch(this, n, r(:,i0:i1), j(:,i0:i1), spin_a)
+                    if (present(rho)) rho(i0:i1)=this%rhoblk(1:n)
                     call contract_batch(this, n, r(:,i0:i1), jt2(:,1:n), spin_b)
                     j(:,i0:i1)=j(:,i0:i1)-jt2(:,1:n)
+                    if (present(rho)) rho(i0:i1)=rho(i0:i1)-this%rhoblk(1:n)
             end select
         end do
     end subroutine
@@ -309,6 +321,7 @@ contains
         do ip=1,n
             diapam(ip)=dot_product(this%denbfm(1:nv,ip), this%bfm(1:nv,ip))
         end do
+        this%rhoblk(1:n)=diapam(1:n)
 
         do b=1,3 ! dB <x,y,z>
             if (settings%use_giao) then

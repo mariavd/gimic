@@ -17,10 +17,12 @@ program gimic
     use grid_class
     use basis_class
     use dens_class
+    use overlap_module
     use jtensor_class
     use jtensor_offload
     use jfield_class
     use divj_class
+    use edens_class
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -72,7 +74,8 @@ contains
     subroutine initialize()
         integer(I4) :: hostnm, ierr, i
         character(BUFLEN) :: fdate, sys
-        character(BUFLEN) :: vti_format
+        integer(I4), dimension(:), pointer :: iptr
+        real(DP), dimension(:), pointer :: dptr
 
 
         call getkw(input, 'debug', debug_level)
@@ -101,29 +104,68 @@ contains
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
-        vti_format = 'binary'
-        call getkw(input, 'Advanced.vti_format', vti_format)
-        ! not case sensitive
-        do i=1,len_trim(vti_format)
-            if (vti_format(i:i) >= 'A' .and. vti_format(i:i) <= 'Z') then
-                vti_format(i:i) = achar(iachar(vti_format(i:i)) + 32)
-            end if
-        end do
-        select case (trim(adjustl(vti_format)))
-        case ('binary')
-            settings%vti_ascii = .false.
-        case ('ascii')
-            settings%vti_ascii = .true.
-        case default
-            call msg_error('vti_format must be binary or ascii, not ' // &
-                trim(vti_format))
-            stop 1
-        end select
+        call getkw(input, 'Advanced.check_electrons', settings%check_electrons)
+        settings%vti_ascii = read_format('vti_format')
+        settings%vtu_ascii = read_format('vtu_format')
 
         call getkw(input, 'Essential.acid', settings%acid)
         call getkw(input, 'Essential.jmod', settings%jmod)
         call getkw(input, 'Essential.prop', settings%prop)
+        call getkw(input, 'Properties.shielding', settings%shielding)
+        call getkw(input, 'Properties.magnetizability', settings%magnetizability)
+        call getkw(input, 'Properties.anapole', settings%anapole)
+        settings%anapole_origin_set = &
+            keyword_is_set(input, 'Properties.anapole_origin')
+        if (settings%anapole_origin_set) then
+            call getkw(input, 'Properties.anapole_origin', &
+                settings%anapole_origin)
+        end if
+        if (keyword_is_set(input, 'Properties.nuclei')) then
+            nullify(iptr)
+            call getkw_ptr(input, 'Properties.nuclei', iptr)
+            if (associated(iptr)) then
+                allocate(settings%nuclei(size(iptr)))
+                settings%nuclei = iptr
+            end if
+        end if
+        call getkw(input, 'Properties.rotational_g', settings%rotational_g)
+        call getkw(input, 'Properties.spin_rotation', settings%spin_rotation)
+        settings%rotational_density_electronic = read_rotational_density()
+        if (keyword_is_set(input, 'Properties.isotope_masses')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.isotope_masses', dptr)
+            if (associated(dptr)) then
+                allocate(settings%isotope_masses(size(dptr)))
+                settings%isotope_masses = dptr
+            end if
+        end if
+        if (keyword_is_set(input, 'Properties.nuclear_g')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.nuclear_g', dptr)
+            if (associated(dptr)) then
+                allocate(settings%nuclear_g(size(dptr)))
+                settings%nuclear_g = dptr
+            end if
+        end if
+        if (settings%prop .and. .not.settings%shielding .and. &
+            .not.settings%magnetizability .and. .not.settings%anapole .and. &
+            .not.settings%rotational_g .and. .not.settings%spin_rotation) then
+            call msg_error('prop=on with shielding=off, magnetizability=off &
+                &and anapole=off: nothing to compute')
+            stop 1
+        end if
+        if (settings%prop .and. settings%is_uhf .and. &
+            (settings%rotational_g .or. settings%spin_rotation)) then
+            call msg_error('Properties.rotational_g and spin_rotation are &
+                &implemented for closed-shell molecules only')
+            stop 1
+        end if
         call getkw(input, 'Essential.tropicity', settings%tropicity)
+        call getkw(input, 'Essential.vorticity', settings%vorticity)
+        if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
+            call msg_warn('vorticity=on needs calc=divj, ignored')
+            settings%vorticity=.false.
+        end if
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
         call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)
         call getkw(input, 'Tropicity.tolerance', settings%trop_tol)
@@ -172,6 +214,60 @@ contains
         end if
     end subroutine
 
+    ! Properties.rotational_density: true for electronic, false for tensor
+    ! (the default); not case sensitive
+    function read_rotational_density() result(electronic)
+        logical :: electronic
+
+        character(BUFLEN) :: mode
+        integer(I4) :: i
+
+        mode = 'tensor'
+        call getkw(input, 'Properties.rotational_density', mode)
+        do i=1,len_trim(mode)
+            if (mode(i:i) >= 'A' .and. mode(i:i) <= 'Z') then
+                mode(i:i) = achar(iachar(mode(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(mode)))
+        case ('tensor')
+            electronic = .false.
+        case ('electronic')
+            electronic = .true.
+        case default
+            call msg_error('Properties.rotational_density must be tensor or &
+                &electronic, not ' // trim(mode))
+            stop 1
+        end select
+    end function
+
+    ! Advanced.vti_format or Advanced.vtu_format: true for ascii, false for
+    ! binary (the default); not case sensitive
+    function read_format(key) result(ascii)
+        character(*), intent(in) :: key
+        logical :: ascii
+
+        character(BUFLEN) :: fmt
+        integer(I4) :: i
+
+        fmt = 'binary'
+        call getkw(input, 'Advanced.' // key, fmt)
+        do i=1,len_trim(fmt)
+            if (fmt(i:i) >= 'A' .and. fmt(i:i) <= 'Z') then
+                fmt(i:i) = achar(iachar(fmt(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(fmt)))
+        case ('binary')
+            ascii = .false.
+        case ('ascii')
+            ascii = .true.
+        case default
+            call msg_error(key // ' must be binary or ascii, not ' // trim(fmt))
+            stop 1
+        end select
+    end function
+
     subroutine finalize()
         call del_basis(mol)
         call stop_mpi()
@@ -195,6 +291,9 @@ contains
 
             call new_dens(xdens, mol)
             call read_dens(xdens, settings%xdens)
+            ! a MOL file that does not match the density gives wrong
+            ! results without any other sign
+            call check_electron_count(mol, xdens, settings%check_electrons)
             call offload_init(mol, xdens)
         end if
 
@@ -203,7 +302,18 @@ contains
             call plot_grid_xyz(grid, 'grid.xyz', mol)
         end if
 
-        call get_magnet(grid, magnet)
+        ! before the current density is computed, and in a dry run
+        if (settings%prop .and. settings%calc(1:5) == 'cdens' .and. &
+            mpi_rank == 0) then
+            call check_property_files(grid)
+        end if
+
+        ! the electron density needs no magnetic field
+        if (settings%calc(1:5) /= 'edens') then
+            call get_magnet(grid, magnet)
+        else
+            magnet=0.d0
+        end if
 
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation')
@@ -223,6 +333,8 @@ contains
             call run_integral()
         else if (settings%calc(1:4) == 'divj') then
             call run_divj(mol,xdens)
+        else if (settings%calc(1:5) == 'edens') then
+            call run_edens(mol,xdens)
         else
             call msg_error('gimic(): Unknown operation!')
         end if
@@ -300,19 +412,39 @@ contains
         if (.not. settings%dryrun) then
             call calc_divj(dj, mol, xdens)
             call divj_plots(dj)
+            call vorticity_plots(dj)
 
             if (settings%is_uhf) then
                 call calc_divj(dj, mol, xdens, 'alpha')
                 call divj_plots(dj, 'alpha')
+                call vorticity_plots(dj, 'alpha')
 
                 call calc_divj(dj, mol, xdens, 'beta')
                 call divj_plots(dj, 'beta')
+                call vorticity_plots(dj, 'beta')
 
                 call calc_divj(dj, mol, xdens, 'spindens')
                 call divj_plots(dj, 'spindens')
+                call vorticity_plots(dj, 'spindens')
             end if
         end if
         call del_divj(dj)
+    end subroutine
+
+    subroutine run_edens(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+        type(edens_t) :: ed
+
+        call msg_out('Calculating the electron density')
+        call msg_out('*****************************************')
+        call nl
+        if (settings%dryrun) return
+
+        call new_edens(ed, grid)
+        call calc_edens(ed, mol, xdens)
+        call edens_plots(ed)
+        call del_edens(ed)
     end subroutine
 
     subroutine run_integral()

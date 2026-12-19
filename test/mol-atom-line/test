@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""
+The atom line of the MOL file is read by splitting at blanks, not at fixed
+columns. Rewrites the atom lines of the benzene MOL file in the layouts that
+the interface scripts and hand-edited files use (the index of an atom above
+9, a symbol of two letters behind a blank, upper case, '#', no blank, tabs)
+and requires for each layout the current of the reference run and the right
+element symbols in mol.xyz. gimic-prepare has to read the same files.
+
+Usage: test --binary-dir=DIR --work-dir=DIR --case=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+p = argparse.ArgumentParser()
+p.add_argument('--binary-dir', required=True)
+p.add_argument('--work-dir', required=True)
+p.add_argument('--case', required=True)
+a = p.parse_args()
+
+REFERENCE = 11.802134  # nA/T, test/benzene/integration-gauss
+
+# symbol, running index of the atom, the rest of the line (the coordinates)
+LAYOUTS = {
+    'turbo2gimic': lambda s, i, c: '%2s%2i%s' % (s, 1, c),
+    'index-above-9': lambda s, i, c: ' %s %d%s' % (s, i, c),
+    'left-adjusted': lambda s, i, c: '%s %d%s' % (s, i, c),
+    'cfour-hash': lambda s, i, c: '%s #%d%s' % (s, i, c),
+    'no-blank': lambda s, i, c: '%s%d%s' % (s, i, c),
+    'tabs': lambda s, i, c: '\t%s\t%d\t%s' % (s, i, c.strip()),
+    'no-index': lambda s, i, c: '%s%s' % (s, c),
+}
+# the carbons renamed, to have symbols of two letters; the basis is unchanged
+SYMBOLS = {
+    'as-is': {'C': 'C', 'H': 'H'},
+    'two-letters': {'C': 'Fe', 'H': 'H'},
+    'upper-case': {'C': 'FE', 'H': 'H'},
+}
+
+if os.path.isdir(a.work_dir):
+    shutil.rmtree(a.work_dir)
+os.makedirs(a.work_dir)
+shutil.copy(os.path.join(a.case, 'XDENS'), a.work_dir)
+shutil.copy(os.path.join(a.case, 'integration-gauss', 'gimic.inp'), a.work_dir)
+with open(os.path.join(a.case, 'MOL')) as f:
+    mol = f.read().splitlines()
+
+sys.path.insert(0, a.work_dir)
+shutil.copy(os.path.join(a.binary_dir, 'gimic-prepare'), os.path.join(a.work_dir, 'gimic_prepare.py'))
+import gimic_prepare  # noqa: E402
+
+env = dict(os.environ, OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='1')
+failed = []
+for sname, symbols in SYMBOLS.items():
+    for lname, layout in LAYOUTS.items():
+        name = '%s/%s' % (sname, lname)
+        out, expected, i = [], [], 0
+        for line in mol:
+            m = re.match(r'^ ([A-Z]) 1(\s.*)$', line)
+            if m:
+                i += 1
+                line = layout(symbols[m.group(1)], i, m.group(2))
+                expected.append(symbols[m.group(1)].capitalize())
+            out.append(line)
+        with open(os.path.join(a.work_dir, 'MOL'), 'w') as f:
+            f.write('\n'.join(out) + '\n')
+        r = subprocess.run([os.path.join(a.binary_dir, 'gimic'), 'gimic.inp'], cwd=a.work_dir, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        m = re.search(r'Induced current \(nA/T\)\s*:\s*(\S+)', r.stdout)
+        if not m or abs(float(m.group(1)) - REFERENCE) > 2e-6:
+            failed.append('%s: current %s, expected %.6f' % (name, m.group(1) if m else 'missing', REFERENCE))
+            continue
+        with open(os.path.join(a.work_dir, 'mol.xyz')) as f:
+            got = [l.split()[0] for l in f.read().splitlines()[2:]]
+        if got != expected:
+            failed.append('%s: symbols in mol.xyz %s' % (name, got))
+        atoms = gimic_prepare.read_mol(os.path.join(a.work_dir, 'MOL'))
+        if [x[0] for x in atoms] != expected:
+            failed.append('%s: gimic-prepare reads the symbols %s' % (name, [x[0] for x in atoms]))
+        with open(os.path.join(a.work_dir, 'mol.xyz')) as f:
+            xyz = [[float(v) / 0.52917721 for v in l.split()[1:]] for l in f.read().splitlines()[2:]]
+        if len(atoms) != len(xyz) or any(abs(p - q) > 1e-6 for x, y in zip(atoms, xyz) for p, q in zip(x[1:], y)):
+            failed.append('%s: gimic-prepare reads other coordinates than gimic' % name)
+
+if failed:
+    sys.exit('\n'.join(failed))
+print('%d layouts read correctly' % (len(SYMBOLS) * len(LAYOUTS)))

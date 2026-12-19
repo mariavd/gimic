@@ -15,8 +15,8 @@ need to provide this program with a density matrix in atomic-orbital (AO) basis
 and three (effective) magnetically perturbed AO density matrices in the proper
 format.
 
-Currently ACES2, Turbomole, G09, QChem, FERMION++, and LSDalton can produce these
-matrices.
+Currently ACES2, Turbomole, G09, QChem, FERMION++, LSDalton and PySCF (see
+[tools/pyscf2gimic](tools/pyscf2gimic)) can produce these matrices.
 
 
 ## Example

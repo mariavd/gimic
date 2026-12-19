@@ -19,3 +19,5 @@ GIMIC: gauge-including magnetically induced currents
    scripts.rst
    visualization.rst
    interpretation.rst
+   anapole.rst
+   rotational.rst
