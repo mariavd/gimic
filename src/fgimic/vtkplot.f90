@@ -11,6 +11,33 @@ module vtkplot_module
 
 
 contains
+    ! ImageData maps local grid indices to Cartesian coordinates as
+    ! origin + Direction * (Spacing * index). The vectors are the columns
+    ! of basv, while VTK stores the matrix in row-major order.
+    subroutine image_geometry(grid, origin, step, direction)
+        type(grid_t), intent(in) :: grid
+        real(DP), dimension(3), intent(out) :: origin, step
+        character(*), intent(out) :: direction
+        real(DP), parameter :: identity(3,3) = reshape( &
+            [1.d0,0.d0,0.d0, 0.d0,1.d0,0.d0, 0.d0,0.d0,1.d0], [3,3])
+        integer :: i
+
+        origin = gridpoint(grid,1,1,1)
+        direction = ''
+        if (any(abs(grid%basv-identity) > 1.d-14)) then
+            write(direction,'(a,9es25.16,a)') ' Direction="', transpose(grid%basv), '"'
+        end if
+        do i=1,3
+            if (grid%npts(i) > 1) then
+                step(i) = grid%gdata(i)%pts(2) - grid%gdata(i)%pts(1)
+            else
+                ! No displacement on this axis. Keep the legacy header
+                ! for Cartesian grids and a nonsingular map for tilted planes.
+                step(i) = merge(1.d0, 0.d0, len_trim(direction) > 0)
+            end if
+        end do
+    end subroutine
+
     subroutine write_vtk_imagedata(fname, grid, pdata)
         character(*), intent(in) :: fname
         type(grid_t) :: grid
@@ -18,7 +45,8 @@ contains
 
         integer(I4) :: i,j,k,l, fd
         integer(I4), dimension(3) :: npts
-        real(DP), dimension(3) :: qmin, qmax, step
+        real(DP), dimension(3) :: qmin, step
+        character(256) :: direction
 
         if (.not.settings%vti_ascii) then
             call write_vtk_imagedata_binary(fname, grid, pdata)
@@ -31,15 +59,7 @@ contains
         call get_grid_size(grid, npts(1), npts(2), npts(3))
 
 
-        qmin=gridpoint(grid,1,1,1)
-        qmax=gridpoint(grid,npts(1),npts(2),npts(3))
-!        step=(qmax-qmin)/(npts-1) ! In a 2D plot qmin(3)-qmax(3) = 0 -> dividing it by npts(3) gives a NaN
-        do i=1,3
-           step(i) = qmax(i) - qmin(i)
-           if ( step(i) > 1E-8 ) then    ! floating point numbers cannot be compared as ( step(i) == 0.0 )
-               step(i) = step(i) / ( npts(i) - 1)  ! if ( step(i) != 0 ) divide, else leave it 0
-           end if
-        end do
+        call image_geometry(grid, qmin, step, direction)
 
         write(fd, '(a)') '<?xml version="1.0"?>'
         write(fd, *) '<VTKFile type="ImageData" ', &
@@ -49,7 +69,7 @@ contains
             0, npts(2)-1, &
             0, npts(3)-1, &
             '" Origin="', qmin(1), qmin(2),qmin(3), '" Spacing="', &
-            step(1), step(2), step(3), '">'
+            step(1), step(2), step(3), '"'//trim(direction)//'>'
         write(fd, *) '  <Piece Extent="', &
             0, npts(1)-1, &
             0, npts(2)-1, &
@@ -95,7 +115,8 @@ contains
 
         integer(I4) :: i,j,k,l, fd
         integer(I4), dimension(3) :: npts
-        real(DP), dimension(3) :: qmin, qmax, step
+        real(DP), dimension(3) :: qmin, step
+        character(256) :: direction
         real(DP) :: avg_x, avg_y, avg_z
         real(DP) :: norm
 
@@ -108,15 +129,7 @@ contains
         open(fd, file=trim(fname), form='formatted', status='unknown')
 
         call get_grid_size(grid, npts(1), npts(2), npts(3))
-        qmin=gridpoint(grid,1,1,1)
-        qmax=gridpoint(grid,npts(1),npts(2),npts(3))
-!        step=(qmax-qmin)/(npts-1) ! In a 2D plot qmin(3)-qmax(3) = 0 -> dividing it by npts(3) gives a NaN
-        do i=1,3
-           step(i) = qmax(i) - qmin(i)
-           if ( step(i) > 1E-8 ) then    ! floating point numbers cannot be compared as ( step(i) == 0.0 )
-               step(i) = step(i) / ( npts(i) - 1)  ! if ( step(i) != 0 ) divide, else leave it 0
-           end if
-        end do
+        call image_geometry(grid, qmin, step, direction)
 
         write(fd, '(a)') '<?xml version="1.0"?>'
         write(fd, *) '<VTKFile type="ImageData" ', &
@@ -126,7 +139,7 @@ contains
             0, npts(2)-1, &
             0, npts(3)-1, &
             '" Origin="', qmin(1), qmin(2),qmin(3), '" Spacing="', &
-            step(1), step(2), step(3), '">'
+            step(1), step(2), step(3), '"'//trim(direction)//'>'
         write(fd, *) '  <Piece Extent="', &
             0, npts(1)-1, &
             0, npts(2)-1, &
@@ -251,24 +264,16 @@ contains
         type(grid_t) :: grid
         integer(I4), dimension(3), intent(out) :: npts
 
-        integer(I4) :: i, one
+        integer(I4) :: one
         integer(int8), dimension(4) :: bytes
-        real(DP), dimension(3) :: qmin, qmax, step
+        real(DP), dimension(3) :: qmin, step
+        character(256) :: direction
         character(16) :: byte_order
         character(64) :: extent
-        character(512) :: buf
+        character(768) :: buf
 
         call get_grid_size(grid, npts(1), npts(2), npts(3))
-        qmin=gridpoint(grid,1,1,1)
-        qmax=gridpoint(grid,npts(1),npts(2),npts(3))
-        ! a direction with a single point has spacing 0; the spacing is
-        ! negative if the grid runs towards smaller values
-        do i=1,3
-           step(i) = qmax(i) - qmin(i)
-           if ( abs(step(i)) > 1E-8 ) then
-               step(i) = step(i) / ( npts(i) - 1)
-           end if
-        end do
+        call image_geometry(grid, qmin, step, direction)
 
         one = 1
         bytes = transfer(one, bytes)
@@ -288,7 +293,7 @@ contains
             trim(byte_order) // '" header_type="UInt64">')
         write(buf, '(5a,3es25.16,a,3es25.16,a)') &
             '  <ImageData WholeExtent="', trim(extent), '"', ' ', 'Origin="', &
-            qmin, '" Spacing="', step, '">'
+            qmin, '" Spacing="', step, '"'//trim(direction)//'>'
         call put(fd, trim(buf))
         call put(fd, '    <Piece Extent="' // trim(extent) // '">')
     end subroutine
