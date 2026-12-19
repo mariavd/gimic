@@ -78,9 +78,9 @@ GPU offload
 
 The evaluation of the current tensor (basis functions, density-matrix
 products and contractions) can run on a GPU. There are two
-implementations; the rest of GIMIC is the same for both. The CUDA one has
-been tested on an NVIDIA GH200 (see "Checking a GPU build" below), the
-OpenMP one has not been run on a GPU yet.
+implementations; the rest of GIMIC is the same for both. Both have been
+tested on an NVIDIA GH200, where the CUDA one is much faster (see "GPU
+timings" below): use CUDA on NVIDIA GPUs.
 
 CUDA with cuBLAS, for NVIDIA GPUs. It needs the CUDA toolkit (``nvcc`` and
 cuBLAS) next to the usual compilers, and CMake 3.17 or newer; the Fortran
@@ -101,7 +101,15 @@ installed (Debian/Ubuntu: ``gcc-<version>-offload-nvptx``)::
   $ ./setup --offload
 
 For AMD GPUs pass ``--cmake-options="-DOFFLOAD_TARGET=amdgcn-amdhsa"``
-as well. Other compilers need their offload flags in ``--extra-fc-flags``.
+as well; this has not been tested. Other compilers need their offload flags
+in ``--extra-fc-flags``. With the NVIDIA HPC SDK 26.11::
+
+  $ ./setup --fc=nvfortran --cc=nvc --cxx=nvc++ --offload \
+            --extra-fc-flags="-mp=gpu -gpu=cc90" --extra-cc-flags="-mp"
+
+Do not use version 26.3 of the SDK: in release builds GIMIC then hangs at
+the end of many calculations, on the CPU as well. On CSC's Roihu none of
+the GCC modules (13.4, 14.3, 15.2) has an offload back end.
 
 At run time the environment variable ``GIMIC_OFFLOAD`` selects the path:
 
@@ -133,6 +141,22 @@ It uses the benzene 3D test case, which is too small to show a speed-up.
 A directory with a larger calculation (``gimic.inp`` with ``calc=cdens``
 and ``vti_format=ascii``, and the files the input refers to) can be given
 as second argument.
+
+GPU timings
+^^^^^^^^^^^
+
+Wall times of whole runs for a molecule with 1380 basis functions on one
+node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU. Single runs.
+
+==================================  ===========  ======  ======  ======
+Calculation                         Grid points  CPU     CUDA    OpenMP
+==================================  ===========  ======  ======  ======
+3D grid, spacing 0.5 bohr           224 000      1.9 s   1.1 s   7.9 s
+3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s   2.0 s   31.0 s
+Current profile (slice_thickness)   4.16 10^6    13.3 s  3.6 s   67.6 s
+==================================  ===========  ======  ======  ======
+
+Small molecules such as benzene gain nothing from a GPU.
 
 
 Clusters with containerised conda (CSC Tykky)

@@ -48,7 +48,7 @@ module jtensor_class
     end type
 
     public new_jtensor, del_jtensor, jtensor, get_jvector
-    public ctensor, ctensor_batch, jvector
+    public ctensor, ctensor_batch, jvector, dia_vector
     public jtensor_t, JT_BLOCK
 
     private

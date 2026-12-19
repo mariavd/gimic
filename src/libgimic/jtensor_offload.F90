@@ -39,6 +39,7 @@ module jtensor_offload
     use settings_module
     use basis_class
     use dens_class
+    use jtensor_class, only: dia_vector
     use gtodefs_module
     use teletype_module
 #ifdef HAVE_OPENMP
@@ -72,6 +73,7 @@ module jtensor_offload
 
     ! per-super-block work arrays
     real(DP), allocatable, save :: rr(:,:)                       ! (3,npb) points
+    real(DP), allocatable, save :: dia(:,:)                      ! (3,npb) dia_vector(rr)
     real(DP), allocatable, save :: bf(:,:)                       ! (nv,npb)
     real(DP), allocatable, save :: dr(:,:,:)                     ! (nv,3,npb)
     real(DP), allocatable, save :: db(:,:,:)                     ! (nv,npb,3)
@@ -118,11 +120,11 @@ module jtensor_offload
             integer(c_int) :: ierr
         end function
 
-        function gimic_cuda_block(np, r, nterm, spin, sgn, use_para, use_dia, &
+        function gimic_cuda_block(np, r, dia, nterm, spin, sgn, use_para, use_dia, &
                 ct, rho) bind(C) result(ierr)
             import :: c_int, c_double
             integer(c_int), value :: np, nterm, use_para, use_dia
-            real(c_double), intent(in) :: r(*), sgn(*)
+            real(c_double), intent(in) :: r(*), dia(*), sgn(*)
             integer(c_int), intent(in) :: spin(*)
             real(c_double), intent(out) :: ct(*)
             real(c_double), intent(out), optional :: rho(*)
@@ -271,7 +273,7 @@ contains
             ! block size: about 1.5 GB of work arrays at most
             npb=int(1.5d9/(real(nv,DP)*19.0d0*8.0d0))
             npb=max(64, min(OFFLOAD_NPB, npb))
-            allocate(rr(3,npb), bf(nv,npb), dr(nv,3,npb), db(nv,npb,3), d2m(nv,9,npb))
+            allocate(rr(3,npb), dia(3,npb), bf(nv,npb), dr(nv,3,npb), db(nv,npb,3), d2m(nv,9,npb))
             allocate(denbf(nv,npb), pdbf(nv,npb), dendb(nv,npb), diapam(npb), ct(9,npb))
 
             mem=real(nv,DP)*real(nv,DP)*8.0d0*4.0d0*nspin + real(nv,DP)*19.0d0*8.0d0*npb
@@ -282,7 +284,7 @@ contains
 
             !$omp target enter data map(to: at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, &
             !$omp&  ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, pt) &
-            !$omp&  map(alloc: rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+            !$omp&  map(alloc: rr, dia, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
         end if
         active=.true.
         initialized=.true.
@@ -332,7 +334,7 @@ contains
             backend=0
             return
         end if
-        allocate(rr(3,npb), ct(9,npb))
+        allocate(rr(3,npb), dia(3,npb), ct(9,npb))
 
         devname=transfer(name, devname)
         if (gimic_cuda_emulated() == 0) then
@@ -358,14 +360,14 @@ contains
         if (backend == BACKEND_CUDA) then
             call gimic_cuda_finalize()
             deallocate(at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs)
-            deallocate(pf_xp, pf_ncc, rr, ct)
+            deallocate(pf_xp, pf_ncc, rr, dia, ct)
         else
             !$omp target exit data map(delete: at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, &
             !$omp&  ctr_pf0, ctr_npf, ctr_thrs, pf_xp, pf_ncc, nlm, dmat0, pt, &
-            !$omp&  rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+            !$omp&  rr, dia, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
             deallocate(at_coord, ctr_atom, ctr_l, ctr_ncomp, ctr_pos, ctr_pf0, ctr_npf, ctr_thrs)
             deallocate(pf_xp, pf_ncc, dmat0, pt)
-            deallocate(rr, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
+            deallocate(rr, dia, bf, dr, db, d2m, denbf, pdbf, dendb, diapam, ct)
         end if
         initialized=.false.
         active=.false.
@@ -404,7 +406,8 @@ contains
             n=min(npb, npts-i0+1)
             i1=i0+n-1
             rr(:,1:n)=r(:,i0:i1)
-            !$omp target update to(rr(:,1:n))
+            call dia_vectors(n)
+            !$omp target update to(rr(:,1:n), dia(:,1:n))
             call eval_block(n)
             select case (op)
                 case ('alpha')
@@ -450,6 +453,18 @@ contains
         end do
     end subroutine
 
+    ! the vector of the diamagnetic term at the points of the block: r/2 for
+    ! a uniform field, r_K/r_K^3 for the magnetic moment of a nucleus
+    subroutine dia_vectors(n)
+        integer(I4), intent(in) :: n
+
+        integer(I4) :: ip
+
+        do ip=1,n
+            dia(:,ip)=dia_vector(rr(:,ip))
+        end do
+    end subroutine
+
     ! ctensor_offload for the CUDA back end: the spin case becomes a list
     ! of spins and signs, summed on the device
     subroutine ctensor_cuda(r, j, op, rho)
@@ -490,10 +505,11 @@ contains
             n=min(npb, npts-i0+1)
             i1=i0+n-1
             rr(:,1:n)=r(:,i0:i1)
+            call dia_vectors(n)
             if (present(rho)) then
-                ierr=gimic_cuda_block(n, rr, nterm, spin, sgn, ipara, idia, ct, rho(i0:i1))
+                ierr=gimic_cuda_block(n, rr, dia, nterm, spin, sgn, ipara, idia, ct, rho(i0:i1))
             else
-                ierr=gimic_cuda_block(n, rr, nterm, spin, sgn, ipara, idia, ct)
+                ierr=gimic_cuda_block(n, rr, dia, nterm, spin, sgn, ipara, idia, ct)
             end if
             if (ierr /= 0) then
                 call msg_error('ctensor_offload(): ' // trim(cuda_error()))
@@ -759,9 +775,9 @@ contains
         ! diamagnetic contribution, off-diagonal only (see contract_batch)
         !$omp target teams distribute parallel do private(dp1,dp2,dp3)
         do ip=1,np
-            dp1=diapam(ip)*DP50*rr(1,ip)
-            dp2=diapam(ip)*DP50*rr(2,ip)
-            dp3=diapam(ip)*DP50*rr(3,ip)
+            dp1=diapam(ip)*dia(1,ip)
+            dp2=diapam(ip)*dia(2,ip)
+            dp3=diapam(ip)*dia(3,ip)
             if (.not.use_para) ct(1:9,ip)=D0
             if (.not.use_dia) then
                 dp1=D0

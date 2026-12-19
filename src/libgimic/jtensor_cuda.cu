@@ -65,6 +65,7 @@ typedef struct {
     const int *nlm;          /* (3,GIMIC_MAXCOMP,0:GIMIC_MAX_L) Cartesian powers */
     /* block arrays */
     const double *rr;        /* (3,ld) points */
+    const double *dia;       /* (3,ld) dia_vector of the points, see jtensor.F90 */
     unsigned char *scr;      /* (ld,nctr) 1 if the shell is screened at the point */
     double *bf;              /* (ld,nv) phi */
     double *dr;              /* (ld,nv,3) g */
@@ -238,9 +239,9 @@ KERNEL_FN void reduce_point(const gimic_dev_t *g, int ip, double sgn,
     }
     if (use_dia) {
         /* the diamagnetic part only contributes off the diagonal */
-        const double d1 = diapam*0.5*x;
-        const double d2 = diapam*0.5*y;
-        const double d3 = diapam*0.5*z;
+        const double d1 = diapam*g->dia[3*ip];
+        const double d2 = diapam*g->dia[3*ip + 1];
+        const double d3 = diapam*g->dia[3*ip + 2];
 
         ppd[3] += d3;
         ppd[6] -= d2;
@@ -523,6 +524,7 @@ void gimic_cuda_finalize(void)
     dev_free((void *)dev.z);
     dev_free((void *)dev.ct);
     dev_free((void *)dev.rho);
+    dev_free((void *)dev.dia);
     dev_free(dmat);
     dev_free(pmat);
     memset(&dev, 0, sizeof dev);
@@ -562,8 +564,8 @@ int gimic_cuda_init(int device, int nv, int natoms, int nctr, int npf,
 {
     const size_t n2 = (size_t)nv*(size_t)nv;
     const size_t fixed = n2*8*4*(size_t)nspin_in;
-    /* block arrays, per point: bf, dr, y0, z, with GIAOs w; scr, rr, ct, rho */
-    const size_t per_point = (size_t)nv*8*(giao ? 11 : 8) + (size_t)nctr + 104;
+    /* block arrays, per point: bf, dr, y0, z, with GIAOs w; scr, rr, dia, ct, rho */
+    const size_t per_point = (size_t)nv*8*(giao ? 11 : 8) + (size_t)nctr + 128;
     double budget;
     int failed = 0;
     int i;
@@ -653,6 +655,7 @@ int gimic_cuda_init(int device, int nv, int natoms, int nctr, int npf,
     pmat = (double *)p;
 
     NEW(rr, const double *, 8*3*(size_t)npb);
+    NEW(dia, const double *, 8*3*(size_t)npb);
     NEW(scr, unsigned char *, (size_t)npb*(size_t)nctr);
     NEW(bf, double *, 8*(size_t)npb*nv);
     NEW(dr, double *, 8*(size_t)npb*nv*3);
@@ -675,14 +678,15 @@ int gimic_cuda_init(int device, int nv, int natoms, int nctr, int npf,
 }
 
 /*
- * Tensors ct(9,np) at the points r(3,np), np <= npb:
+ * Tensors ct(9,np) at the points r(3,np), np <= npb; dia(3,np) is the
+ * vector that gives the diamagnetic current times the density:
  *   ct = sum over the nterm terms of sgn[i] times the tensor of spin
  *   spin[i] (1 = alpha, 2 = beta), and, unless rho is NULL, rho(np) = the
  *   same sum of the electron densities.
  * Returns 0, or 1 after a failure.
  */
-int gimic_cuda_block(int np, const double *r, int nterm, const int *spin,
-                     const double *sgn, int use_para, int use_dia, double *ct,
+int gimic_cuda_block(int np, const double *r, const double *dia, int nterm,
+                     const int *spin, const double *sgn, int use_para, int use_dia, double *ct,
                      double *rho)
 {
     const size_t nv = (size_t)dev.nv;
@@ -701,6 +705,7 @@ int gimic_cuda_block(int np, const double *r, int nterm, const int *spin,
     }
 
     if (dev_put((void *)dev.rr, r, 8*3*(size_t)np)) return 1;
+    if (dev_put((void *)dev.dia, dia, 8*3*(size_t)np)) return 1;
     if (run_eval(&dev, np)) return 1;
 
     for (i = 0; i < nterm; i++) {
