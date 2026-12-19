@@ -119,12 +119,13 @@ module jtensor_offload
         end function
 
         function gimic_cuda_block(np, r, nterm, spin, sgn, use_para, use_dia, &
-                ct) bind(C) result(ierr)
+                ct, rho) bind(C) result(ierr)
             import :: c_int, c_double
             integer(c_int), value :: np, nterm, use_para, use_dia
             real(c_double), intent(in) :: r(*), sgn(*)
             integer(c_int), intent(in) :: spin(*)
             real(c_double), intent(out) :: ct(*)
+            real(c_double), intent(out), optional :: rho(*)
             integer(c_int) :: ierr
         end function
     end interface
@@ -372,12 +373,14 @@ contains
     end subroutine
 
 !
-! Same as ctensor_batch: r(3,npts) -> j(9,npts) for the spin case op.
+! Same as ctensor_batch: r(3,npts) -> j(9,npts) for the spin case op, and
+! the electron density rho(npts).
 !
-    subroutine ctensor_offload(r, j, op)
+    subroutine ctensor_offload(r, j, op, rho)
         real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(out) :: j
         character(*), intent(in) :: op
+        real(DP), dimension(:), intent(out), optional :: rho
 
         integer(I4) :: i0, i1, n, npts
 
@@ -392,7 +395,7 @@ contains
         end if
 
         if (backend == BACKEND_CUDA) then
-            call ctensor_cuda(r, j, op)
+            call ctensor_cuda(r, j, op, rho)
             return
         end if
 
@@ -407,27 +410,39 @@ contains
                 case ('alpha')
                     call contract_block(n, 1)
                     !$omp target update from(ct(:,1:n))
+                    !$omp target update from(diapam(1:n)) if(present(rho))
                     j(:,i0:i1)=ct(:,1:n)
+                    if (present(rho)) rho(i0:i1)=diapam(1:n)
                 case ('beta')
                     call contract_block(n, 2)
                     !$omp target update from(ct(:,1:n))
+                    !$omp target update from(diapam(1:n)) if(present(rho))
                     j(:,i0:i1)=ct(:,1:n)
+                    if (present(rho)) rho(i0:i1)=diapam(1:n)
                 case ('total')
                     call contract_block(n, 1)
                     !$omp target update from(ct(:,1:n))
+                    !$omp target update from(diapam(1:n)) if(present(rho))
                     j(:,i0:i1)=ct(:,1:n)
+                    if (present(rho)) rho(i0:i1)=diapam(1:n)
                     if (settings%is_uhf) then
                         call contract_block(n, 2)
                         !$omp target update from(ct(:,1:n))
+                    !$omp target update from(diapam(1:n)) if(present(rho))
                         j(:,i0:i1)=j(:,i0:i1)+ct(:,1:n)
+                        if (present(rho)) rho(i0:i1)=rho(i0:i1)+diapam(1:n)
                     end if
                 case ('spindens')
                     call contract_block(n, 1)
                     !$omp target update from(ct(:,1:n))
+                    !$omp target update from(diapam(1:n)) if(present(rho))
                     j(:,i0:i1)=ct(:,1:n)
+                    if (present(rho)) rho(i0:i1)=diapam(1:n)
                     call contract_block(n, 2)
                     !$omp target update from(ct(:,1:n))
+                    !$omp target update from(diapam(1:n)) if(present(rho))
                     j(:,i0:i1)=j(:,i0:i1)-ct(:,1:n)
+                    if (present(rho)) rho(i0:i1)=rho(i0:i1)-diapam(1:n)
                 case default
                     call msg_error('ctensor_offload(): unknown spin case ' // trim(op))
                     stop
@@ -437,10 +452,11 @@ contains
 
     ! ctensor_offload for the CUDA back end: the spin case becomes a list
     ! of spins and signs, summed on the device
-    subroutine ctensor_cuda(r, j, op)
+    subroutine ctensor_cuda(r, j, op, rho)
         real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(out) :: j
         character(*), intent(in) :: op
+        real(DP), dimension(:), intent(out), optional :: rho
 
         integer(I4) :: i0, i1, n, npts, nterm, ierr, ipara, idia
         integer(I4) :: spin(2)
@@ -474,7 +490,11 @@ contains
             n=min(npb, npts-i0+1)
             i1=i0+n-1
             rr(:,1:n)=r(:,i0:i1)
-            ierr=gimic_cuda_block(n, rr, nterm, spin, sgn, ipara, idia, ct)
+            if (present(rho)) then
+                ierr=gimic_cuda_block(n, rr, nterm, spin, sgn, ipara, idia, ct, rho(i0:i1))
+            else
+                ierr=gimic_cuda_block(n, rr, nterm, spin, sgn, ipara, idia, ct)
+            end if
             if (ierr /= 0) then
                 call msg_error('ctensor_offload(): ' // trim(cuda_error()))
                 stop 1

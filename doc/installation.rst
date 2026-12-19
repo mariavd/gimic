@@ -78,8 +78,9 @@ GPU offload
 
 The evaluation of the current tensor (basis functions, density-matrix
 products and contractions) can run on a GPU. There are two
-implementations; the rest of GIMIC is the same for both, and neither has
-been run on a GPU yet (see "Checking a GPU build" below).
+implementations; the rest of GIMIC is the same for both. The CUDA one has
+been tested on an NVIDIA GH200 (see "Checking a GPU build" below), the
+OpenMP one has not been run on a GPU yet.
 
 CUDA with cuBLAS, for NVIDIA GPUs. It needs the CUDA toolkit (``nvcc`` and
 cuBLAS) next to the usual compilers, and CMake 3.17 or newer; the Fortran

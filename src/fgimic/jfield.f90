@@ -153,7 +153,11 @@ contains
                 call get_grid_index(this%grid, n, i, j, k)
                 coords(:,n-lo+1) = gridpoint(this%grid, i, j, k)
             end do
-            call ctensor_offload(coords, tens(:,1:npts), spincase)
+            if (want_rho) then
+                call ctensor_offload(coords, tens(:,1:npts), spincase, this%rho(lo:hi))
+            else
+                call ctensor_offload(coords, tens(:,1:npts), spincase)
+            end if
             deallocate(coords)
         else
 

@@ -72,6 +72,7 @@ typedef struct {
     const double *w;         /* (ld,nv,3) D^T g_m, GIAO only */
     const double *z;         /* (ld,nv,3) P_b^T phi */
     double *ct;              /* (9,ld) tensors */
+    double *rho;             /* (ld) electron density */
 } gimic_dev_t;
 
 /*
@@ -145,7 +146,8 @@ KERNEL_FN void eval_shell(const gimic_dev_t *g, int ip, int c)
 /*
  * Tensor of one spin at point ip, times sgn, stored in ct(:,ip) or, with
  * accumulate, added to it (contract_batch in jtensor.F90). ct(m+3*(b-1))
- * is the component with derivative m and magnetic field b.
+ * is the component with derivative m and magnetic field b. The electron
+ * density of the spin goes to rho(ip) in the same way.
  */
 KERNEL_FN void reduce_point(const gimic_dev_t *g, int ip, double sgn,
                             int accumulate, int use_para, int use_dia)
@@ -253,6 +255,11 @@ KERNEL_FN void reduce_point(const gimic_dev_t *g, int ip, double sgn,
         } else {
             g->ct[9*(size_t)ip + k] = sgn*ppd[k];
         }
+    }
+    if (accumulate) {
+        g->rho[ip] += sgn*diapam;
+    } else {
+        g->rho[ip] = sgn*diapam;
     }
 }
 
@@ -515,6 +522,7 @@ void gimic_cuda_finalize(void)
     dev_free((void *)dev.w);
     dev_free((void *)dev.z);
     dev_free((void *)dev.ct);
+    dev_free((void *)dev.rho);
     dev_free(dmat);
     dev_free(pmat);
     memset(&dev, 0, sizeof dev);
@@ -554,8 +562,8 @@ int gimic_cuda_init(int device, int nv, int natoms, int nctr, int npf,
 {
     const size_t n2 = (size_t)nv*(size_t)nv;
     const size_t fixed = n2*8*4*(size_t)nspin_in;
-    /* block arrays, per point: bf, dr, y0, z, with GIAOs w; scr, rr, ct */
-    const size_t per_point = (size_t)nv*8*(giao ? 11 : 8) + (size_t)nctr + 96;
+    /* block arrays, per point: bf, dr, y0, z, with GIAOs w; scr, rr, ct, rho */
+    const size_t per_point = (size_t)nv*8*(giao ? 11 : 8) + (size_t)nctr + 104;
     double budget;
     int failed = 0;
     int i;
@@ -652,6 +660,7 @@ int gimic_cuda_init(int device, int nv, int natoms, int nctr, int npf,
     if (giao) NEW(w, const double *, 8*(size_t)npb*nv*3);
     NEW(z, const double *, 8*(size_t)npb*nv*3);
     NEW(ct, double *, 8*9*(size_t)npb);
+    NEW(rho, double *, 8*(size_t)npb);
 
     if (failed) {
         /* keep the reason: finalize does not touch errmsg */
@@ -668,11 +677,13 @@ int gimic_cuda_init(int device, int nv, int natoms, int nctr, int npf,
 /*
  * Tensors ct(9,np) at the points r(3,np), np <= npb:
  *   ct = sum over the nterm terms of sgn[i] times the tensor of spin
- *   spin[i] (1 = alpha, 2 = beta).
+ *   spin[i] (1 = alpha, 2 = beta), and, unless rho is NULL, rho(np) = the
+ *   same sum of the electron densities.
  * Returns 0, or 1 after a failure.
  */
 int gimic_cuda_block(int np, const double *r, int nterm, const int *spin,
-                     const double *sgn, int use_para, int use_dia, double *ct)
+                     const double *sgn, int use_para, int use_dia, double *ct,
+                     double *rho)
 {
     const size_t nv = (size_t)dev.nv;
     const size_t mat = (size_t)dev.ld*nv; /* one block array of a matrix */
@@ -715,7 +726,9 @@ int gimic_cuda_block(int np, const double *r, int nterm, const int *spin,
         if (run_reduce(&dev, np, sgn[i], i > 0, use_para, use_dia)) return 1;
     }
 
-    return dev_get(ct, dev.ct, 8*9*(size_t)np);
+    if (dev_get(ct, dev.ct, 8*9*(size_t)np)) return 1;
+    if (rho && dev_get(rho, dev.rho, 8*(size_t)np)) return 1;
+    return 0;
 }
 
 #ifdef __cplusplus
