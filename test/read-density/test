@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""
+Reading XDENS: the same numbers must come out of every layout of the file.
+
+XDENS is read in parallel if it has one number per line, and with Fortran's
+list-directed read otherwise. Runs the 2D benzene case, with 1 and 4 threads,
+on the file as it is and on rewritten copies, and requires:
+  * jvec.vti to be byte for byte the same for all of them:
+      - padded:   D exponents, blank lines, trailing blanks, tabs and CR line
+                  ends, no line end after the last number; larger than the
+                  16 MB that are read at a time;
+      - extra:    a second number on some lines, which is ignored;
+      - repeat:   r*c repeat counts, which only Fortran understands;
+  * a file that ends too early, or that holds text, to stop the run.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CASE = os.path.join(HERE, '..', 'benzene')
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def gimic(args, name, xdens, threads):
+    """Run the case; return the exit status and jvec.vti (None if missing)."""
+    work = os.path.join(args.work_dir, '{0}-{1}'.format(name, threads))
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    shutil.copy(os.path.join(CASE, 'MOL'), os.path.join(work, 'MOL'))
+    with open(os.path.join(work, 'XDENS'), 'wb') as f:
+        f.write(xdens.encode('ascii'))
+    with open(os.path.join(CASE, '2d', 'gimic.inp')) as f:
+        inp = re.sub(r'(?m)^\s*vti_format\s*=.*$', '', f.read())
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(inp)
+    env = dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_DYNAMIC='false',
+               OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'output'), 'w') as out:
+        rc = subprocess.call([os.path.join(args.binary_dir, 'gimic'), 'gimic.inp'],
+                             cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
+    os.remove(os.path.join(work, 'XDENS'))
+    path = os.path.join(work, 'jvec.vti')
+    if not os.path.isfile(path):
+        return rc, None
+    with open(path, 'rb') as f:
+        return rc, f.read()
+
+
+def padded(nums):
+    ends = (' '*60 + '\r\n', '\t' + ' '*55 + '\n', ' '*60 + '\n \t\n\n')
+    out = []
+    for i, x in enumerate(nums):
+        out.append('  ' + x.replace('E', 'Dd'[i % 2]) + ends[i % 3])
+    return ''.join(out).rstrip()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--binary-dir', required=True)
+    p.add_argument('--work-dir', required=True)
+    args = p.parse_args()
+    args.binary_dir = os.path.abspath(args.binary_dir)
+    args.work_dir = os.path.abspath(args.work_dir)
+
+    with open(os.path.join(CASE, 'XDENS')) as f:
+        text = f.read()
+    nums = text.split()
+    extra = [x + ' 9.0' if i % 1000 == 7 else x for i, x in enumerate(nums)]
+    repeat = ['1*' + x if i % 1000 == 7 else x for i, x in enumerate(nums)]
+    good = {'padded': padded(nums),
+            'extra': '\n'.join(extra) + '\n',
+            'repeat': '\n'.join(repeat) + '\n'}
+    if len(good['padded']) <= 16*1024*1024:
+        fail('the padded file is too small to be read in several blocks')
+
+    rc, ref = gimic(args, 'reference', text, 1)
+    if rc != 0 or ref is None:
+        fail('gimic failed on the original XDENS')
+    if gimic(args, 'reference', text, 4) != (0, ref):
+        fail('original XDENS: 4 threads differ from 1')
+    for name in sorted(good):
+        for threads in (1, 4):
+            if gimic(args, name, good[name], threads) != (0, ref):
+                fail('{0}, {1} threads: differs from the original XDENS'.format(name, threads))
+            print('{0}, {1} threads: identical'.format(name, threads))
+
+    bad = {'short': '\n'.join(nums[:-5]) + '\n',
+           'text': '\n'.join(nums[:500] + ['oops'] + nums[501:]) + '\n'}
+    for name in sorted(bad):
+        rc, vti = gimic(args, name, bad[name], 4)
+        if rc == 0 or vti is not None:
+            fail('{0}: exit status {1}, expected the run to stop'.format(name, rc))
+        print('{0}: stopped'.format(name))
+    print('PASSED')
+
+
+if __name__ == '__main__':
+    main()
