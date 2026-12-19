@@ -558,7 +558,8 @@ vanishes, or when it circulates in a plane that contains the magnetic field.
 
 Following streamlines is much more expensive than calculating the current
 density itself: expect of the order of a thousand evaluations of the current
-density for every streamline.
+density for every streamline. A GPU shortens this a lot: a CUDA build follows
+the streamlines on the GPU, see the GPU section of the installation chapter.
 
 With ``calc=cdens`` not every grid point is followed. A streamline that has
 been classified gives its label to the grid points it passes within a given
@@ -570,6 +571,13 @@ borders between diatropic and paratropic regions, where a point and the
 streamline next to it can belong to different vortices. Set ``capture=0`` to
 follow every grid point. The integration (``calc=integral``) always follows
 every quadrature point.
+
+The error of the capture depends on the molecule and on the spacing. For a
+molecule of 92 boron atoms and a spacing of 0.5 bohr, 8 % of the grid points
+got another label than with ``capture=0``. Which points these are is also
+sensitive to rounding: a CPU and a GPU run of that molecule differed in 1.2 %
+of the labels with ``capture=0.5``, and with ``capture=0`` only in 26 of
+232 000 points, where the current was below 1e-7 au.
 
 Limitations:
 

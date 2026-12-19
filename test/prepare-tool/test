@@ -138,6 +138,15 @@ compile(pv, 'paraview_profile_1.2.py', 'exec')
 if "'3D', 'jvec.vti'" not in pv or 'mol-bohr.cml' not in pv:
     sys.exit('the ParaView script does not look for 3D/jvec.vti and mol-bohr.cml')
 print('gimic-prepare --mode 3d: %d grid points, jvec.vti and mol-bohr.cml written' % npts)
+# --tropicity in 3D: the keyword is in the input, the split files are written
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', '3d', '--margin', '3', '--spacing', '1.5',
+       '--tropicity', '--suffix', 'tropicity', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode != 0:
+    sys.exit(r.stdout + 'gimic-prepare --mode 3d --tropicity failed')
+for n in ('jvec_dia.vti', 'jvec_para.vti', 'jvec_undef.vti', 'tropicity.vti'):
+    if not os.path.exists(os.path.join(a.work_dir, '3D_tropicity', n)):
+        sys.exit('gimic-prepare --mode 3d --tropicity: %s was not written' % n)
 
 # --mode shielding: the numgrid grid, the mesh, shieldings of two nuclei and
 # the magnetizability, one binary .vtu per nucleus. Needs numgrid and SciPy.

@@ -938,6 +938,7 @@ Advanced {{
 
 Essential {{
     acid=off
+    tropicity={tropicity}
 }}
 """
 
@@ -1024,6 +1025,9 @@ def main_3d(args, ask, atoms, rec):
     """the current density on a grid in a box around the molecule"""
     natoms = len(atoms)
     p = {'mode': '3d', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+    p['tropicity'] = args.tropicity or bool(rec and rec.get('tropicity'))
+    if p['tropicity'] and p['openshell']:
+        sys.exit('--tropicity is not available for open-shell molecules')
     p['nucleus'] = nucleus_setting(args, rec, natoms)
     if p['nucleus']:
         if p['openshell']:
@@ -1104,6 +1108,7 @@ def main_3d(args, ask, atoms, rec):
 
     text = INPUT_3D.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
                            openshell='true' if p['openshell'] else 'false',
+                           tropicity='on' if p['tropicity'] else 'off',
                            bx=B[0], by=B[1], bz=B[2], s=p['spacing'],
                            ox=p['origin'][0], oy=p['origin'][1], oz=p['origin'][2],
                            lx=p['lengths'][0], ly=p['lengths'][1], lz=p['lengths'][2])
@@ -1133,6 +1138,9 @@ def main_3d(args, ask, atoms, rec):
     nfiles = 4 if p['openshell'] else 1
     print('  jvec.vti will be about %s%s' % (size_string(16.0 * npts),
                                              ' (and as much for each of the alpha, beta and spin-density files)' if nfiles > 1 else ''))
+    if p['tropicity']:
+        print('  --tropicity: also jvec_dia.vti, jvec_para.vti and jvec_undef.vti (as large as jvec.vti) and tropicity.vti.')
+        print('  Following the streamlines takes much longer than the estimate above, which is for jvec.vti alone')
     print('  The box and the molecule are in %s/grid.xyz, the molecule for ParaView in %s/mol-bohr.cml (bohr)' % (dirname, dirname))
 
     p['dirname'] = dirname
@@ -1890,7 +1898,8 @@ def parse_args():
     ap.add_argument('--openshell', action='store_true', help='open-shell density')
     ap.add_argument('--tropicity', action='store_true',
                     help='also split the current into its diatropic and paratropic parts by following the streamline '
-                         'through every grid point (tropicity_profile.dat); much slower, closed-shell only')
+                         'through every grid point (tropicity_profile.dat; 3d: jvec_dia.vti, jvec_para.vti, '
+                         'jvec_undef.vti and tropicity.vti); much slower, closed-shell only')
     ap.add_argument('--suffix', default='', help='suffix for the directory name')
     ap.add_argument('--threads', type=int, help='OpenMP threads [all cores]')
     ap.add_argument('--slurm', action='store_true', help='write a SLURM job script instead of running')

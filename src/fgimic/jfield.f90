@@ -616,40 +616,60 @@ contains
 
             if (nseed > 0) then
                 nblk=(nseed+JT_BLOCK-1)/JT_BLOCK
+                if (offload_streamlines()) nblk=1
                 allocate(caps(nblk))
-                !$omp parallel default(none) &
-                !$omp private(jt,coords,ib,m,nn,ip,i,j,k) &
-                !$omp shared(this,mol,xdens,seed,slab,caps,nseed,nblk) &
-                !$omp shared(capture,radius)
-                call new_jtensor(jt, mol, xdens)
-                allocate(coords(3,JT_BLOCK))
-                ! streamlines differ a lot in length: hand the blocks out
-                ! dynamically
-                !$omp do schedule(dynamic)
-                do ib=1,nblk
-                    m=(ib-1)*JT_BLOCK
-                    nn=min(JT_BLOCK, nseed-m)
-                    do ip=1,nn
-                        call get_grid_index(this%grid, seed(m+ip), i, j, k)
+                if (offload_streamlines()) then
+                    allocate(coords(3,nseed))
+                    do ip=1,nseed
+                        call get_grid_index(this%grid, seed(ip), i, j, k)
                         coords(:,ip)=gridpoint(this%grid, i, j, k)
                     end do
                     if (capture) then
-                        caps(ib)%origin=gridpoint(this%grid, 1, 1, 1)
-                        caps(ib)%basv=this%grid%basv
-                        caps(ib)%step=this%grid%step
-                        caps(ib)%npts=this%grid%npts
-                        caps(ib)%radius=radius
-                        call tropicity_batch(jt, coords(:,1:nn), this%b, &
-                            'total', slab(m+1:m+nn), caps(ib))
+                        caps(1)%origin=gridpoint(this%grid, 1, 1, 1)
+                        caps(1)%basv=this%grid%basv
+                        caps(1)%step=this%grid%step
+                        caps(1)%npts=this%grid%npts
+                        caps(1)%radius=radius
+                        call tropicity_offload(coords, this%b, slab(1:nseed), caps(1))
                     else
-                        call tropicity_batch(jt, coords(:,1:nn), this%b, &
-                            'total', slab(m+1:m+nn))
+                        call tropicity_offload(coords, this%b, slab(1:nseed))
                     end if
-                end do
-                !$omp end do
-                deallocate(coords)
-                call del_jtensor(jt)
-                !$omp end parallel
+                    deallocate(coords)
+                else
+                    !$omp parallel default(none) &
+                    !$omp private(jt,coords,ib,m,nn,ip,i,j,k) &
+                    !$omp shared(this,mol,xdens,seed,slab,caps,nseed,nblk) &
+                    !$omp shared(capture,radius)
+                    call new_jtensor(jt, mol, xdens)
+                    allocate(coords(3,JT_BLOCK))
+                    ! streamlines differ a lot in length: hand the blocks out
+                    ! dynamically
+                    !$omp do schedule(dynamic)
+                    do ib=1,nblk
+                        m=(ib-1)*JT_BLOCK
+                        nn=min(JT_BLOCK, nseed-m)
+                        do ip=1,nn
+                            call get_grid_index(this%grid, seed(m+ip), i, j, k)
+                            coords(:,ip)=gridpoint(this%grid, i, j, k)
+                        end do
+                        if (capture) then
+                            caps(ib)%origin=gridpoint(this%grid, 1, 1, 1)
+                            caps(ib)%basv=this%grid%basv
+                            caps(ib)%step=this%grid%step
+                            caps(ib)%npts=this%grid%npts
+                            caps(ib)%radius=radius
+                            call tropicity_batch(jt, coords(:,1:nn), this%b, &
+                                'total', slab(m+1:m+nn), caps(ib))
+                        else
+                            call tropicity_batch(jt, coords(:,1:nn), this%b, &
+                                'total', slab(m+1:m+nn))
+                        end if
+                    end do
+                    !$omp end do
+                    deallocate(coords)
+                    call del_jtensor(jt)
+                    !$omp end parallel
+                end if
 
                 ! the starting points keep the label of their own streamline
                 do m=1,nseed

@@ -24,6 +24,11 @@
 ! its label to every grid point it passes (capture_t), so that only a small
 ! part of the grid points has to be followed.
 !
+! On a GPU (tropicity_offload) the current density is evaluated on the
+! device for a large number of streamlines at a time, and the integration
+! itself runs here, with OpenMP over the streamlines. A streamline that is
+! finished is replaced by the next one, so that the blocks stay full.
+!
 ! Convention: a diatropic current circulates in the right-handed sense
 ! around the magnetic field (A > 0), i.e. clockwise when looking along the
 ! field, and a paratropic current in the left-handed sense (A < 0). This is
@@ -34,7 +39,9 @@ module tropicity_module
     use globals_module
     use settings_module
     use jtensor_class
+    use jtensor_offload
     use teletype_module
+    use, intrinsic :: iso_fortran_env, only: error_unit
     implicit none
 
     integer(I4), parameter :: TROP_UNDEF = 0
@@ -72,17 +79,12 @@ module tropicity_module
         integer(I4), dimension(:), allocatable :: node, lab
     end type
 
-    public tropicity_batch, tropicity_summary, capture_t
+    public tropicity_batch, tropicity_offload, tropicity_summary, capture_t
     public TROP_UNDEF, TROP_DIA, TROP_PARA
     private
 
 contains
     ! Classify the points r0(3,n). jt must be private to the calling thread.
-    !
-    ! All streamlines of the batch are advanced together, so that the
-    ! current density is evaluated for many points at a time. Each has its
-    ! own step, chosen by the embedded Dormand-Prince 5(4) pair to keep the
-    ! estimated error of a step below settings%trop_accuracy.
     !
     ! With cap, the grid points that a classified streamline passes are
     ! returned in cap together with its label.
@@ -92,6 +94,37 @@ contains
         real(DP), dimension(3), intent(in) :: bb
         character(*), intent(in) :: spin
         integer(I4), dimension(:), intent(out) :: label
+        type(capture_t), intent(inout), optional :: cap
+
+        call trace(r0, bb, label, size(r0,2), spin, jt=jt, cap=cap)
+    end subroutine
+
+    ! The same on the GPU, for any number of points and the total current
+    ! of a closed-shell molecule. Not to be called from a parallel region.
+    subroutine tropicity_offload(r0, bb, label, cap)
+        real(DP), dimension(:,:), intent(in) :: r0
+        real(DP), dimension(3), intent(in) :: bb
+        integer(I4), dimension(:), intent(out) :: label
+        type(capture_t), intent(inout), optional :: cap
+
+        call offload_set_field(bb)
+        call trace(r0, bb, label, offload_block(), 'total', cap=cap)
+    end subroutine
+
+    ! Follow the streamlines through the points r0(3,n), at most nact at a
+    ! time, with the current density from jt or, without jt, from the GPU.
+    !
+    ! The streamlines are advanced together, so that the current density is
+    ! evaluated for many points at a time. Each has its own step, chosen by
+    ! the embedded Dormand-Prince 5(4) pair to keep the estimated error of a
+    ! step below settings%trop_accuracy.
+    subroutine trace(r0, bb, label, nact, spin, jt, cap)
+        real(DP), dimension(:,:), intent(in) :: r0
+        real(DP), dimension(3), intent(in) :: bb
+        integer(I4), dimension(:), intent(out) :: label
+        integer(I4), intent(in) :: nact
+        character(*), intent(in) :: spin
+        type(jtensor_t), optional :: jt
         type(capture_t), intent(inout), optional :: cap
 
         ! Dormand-Prince coefficients
@@ -108,24 +141,33 @@ contains
         real(DP), parameter :: E1=71.d0/57600.d0, E3=-71.d0/16695.d0, &
             E4=71.d0/1920.d0, E5=-17253.d0/339200.d0, E6=22.d0/525.d0, &
             E7=-1.d0/40.d0
+        ! a step of the integration is never longer than this times h
+        real(DP), parameter :: BSUM=1.7d0
 
-        integer(I4) :: n, na, ia, ip, iter, st, m, ns, node, nv
-        logical :: capture
-        integer(I4), dimension(:), allocatable :: nvis
+        integer(I4) :: n, na, nmax, next, ia, ip, nfree, nsmax, ndone, nreport
+        logical :: capture, gpu
+        ! Streamline ip of the active ones starts at r0(:,idx(ip)) and has
+        ! made age(ip) steps. The grid points it has passed are
+        ! vis(1:nvis(m),m), m=slot(ip).
+        integer(I4), dimension(:), allocatable :: idx, age, slot, nvis, free
         integer(I4), dimension(:,:), allocatable :: vis, vtmp
-        real(DP) :: hmax, hmin, tol, etol, maxlen, d, pn, err, hh
-        real(DP), dimension(3) :: b, dr, rel, p, q
-        logical :: done, stuck
-        integer(I4), dimension(:), allocatable :: idx
+        real(DP) :: hmax, hmin, tol, etol, maxlen
+        real(DP), dimension(3) :: b
         real(DP), dimension(:), allocatable :: area, turn, h, plen
-        logical, dimension(:), allocatable :: away, hasp
+        logical, dimension(:), allocatable :: away, hasp, done
         real(DP), dimension(:,:), allocatable :: r, rs, pold, tt
         real(DP), dimension(:,:,:), allocatable :: k
+        ! what streamline i has put into cap, and the step it ended in
+        integer(I4), dimension(:), allocatable :: first, many, last
+        integer(8) :: t0, t1, rate
 
         n=size(r0,2)
         label=TROP_UNDEF
+        if (present(cap)) cap%n=0
         if (n < 1) return
 
+        gpu=.not.present(jt)
+        nmax=min(n, nact)
         hmax=settings%trop_step
         hmin=HMIN_FAC*hmax
         tol=settings%trop_tol
@@ -133,195 +175,194 @@ contains
         maxlen=settings%trop_length
         b=bb/sqrt(sum(bb**2))
 
-        allocate(idx(n), area(n), turn(n), h(n), plen(n), away(n), hasp(n))
-        allocate(r(3,n), rs(3,n), pold(3,n), tt(9,n), k(3,7,n))
+        allocate(idx(nmax), age(nmax), area(nmax), turn(nmax), h(nmax))
+        allocate(plen(nmax), away(nmax), hasp(nmax), done(nmax))
+        allocate(r(3,nmax), rs(3,nmax), pold(3,nmax), k(3,7,nmax))
+        if (gpu) then
+            allocate(tt(3,nmax))
+        else
+            allocate(tt(9,nmax))
+        end if
 
         capture=present(cap)
         if (capture) then
-            cap%n=0
             if (.not.allocated(cap%node)) allocate(cap%node(1024), cap%lab(1024))
-            allocate(nvis(n), vis(256,n))
-            nvis=0
+            allocate(slot(nmax), nvis(nmax), free(nmax), vis(256,nmax))
+            do ip=1,nmax
+                slot(ip)=ip
+            end do
+            nsmax=ceiling(2.d0*BSUM*hmax/cap%radius)+1
+            if (gpu) then
+                allocate(first(n), many(n), last(n))
+                many=0
+                last=0
+            end if
         end if
 
-        na=n
-        do ip=1,n
-            idx(ip)=ip
-        end do
-        r=r0
-        area=0.d0
-        turn=0.d0
-        plen=0.d0
-        h=min(hmax, 0.1d0)
-        away=.false.
-        hasp=.false.
+        na=0
+        next=0
+        ndone=0
+        nreport=max(1, n/10)
+        call system_clock(t0, rate)
+        call start_lines()
 
-        call direction(r(:,1:na), 1)
-
-        do iter=1,MAXITER
-            if (na < 1) exit
+        do while (na > 0)
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
                 rs(:,ip)=r(:,ip)+h(ip)*A21*k(:,1,ip)
             end do
-            call direction(rs(:,1:na), 2)
+            !$omp end parallel do
+            call direction(rs, 1, na, 2)
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
                 rs(:,ip)=r(:,ip)+h(ip)*(A31*k(:,1,ip)+A32*k(:,2,ip))
             end do
-            call direction(rs(:,1:na), 3)
+            !$omp end parallel do
+            call direction(rs, 1, na, 3)
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
                 rs(:,ip)=r(:,ip)+h(ip)*(A41*k(:,1,ip)+A42*k(:,2,ip)+ &
                     A43*k(:,3,ip))
             end do
-            call direction(rs(:,1:na), 4)
+            !$omp end parallel do
+            call direction(rs, 1, na, 4)
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
                 rs(:,ip)=r(:,ip)+h(ip)*(A51*k(:,1,ip)+A52*k(:,2,ip)+ &
                     A53*k(:,3,ip)+A54*k(:,4,ip))
             end do
-            call direction(rs(:,1:na), 5)
+            !$omp end parallel do
+            call direction(rs, 1, na, 5)
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
                 rs(:,ip)=r(:,ip)+h(ip)*(A61*k(:,1,ip)+A62*k(:,2,ip)+ &
                     A63*k(:,3,ip)+A64*k(:,4,ip)+A65*k(:,5,ip))
             end do
-            call direction(rs(:,1:na), 6)
+            !$omp end parallel do
+            call direction(rs, 1, na, 6)
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
                 rs(:,ip)=r(:,ip)+h(ip)*(B1*k(:,1,ip)+B3*k(:,3,ip)+ &
                     B4*k(:,4,ip)+B5*k(:,5,ip)+B6*k(:,6,ip))
             end do
+            !$omp end parallel do
             ! the last stage is the first one of the next step
-            call direction(rs(:,1:na), 7)
+            call direction(rs, 1, na, 7)
 
-            ia=0
+            if (capture) then
+                ! room for the grid points of one more step
+                ia=maxval(nvis(slot(1:na)))+nsmax
+                if (ia > size(vis,1)) then
+                    allocate(vtmp(max(ia, 2*size(vis,1)),size(vis,2)))
+                    vtmp(1:size(vis,1),:)=vis
+                    call move_alloc(vtmp, vis)
+                end if
+            end if
+            !$omp parallel do schedule(static) if(gpu)
             do ip=1,na
-                done=.false.
-                ! a vanishing current at any stage: nothing to follow
-                stuck=.false.
-                hh=h(ip)
-                err=0.d0
-                do st=1,7
-                    if (sum(k(:,st,ip)**2) < 0.5d0) stuck=.true.
-                end do
-                if (stuck) then
-                    done=.true.
-                else
-                    err=hh*sqrt(sum((E1*k(:,1,ip)+E3*k(:,3,ip)+E4*k(:,4,ip)+ &
-                        E5*k(:,5,ip)+E6*k(:,6,ip)+E7*k(:,7,ip))**2))
-                    h(ip)=hh*min(5.d0, max(0.2d0, &
-                        0.9d0*(etol/max(err, 1.d-30))**0.2d0))
-                    h(ip)=min(hmax, max(hmin, h(ip)))
-                end if
-
-                if (.not.stuck .and. (err <= etol .or. hh <= hmin)) then
-                    ! step accepted
-                    dr=rs(:,ip)-r(:,ip)
-                    rel=r(:,ip)-r0(:,idx(ip))
-                    area(ip)=area(ip)+0.5d0*dot_product(cross(rel,dr), b)
-                    plen(ip)=plen(ip)+hh
-
-                    ! grid points along this step
-                    if (capture) then
-                        ns=max(1, ceiling(2.d0*sqrt(sum(dr**2))/cap%radius))
-                        do m=1,ns
-                            node=nearest_node(cap, &
-                                r(:,ip)+(real(m,DP)/real(ns,DP))*dr)
-                            if (node < 1) cycle
-                            nv=nvis(ip)
-                            if (nv > 0) then
-                                if (vis(nv,ip) == node) cycle
-                            end if
-                            if (nv == size(vis,1)) then
-                                allocate(vtmp(2*nv,size(vis,2)))
-                                vtmp(1:nv,:)=vis
-                                call move_alloc(vtmp, vis)
-                            end if
-                            nvis(ip)=nv+1
-                            vis(nv+1,ip)=node
-                        end do
-                    end if
-
-                    ! turn of the direction of the current around the field
-                    p=k(:,7,ip)-dot_product(k(:,7,ip),b)*b
-                    pn=sqrt(sum(p**2))
-                    if (pn > PMIN) then
-                        p=p/pn
-                        if (hasp(ip)) then
-                            q=pold(:,ip)
-                            turn(ip)=turn(ip)+atan2( &
-                                dot_product(cross(q,p), b), dot_product(q,p))
-                        end if
-                        pold(:,ip)=p
-                        hasp(ip)=.true.
-                    end if
-
-                    ! back at the starting point?
-                    d=segment_distance(rel, dr)
-                    if (.not.away(ip)) then
-                        if (sqrt(sum((rel+dr)**2)) > 2.d0*tol) away(ip)=.true.
-                    else if (d < tol) then
-                        if (abs(area(ip)) > FLAT*plen(ip)**2/(4.d0*PI)) then
-                            label(idx(ip))=sense(area(ip))
-                        end if
-                        done=.true.
-                    end if
-                    if (.not.done .and. abs(turn(ip)) > FULL_TURN) then
-                        label(idx(ip))=sense(turn(ip))
-                        done=.true.
-                    end if
-                    if (plen(ip) > maxlen) done=.true.
-                    r(:,ip)=rs(:,ip)
-                    k(:,1,ip)=k(:,7,ip)
-                end if
-
-                ! a classified streamline gives its label to the grid points
-                ! it has passed
-                if (capture .and. done) then
-                    if (label(idx(ip)) /= TROP_UNDEF) then
-                        call collect(cap, vis(1:nvis(ip),ip), label(idx(ip)))
-                    end if
-                end if
-
-                ! keep the unfinished streamlines at the front
-                if (.not.done) then
-                    ia=ia+1
-                    if (ia /= ip) then
-                        if (capture) then
-                            nvis(ia)=nvis(ip)
-                            vis(1:nvis(ip),ia)=vis(1:nvis(ip),ip)
-                        end if
-                        idx(ia)=idx(ip)
-                        r(:,ia)=r(:,ip)
-                        k(:,1,ia)=k(:,1,ip)
-                        h(ia)=h(ip)
-                        plen(ia)=plen(ip)
-                        area(ia)=area(ip)
-                        turn(ia)=turn(ip)
-                        away(ia)=away(ip)
-                        hasp(ia)=hasp(ip)
-                        pold(:,ia)=pold(:,ip)
-                    end if
-                end if
+                call finish_step(ip)
             end do
+            !$omp end parallel do
+
+            ! keep the unfinished streamlines at the front, in their order
+            ia=0
+            nfree=0
+            do ip=1,na
+                if (done(ip)) then
+                    ndone=ndone+1
+                    if (gpu .and. n >= 10000 .and. mod(ndone, nreport) == 0) then
+                        call system_clock(t1)
+                        write(error_unit, '(a,i10,a,i10,a,f10.1,a)') &
+                            ' streamlines done:', ndone, ' of', n, &
+                            '   wall time', real(t1-t0,DP)/real(rate,DP), ' s'
+                        flush(error_unit)
+                    end if
+                    if (.not.capture) cycle
+                    nfree=nfree+1
+                    free(nfree)=slot(ip)
+                    if (gpu) last(idx(ip))=age(ip)
+                    ! a classified streamline gives its label to the grid
+                    ! points it has passed
+                    if (label(idx(ip)) /= TROP_UNDEF) then
+                        if (gpu) then
+                            first(idx(ip))=cap%n+1
+                            many(idx(ip))=nvis(slot(ip))
+                        end if
+                        call collect(cap, vis(1:nvis(slot(ip)),slot(ip)), &
+                            label(idx(ip)))
+                    end if
+                    cycle
+                end if
+                ia=ia+1
+                if (ia == ip) cycle
+                if (capture) slot(ia)=slot(ip)
+                idx(ia)=idx(ip)
+                age(ia)=age(ip)
+                r(:,ia)=r(:,ip)
+                k(:,1,ia)=k(:,1,ip)
+                h(ia)=h(ip)
+                plen(ia)=plen(ip)
+                area(ia)=area(ip)
+                turn(ia)=turn(ip)
+                away(ia)=away(ip)
+                hasp(ia)=hasp(ip)
+                pold(:,ia)=pold(:,ip)
+            end do
+            if (capture) slot(ia+1:na)=free(1:nfree)
             na=ia
+
+            ! replace the finished ones, a good number at a time
+            if (next < n .and. nmax-na >= max(1, nmax/16)) call start_lines()
         end do
 
-        deallocate(idx, area, turn, h, plen, away, hasp)
-        deallocate(r, rs, pold, tt, k)
-        if (capture) deallocate(nvis, vis)
+        if (capture .and. gpu) call sort_capture(cap, first, many, last)
 
     contains
-        ! stage st: unit vector along the current at the points x; zero
-        ! where the current vanishes
-        subroutine direction(x, st)
-            real(DP), dimension(:,:), intent(in) :: x
-            integer(I4), intent(in) :: st
+        ! fill the active streamlines up with the next starting points
+        subroutine start_lines()
+            integer(I4) :: i, i0
 
-            integer(I4) :: i, m
+            i0=na+1
+            do i=i0,min(nmax, na+n-next)
+                next=next+1
+                idx(i)=next
+                age(i)=0
+                r(:,i)=r0(:,next)
+                area(i)=0.d0
+                turn(i)=0.d0
+                plen(i)=0.d0
+                h(i)=min(hmax, 0.1d0)
+                away(i)=.false.
+                hasp(i)=.false.
+                if (capture) nvis(slot(i))=0
+                na=i
+            end do
+            call direction(r, i0, na, 1)
+        end subroutine
+
+        ! stage st: unit vector along the current at the points x(:,i0:i1);
+        ! zero where the current vanishes
+        subroutine direction(x, i0, i1, st)
+            real(DP), dimension(:,:), intent(in), contiguous :: x
+            integer(I4), intent(in) :: i0, i1, st
+
+            integer(I4) :: i
             real(DP) :: jn
             real(DP), dimension(3) :: jv
 
-            m=size(x,2)
-            call ctensor_batch(jt, x, tt(:,1:m), spin)
-            do i=1,m
-                jv=matmul(reshape(tt(:,i),(/3,3/)), bb)
+            if (i1 < i0) return
+            if (gpu) then
+                call current_offload(i1-i0+1, x(:,i0:i1), tt(:,i0:i1))
+            else
+                call ctensor_batch(jt, x(:,i0:i1), tt(:,i0:i1), spin)
+            end if
+            !$omp parallel do schedule(static) private(jv,jn) if(gpu)
+            do i=i0,i1
+                if (gpu) then
+                    jv=tt(:,i)
+                else
+                    jv=matmul(reshape(tt(:,i),(/3,3/)), bb)
+                end if
                 jn=sqrt(sum(jv**2))
                 if (jn > JMIN) then
                     k(:,st,i)=jv/jn
@@ -329,7 +370,136 @@ contains
                     k(:,st,i)=0.d0
                 end if
             end do
+            !$omp end parallel do
         end subroutine
+
+        ! accept or reject the step of streamline ip, and see whether the
+        ! streamline has ended: done(ip)
+        subroutine finish_step(ip)
+            integer(I4), intent(in) :: ip
+
+            integer(I4) :: st, m, ns, node, nv, sl
+            real(DP) :: d, pn, err, hh
+            real(DP), dimension(3) :: dr, rel, p, q
+            logical :: stuck
+
+            done(ip)=.false.
+            age(ip)=age(ip)+1
+            ! a vanishing current at any stage: nothing to follow
+            stuck=.false.
+            hh=h(ip)
+            do st=1,7
+                if (sum(k(:,st,ip)**2) < 0.5d0) stuck=.true.
+            end do
+            if (stuck) then
+                done(ip)=.true.
+                return
+            end if
+            err=hh*sqrt(sum((E1*k(:,1,ip)+E3*k(:,3,ip)+E4*k(:,4,ip)+ &
+                E5*k(:,5,ip)+E6*k(:,6,ip)+E7*k(:,7,ip))**2))
+            h(ip)=hh*min(5.d0, max(0.2d0, &
+                0.9d0*(etol/max(err, 1.d-30))**0.2d0))
+            h(ip)=min(hmax, max(hmin, h(ip)))
+            if (age(ip) >= MAXITER) done(ip)=.true.
+            if (err > etol .and. hh > hmin) return
+
+            ! step accepted
+            dr=rs(:,ip)-r(:,ip)
+            rel=r(:,ip)-r0(:,idx(ip))
+            area(ip)=area(ip)+0.5d0*dot_product(cross(rel,dr), b)
+            plen(ip)=plen(ip)+hh
+
+            ! grid points along this step
+            if (capture) then
+                sl=slot(ip)
+                ns=max(1, ceiling(2.d0*sqrt(sum(dr**2))/cap%radius))
+                do m=1,ns
+                    node=nearest_node(cap, &
+                        r(:,ip)+(real(m,DP)/real(ns,DP))*dr)
+                    if (node < 1) cycle
+                    nv=nvis(sl)
+                    if (nv > 0) then
+                        if (vis(nv,sl) == node) cycle
+                    end if
+                    nvis(sl)=nv+1
+                    vis(nv+1,sl)=node
+                end do
+            end if
+
+            ! turn of the direction of the current around the field
+            p=k(:,7,ip)-dot_product(k(:,7,ip),b)*b
+            pn=sqrt(sum(p**2))
+            if (pn > PMIN) then
+                p=p/pn
+                if (hasp(ip)) then
+                    q=pold(:,ip)
+                    turn(ip)=turn(ip)+atan2( &
+                        dot_product(cross(q,p), b), dot_product(q,p))
+                end if
+                pold(:,ip)=p
+                hasp(ip)=.true.
+            end if
+
+            ! back at the starting point?
+            d=segment_distance(rel, dr)
+            if (.not.away(ip)) then
+                if (sqrt(sum((rel+dr)**2)) > 2.d0*tol) away(ip)=.true.
+            else if (d < tol) then
+                if (abs(area(ip)) > FLAT*plen(ip)**2/(4.d0*PI)) then
+                    label(idx(ip))=sense(area(ip))
+                end if
+                done(ip)=.true.
+                return
+            end if
+            if (abs(turn(ip)) > FULL_TURN) then
+                label(idx(ip))=sense(turn(ip))
+                done(ip)=.true.
+            end if
+            if (plen(ip) > maxlen) done(ip)=.true.
+            r(:,ip)=rs(:,ip)
+            k(:,1,ip)=k(:,7,ip)
+        end subroutine
+    end subroutine
+
+    ! Put the captured grid points into the order in which the CPU code
+    ! finds them, so that a point near two streamlines gets the same label:
+    ! blocks of JT_BLOCK streamlines, each in the order in which they end.
+    ! Streamline i has many(i) points from first(i) on and ended in step
+    ! last(i).
+    subroutine sort_capture(cap, first, many, last)
+        type(capture_t), intent(inout) :: cap
+        integer(I4), dimension(:), intent(in) :: first, many, last
+
+        integer(I4) :: i0, i, j, m, l, nl, n
+        integer(I4), dimension(JT_BLOCK) :: ord
+        integer(I4), dimension(:), allocatable :: node, lab
+
+        allocate(node(max(1, cap%n)), lab(max(1, cap%n)))
+        n=0
+        do i0=1,size(many),JT_BLOCK
+            nl=min(JT_BLOCK, size(many)-i0+1)
+            do i=1,nl
+                l=i0+i-1
+                j=i
+                do while (j > 1)
+                    if (last(ord(j-1)) <= last(l)) exit
+                    ord(j)=ord(j-1)
+                    j=j-1
+                end do
+                ord(j)=l
+            end do
+            do i=1,nl
+                l=ord(i)
+                m=many(l)
+                if (m < 1) cycle
+                node(n+1:n+m)=cap%node(first(l):first(l)+m-1)
+                lab(n+1:n+m)=cap%lab(first(l):first(l)+m-1)
+                n=n+m
+            end do
+        end do
+        call move_alloc(node, cap%node)
+        call move_alloc(lab, cap%lab)
+        cap%n=n
     end subroutine
 
     ! index of the grid point within cap%radius of x, or 0
