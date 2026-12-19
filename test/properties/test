@@ -214,6 +214,36 @@ def main():
     if vtus(work('all')) != sorted(names):
         fail('prop=on: .vtu files {0}'.format(vtus(work('all'))))
 
+    # Feed the same closed shell as two equal spin populations. The
+    # spin-density current vanishes, but total properties must survive.
+    d = work('two-spins')
+    setup(args.case, d)
+    path = os.path.join(d, 'gimic.inp')
+    with open(path) as f:
+        inp = f.read().replace('openshell=false', 'openshell=true')
+    with open(path, 'w') as f:
+        f.write(inp)
+    path = os.path.join(d, 'XDENS')
+    with open(path) as f:
+        values = [float(x) for x in f.read().split()]
+    # read_dens halves the perturbed blocks for open-shell inputs.
+    n = len(values)//4
+    channel = [x/2 for x in values[:n]] + values[n:]
+    with open(path, 'w') as f:
+        for x in channel * 2:
+            f.write('{0:.16E}\n'.format(x))
+    rc, text = gimic(args.binary_dir, d)
+    spins = ['jvecalpha.vtu', 'jvecbeta.vtu', 'jvecspindens.vtu']
+    if rc != 0 or vtus(d) != sorted(names + spins):
+        fail('open-shell output: status {0}, files {1}'.format(rc, vtus(d)))
+    if text.count('shielding constant') != NATOMS:
+        fail('the total shielding must be computed once per nucleus')
+    for name, key in [('jvec.vtu', 'vectors'), ('sigma_1.vtu', 'sigma_xx'), ('intchi.vtu', 'intchi_xx')]:
+        ref = read_binary(os.path.join(work('all'), name))[2][key][1]
+        got = read_binary(os.path.join(d, name))[2][key][1]
+        if max(abs(x-y) for x, y in zip(got, ref)) > 1e-5 * max(map(abs, ref)):
+            fail('spin plots changed the total array in ' + name)
+
     # the same as text
     setup(args.case, work('ascii'), advanced='vtu_format=Ascii')
     rc, text = gimic(args.binary_dir, work('ascii'))
