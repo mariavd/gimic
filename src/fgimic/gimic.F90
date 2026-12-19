@@ -365,7 +365,7 @@ contains
         ! before the current density is computed, and in a dry run
         if (settings%prop .and. settings%calc(1:5) == 'cdens' .and. &
             mpi_rank == 0) then
-            call check_property_files(grid)
+            call check_property_files(grid, mol)
         end if
 
         ! the electron density needs no magnetic field
@@ -465,6 +465,9 @@ contains
         type(molecule_t) :: mol
         type(divj_t) :: dj
 
+        ! This mode computes the full grid locally and writes shared files.
+        if (mpi_rank /= 0) return
+
         call msg_out('Calculating divergence of the current density')
         call msg_out('*****************************************')
         call new_divj(dj, grid, magnet)
@@ -495,6 +498,9 @@ contains
         type(dens_t) :: xdens
         type(molecule_t) :: mol
         type(edens_t) :: ed
+
+        ! This mode computes the full grid locally and writes shared files.
+        if (mpi_rank /= 0) return
 
         call msg_out('Calculating the electron density')
         call msg_out('*****************************************')

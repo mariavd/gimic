@@ -306,6 +306,27 @@ def main():
     with open(os.path.join(work('short'), 'grid_w.grd'), 'w') as f:
         f.writelines(lines[:-1])
     must_stop(args.binary_dir, work('short'), 'numbers of points differ', 'grid_w.grd one point short')
+    # Matching counts do not guarantee that the current and quadrature
+    # refer to the same points or the same molecule.
+    setup(args.case, work('permuted'))
+    d = work('permuted')
+    with open(os.path.join(d, 'gridfile.grd')) as f:
+        lines = f.readlines()
+    with open(os.path.join(d, 'other.grd'), 'w') as f:
+        f.writelines(lines[::-1])
+    path = os.path.join(d, 'gimic.inp')
+    with open(path) as f:
+        inp = f.read().replace('file=gridfile.grd', 'file=other.grd')
+    with open(path, 'w') as f:
+        f.write(inp)
+    must_stop(args.binary_dir, d, 'differ at point', 'permuted grid of equal size')
+    setup(args.case, work('atoms'))
+    path = os.path.join(work('atoms'), 'coord.au')
+    with open(path) as f:
+        lines = f.readlines()
+    with open(path, 'w') as f:
+        f.writelines(lines[::-1])
+    must_stop(args.binary_dir, work('atoms'), 'differ at atom', 'permuted coord.au')
     setup(args.case, work('format'), advanced='vtu_format=foo')
     must_stop(args.binary_dir, work('format'), 'vtu_format', 'vtu_format=foo')
 

@@ -24,6 +24,12 @@ moments of the listed nuclei (the paramagnetic spin-orbit perturbation
 (r_K x p)/r_K^3 of spin-spin coupling theory, from PySCF's `ssc` module).
 From Python: `pyscf2gimic.run(mf, nuclei=[0, 3])` (0-based).
 
+Use a separate output directory (`--outdir`) for each calculation. If
+`XDENS_NUC` already exists, a uniform-only export stops before changing
+the files. Pass `--nuclei` to regenerate both responses together. The
+command and `run()` finish both solves in a temporary directory before
+replacing the output files. Do not run simultaneous writers in one directory.
+
 Layout of `XDENS_NUC`: a line with the number of nuclei, a line with their
 indices (1-based, the order of `MOL`), then the density matrix and three
 perturbed density matrices (m_x, m_y, m_z) per nucleus, each written as in

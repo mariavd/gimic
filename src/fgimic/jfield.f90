@@ -486,8 +486,9 @@ contains
           end if
         end if
 
-        ! case external 3D grid - numgrid
-        if (settings%prop) then
+        ! Property densities belong to the total current. The subsequent
+        ! alpha, beta and spin plots must not overwrite those files.
+        if (settings%prop .and. .not.present(tag)) then
           call get_property(this)
         end if
 
@@ -518,7 +519,11 @@ contains
             end do
             close(GRIDELE)
 
-            call write_vtk_vector_unstructuredgrid("jvec.vtu", this%grid%xdata, jval_unstructured, cells)
+            if (present(tag)) then
+              call write_vtk_vector_unstructuredgrid('jvec'//tag//'.vtu', this%grid%xdata, jval_unstructured, cells)
+            else
+              call write_vtk_vector_unstructuredgrid('jvec.vtu', this%grid%xdata, jval_unstructured, cells)
+            end if
             deallocate(cells)
           else
             write(*,*) 'not writing a vtu file, because the file grid.1.ele was not found.'
@@ -867,9 +872,12 @@ contains
     ! if one of the files of get_property is missing, if their numbers of
     ! atoms or points do not agree with each other and with the grid, or if
     ! Properties.nuclei names an atom that is not there. Called before the
-    ! current density is computed (also in a dry run) and by get_property.
-    subroutine check_property_files(grid)
+    ! current density is computed (also in a dry run).
+    subroutine check_property_files(grid, mol)
         type(grid_t), intent(in) :: grid
+        type(molecule_t) :: mol
+        type(atom_t), pointer :: atm
+        real(DP) :: xyz(3), centre(3)
 
         integer :: i, natoms, nlines, npts, nw, nsum, idx, n
         logical :: exists
@@ -901,13 +909,29 @@ contains
         close(15)
         open(unit=15, file="coord.au")
         nlines = getnlines(15)
-        close(15)
         if (nlines /= natoms) then
             write(str_g, '(a,i0,a,i0,a)') 'prop=on: coord.au has ', nlines, &
                 ' atoms, nelpts.info ', natoms, ': the files do not belong together'
             call msg_error(str_g)
             stop 1
         end if
+
+        if (natoms /= get_natoms(mol)) then
+            call msg_error('prop=on: coord.au and MOL have different atom counts')
+            stop 1
+        end if
+        do i=1,natoms
+            read(15,*) xyz
+            call get_atom(mol, i, atm)
+            call get_coord(atm, centre)
+            ! Same tolerance in bohr as gimic-prepare --grid-from.
+            if (.not.all(abs(xyz-centre) <= 1.d-6)) then
+                write(str_g,'(a,i0)') 'prop=on: coord.au and MOL differ at atom ', i
+                call msg_error(str_g)
+                stop 1
+            end if
+        end do
+        close(15)
 
         ! the property routine assumes the same points in the same order in
         ! all files and in the grid the current density is computed on
@@ -916,7 +940,6 @@ contains
         close(15)
         open(unit=15, file="gridfile.grd")
         npts = getnlines(15)
-        close(15)
         if (nw /= npts .or. nsum /= npts .or. product(grid%npts) /= npts) then
             write(str_g, '(a,4(a,i0))') 'prop=on: the numbers of points differ: ', &
                 'gridfile.grd ', npts, ', grid_w.grd ', nw, &
@@ -924,6 +947,17 @@ contains
             call msg_error(str_g)
             stop 1
         end if
+
+        ! Grid.file may point to a different file of the same length.
+        do i=1,npts
+            read(15,*) xyz
+            if (.not.all(abs(xyz-grid%xdata(:,i)) <= 1.d-12)) then
+                write(str_g,'(a,i0)') 'prop=on: Grid.file and gridfile.grd differ at point ', i
+                call msg_error(str_g)
+                stop 1
+            end if
+        end do
+        close(15)
 
         ! one number per atom for the rotational properties
         if (settings%rotational_g .or. settings%spin_rotation) then
@@ -936,6 +970,8 @@ contains
                     stop 1
                 end if
             end if
+        end if
+        if (settings%spin_rotation .or. settings%rotational_g .or. settings%nucleus /= 0) then
             if (allocated(settings%nuclear_g)) then
                 if (size(settings%nuclear_g) /= natoms) then
                     write(str_g, '(a,i0,a,i0,a)') 'Properties.nuclear_g: ', &
@@ -995,9 +1031,6 @@ contains
         ! testflag to check if int J d^3 is indeed zero
         testflag = .false.
 
-        ! stops if a file is missing or the files do not belong together
-        call check_property_files(this%grid)
-
         jtens => this%tens
 
         ! get atom number X and generated grid points for X
@@ -1020,17 +1053,15 @@ contains
 
         ! get weights from numgrid files (external)
         open(unit=15, file="grid_w.grd")
-        open(unit=16, file="gridfile.grd")
         npts = getnlines(15)
         write(*,*) "npts", npts
         allocate(wg(npts),grd(npts,3))
 
         do i=1, npts
           read(15,*) wg(i)
-          read(16,*) grd(i, 1:3)
+          grd(i,:) = this%grid%xdata(:,i)
         end do
         close(15)
-        close(16)
 
         ! the nuclei whose shieldings are computed
         if (allocated(settings%nuclei)) then
