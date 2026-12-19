@@ -19,6 +19,7 @@ program gimic
     use dens_class
     use overlap_module
     use jtensor_class
+    use jtensor_offload
     use jfield_class
     use divj_class
     use edens_class
@@ -353,6 +354,7 @@ contains
             ! a MOL file that does not match the density gives wrong
             ! results without any other sign
             call check_electron_count(mol, xdens, settings%check_electrons)
+            call offload_init(mol, xdens)
         end if
 
         call new_grid(grid, input, mol)
@@ -401,6 +403,7 @@ contains
             if (settings%use_spherical) then
                 call del_c2sop(c2s)
             end if
+            call offload_finalize()
             call del_dens(xdens)
         end if
         call del_grid(grid)
