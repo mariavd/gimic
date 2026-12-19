@@ -9,8 +9,8 @@ command writes the same numbers as a table with one row per grid point:
     x,y,z,jx,jy,jz        for a file with vectors (jvec.vti)
     x,y,z,value           for a file with one number per point (jmod.vti)
 
-The coordinates are those of the .vti file (origin and spacing of its
-header), in bohr; x runs fastest. Files written with vti_format=ascii are
+The coordinates are those of the .vti file (origin, spacing and direction),
+in bohr. The first grid index runs fastest. Files written with vti_format=ascii are
 read as well.
 
     vti2csv jvec.vti              writes jvec.csv
@@ -49,7 +49,7 @@ def numbers(text, n, what):
 
 
 def read_vti(path):
-    """Return (npts, origin, spacing, arrays); arrays is a list of
+    """Return (npts, origin, spacing, arrays, direction); arrays is a list of
     (name, number of components, values) of the point data."""
     try:
         with open(path, 'rb') as f:
@@ -87,6 +87,7 @@ def read_vti(path):
         extent = [int(v) for v in image['wholeextent'].split()]
         origin = numbers(image['origin'], 3, 'Origin')
         spacing = numbers(image['spacing'], 3, 'Spacing')
+        direction = numbers(image['direction'], 9, 'Direction') if 'direction' in image else None
     except (KeyError, ValueError):
         raise Unreadable('incomplete ImageData element')
     if len(extent) != 6:
@@ -94,7 +95,10 @@ def read_vti(path):
     npts = [extent[1] - extent[0] + 1, extent[3] - extent[2] + 1, extent[5] - extent[4] + 1]
     if min(npts) < 1:
         raise Unreadable('bad WholeExtent')
-    origin = [origin[i] + extent[2*i]*spacing[i] for i in range(3)]
+    offset = [extent[2*i]*spacing[i] for i in range(3)]
+    if direction is not None:
+        offset = [sum(direction[3*r+c]*offset[c] for c in range(3)) for r in range(3)]
+    origin = [x + dx for x, dx in zip(origin, offset)]
     npoints = npts[0]*npts[1]*npts[2]
 
     m = re.search(r'<PointData\b[^>]*>(.*?)</PointData>', xml, re.S)
@@ -120,7 +124,7 @@ def read_vti(path):
         arrays.append((name, ncomp, values))
     if not arrays:
         raise Unreadable('no point data')
-    return npts, origin, spacing, arrays
+    return npts, origin, spacing, arrays, direction
 
 
 def appended(raw, offset, order, header, code, n, name):
@@ -162,16 +166,24 @@ def columns(arrays):
     return cols
 
 
-def write_csv(out, npts, origin, spacing, arrays):
+def write_csv(out, npts, origin, spacing, arrays, direction=None):
     out.write(','.join(['x', 'y', 'z'] + columns(arrays)) + '\n')
-    xs = ['{0:.10g}'.format(origin[0] + i*spacing[0]) for i in range(npts[0])]
+    if direction is None:
+        xs = ['{0:.10g}'.format(origin[0] + i*spacing[0]) for i in range(npts[0])]
+    else:
+        di, dj, dk = [[spacing[c]*direction[3*r+c] for r in range(3)] for c in range(3)]
     p = 0
     for k in range(npts[2]):
-        z = '{0:.10g}'.format(origin[2] + k*spacing[2])
         for j in range(npts[1]):
-            yz = ',{0:.10g},{1}'.format(origin[1] + j*spacing[1], z)
+            if direction is None:
+                yz = ',{0:.10g},{1:.10g}'.format(origin[1] + j*spacing[1], origin[2] + k*spacing[2])
+            else:
+                start = [origin[r] + j*dj[r] + k*dk[r] for r in range(3)]
             for i in range(npts[0]):
-                row = [xs[i] + yz]
+                if direction is None:
+                    row = [xs[i] + yz]
+                else:
+                    row = ['{0:.10g}'.format(start[r] + i*di[r]) for r in range(3)]
                 for _, ncomp, values in arrays:
                     row.extend('{0:.7e}'.format(v) for v in values[p*ncomp:(p + 1)*ncomp])
                 out.write(','.join(row) + '\n')

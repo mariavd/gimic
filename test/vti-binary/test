@@ -173,6 +173,24 @@ def main():
         if abs(rows[n][0] - want[0]) > 1e-8 or abs(rows[n][1] - want[1]) > 1e-8:
             fail('reversed grid: point {0} at {1}, expected {2}'.format(n, rows[n][:2], want))
 
+    # Tilt the i direction out of the xy plane. A nonzero z displacement
+    # with a singleton k axis used to divide by zero in both writers.
+    def tilt(line):
+        return line.replace('ivec=[1.0, 0.0, 0.0]', 'ivec=[0.6, 0.0, 0.8]')
+
+    for fmt in ('binary', 'ascii'):
+        wt = os.path.join(args.work_dir, 'tilted-' + fmt)
+        if gimic(args.binary_dir, os.path.join(args.case, '2d'), wt, fmt, edit=tilt) != 0:
+            fail('gimic failed on the tilted grid with ' + fmt)
+        _, rows = table(args.binary_dir, os.path.join(wt, 'jvec.vti'))
+        if len(rows) != 900:
+            fail('wrong number of tilted grid points')
+        for n, row in enumerate(rows):
+            j, i = divmod(n, 30)
+            want = (-8 + .6*i*step, -8 + j*step, .8*i*step)
+            if not all(abs(row[r] - want[r]) < 1e-8 for r in range(3)):
+                fail('tilted {0}: point {1} at {2}, expected {3}'.format(fmt, n, row[:3], want))
+
     # an unknown format stops the run
     wx = os.path.join(args.work_dir, 'unknown')
     rc = gimic(args.binary_dir, os.path.join(args.case, '2d'), wx, 'foo')

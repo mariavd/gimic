@@ -31,23 +31,12 @@ cell array ``norm``.
 
 .. note::
 
-   A vti file stores only the first grid point and one spacing along each of
-   x, y and z, so it can only describe a grid whose basis vectors point along
-   the Cartesian axes: ``ivec`` along x, ``jvec`` along y, and the third
-   vector along z. Two kinds of grid do not fit this:
-
-   * A rotated grid, that is one whose basis vectors do not point along x, y
-     and z in this order, for example ``ivec=[1.0, 1.0, 0.0]``, a grid with
-     ``ivec`` along y, or most bond grids. The values in the file are correct
-     and in the order of the grid points, but ParaView and ``vti2csv`` place
-     them at the wrong positions. Use a grid along the Cartesian axes for
-     plots, or take the positions from the grid definition.
-   * A grid along the axes that runs towards smaller values, for example
-     ``origin=[8.0, -8.0, 0.0]`` with ``ivec=[-1.0, 0.0, 0.0]``. The binary
-     files describe such a grid correctly, with a negative spacing. The text
-     files written with ``vti_format=ascii`` give the whole length of the grid
-     as the spacing in that direction, which stretches the plot; use the
-     binary files for these grids.
+   For rotated and reversed regular grids, both binary and ASCII files
+   include a ``Direction`` matrix. Its columns are the grid basis vectors.
+   Use a reader that honours this attribute, or export the Cartesian
+   coordinates in bohr with ``vti2csv``. Vector components remain in the
+   molecular Cartesian frame. Regenerate older rotated files that lack
+   ``Direction``, as their headers do not record the rotation.
 
 In case of vtu files GIMIC needs a tetrahedral mesh of the grid points, the
 file 'grid.1.ele'.  For the numgrid grids of the shielding densities,

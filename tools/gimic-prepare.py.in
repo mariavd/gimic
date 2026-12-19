@@ -915,8 +915,7 @@ debug=1
 openshell={openshell}
 magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]
 
-# The box runs along the Cartesian axes: a vti file holds the first grid point
-# and one spacing along each of x, y and z, so it cannot describe a rotated box.
+# gimic-prepare builds the box along the Cartesian axes.
 Grid(base) {{
     type=even
     origin=[{ox:.6f}, {oy:.6f}, {oz:.6f}]
@@ -1048,8 +1047,7 @@ def main_3d(args, ask, atoms, rec):
     # the box: along the Cartesian axes, the molecule plus a margin
     axis = field_axis(B)
     if axis is None:
-        print('The field is not along x, y or z: the box still runs along x, y and z, because a vti file cannot')
-        print('  describe a rotated box. For a tighter box, give the molecule with the field along a Cartesian axis.')
+        print('The field is oblique. The generated box still runs along x, y and z.')
     def margins(text):
         w = text.replace(',', ' ').split()
         if len(w) == 1:
