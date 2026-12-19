@@ -403,6 +403,10 @@ a calculation that is set up in Python, call ``pyscf2gimic.run(mf)`` with the
 converged SCF object. See ``tools/pyscf2gimic/README.md`` for the conventions
 and the validation against TURBOMOLE.
 
+With ``--nuclei 1,4`` (or ``--nuclei all``) the script also writes
+``XDENS_NUC``, the densities for the currents induced by the magnetic
+moments of those nuclei; see :doc:`nuclear-moment`.
+
 The atom lines of the MOL file
 ###############################
 

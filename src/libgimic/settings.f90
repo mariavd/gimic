@@ -16,6 +16,11 @@ module settings_module
         character(128) :: basis
         character(128) :: xdens
         character(128) :: mofile
+        ! current induced by the magnetic moment of this nucleus instead of
+        ! by a uniform field (0: uniform field); densities from xdens_nuc
+        integer(I4) :: nucleus=0
+        character(128) :: xdens_nuc
+        real(DP), dimension(3) :: nucleus_pos=0.d0
         character(128) :: density
         real(DP), dimension(3) :: magnet
         character(2) :: magnet_axis

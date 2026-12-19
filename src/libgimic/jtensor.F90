@@ -307,10 +307,13 @@ contains
         logical :: screened
         real(DP) :: prsp1, prsp2, ppd
         real(DP), dimension(JT_BLOCK) :: diapam
-        real(DP), dimension(3,JT_BLOCK) :: dpd
+        real(DP), dimension(3,JT_BLOCK) :: dpd, dia
 
         nv=this%na
         screened = (this%na < this%nv)
+        do ip=1,n
+            dia(:,ip)=dia_vector(r(:,ip))
+        end do
         call get_dens(this%xdens, this%aodens, spin)
         if (screened) then
             call gather_sub(this, this%aodens, this%dsub)
@@ -339,7 +342,7 @@ contains
                 call dens_times(this, 't', this%pdens, this%bfm, this%pdbfm, n)
             end if
             do ip=1,n
-                dpd(b,ip)=diapam(ip)*DP50*r(b,ip) ! diamag. contr. to J
+                dpd(b,ip)=diapam(ip)*dia(b,ip) ! diamag. contr. to J
                 do m=1,3 ! dm <x,y,z>
                     k=(b-1)*3+m
                     ppd=dot_product(this%pdbfm(1:nv,ip), this%drm(1:nv,m,ip))
@@ -422,7 +425,7 @@ contains
         integer(I4) :: spin
 
 
-        this%rho=DP50*r ! needed for diamag. contr.
+        this%rho=dia_vector(r) ! needed for diamag. contr.
         if (settings%use_giao) then
             call calc_basis(this%basv, r, this%bfvec, this%drvec, &
             this%dbvec, this%d2fvec)
@@ -432,6 +435,28 @@ contains
 
         call contract(this, j, spin)
     end subroutine
+
+    ! The vector potential is A = a x v: v = r/2 for a uniform field B = a,
+    ! and v = r_K/r_K^3 (r_K = r - R_K) for the magnetic moment of nucleus
+    ! K, alpha^2 m = a. The diamagnetic current is the density times this.
+    pure function dia_vector(r) result(v)
+        real(DP), dimension(3), intent(in) :: r
+        real(DP), dimension(3) :: v
+
+        real(DP) :: d
+
+        if (settings%nucleus == 0) then
+            v=DP50*r
+        else
+            v=r-settings%nucleus_pos
+            d=sqrt(sum(v**2))
+            if (d > 1.d-10) then
+                v=v/d**3
+            else
+                v=D0
+            end if
+        end if
+    end function
 
     subroutine jvector(this, r, bb, jv, op)
         type(jtensor_t) :: this

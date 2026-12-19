@@ -45,7 +45,13 @@ module globals_module
     real(DP), parameter :: ALPHA=1.d0/C_AU !0.007297351
     real(DP), parameter :: ALPHA2=ALPHA**2
     real(DP), parameter :: ZETA=0.5d0
+    ! unit of the printed currents, see au2si and use_nuclear_moment_units
+    character(8), save :: current_unit='nA/T'
+    logical, save :: nuclear_moment_units=.false.
 
+    ! alpha^2 * (nuclear magneton in au) * (au of current in pA):
+    ! 5.3251354e-5 * 2.7230851e-4 * 6.6236182e9
+    real(DP), parameter :: AU2PAMUN = 96.0468d0
     real(DP), parameter :: AU2M = 0.52917726e-10
     real(DP), parameter :: AU2NM = 0.52917726e-1
     real(DP), parameter :: AU2A = 0.52917726
@@ -306,6 +312,11 @@ contains
 
     end subroutine
 
+    subroutine use_nuclear_moment_units()
+        nuclear_moment_units=.true.
+        current_unit='pA/mu_N'
+    end subroutine
+
     function au2si(au) result(si)
         real(DP), intent(in) :: au
         real(DP) :: si
@@ -324,6 +335,10 @@ contains
         audjdb=aucharge/autime/autesla
 
         si=au*audjdb*1.d+09 ! nA/T
+        ! current induced by a nuclear magnetic moment: au is per unit of
+        ! alpha^2 m; alpha^2 * mu_N * (au of current), in pA per nuclear
+        ! magneton
+        if (nuclear_moment_units) si=au*AU2PAMUN
 
 !        write(6,*) 'The obtained conversion factors'
 !        write(6,*) autime,' au time in seconds'
