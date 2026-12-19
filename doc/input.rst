@@ -32,6 +32,8 @@ calc=cdens,integral,divj,edens
     grid point, ’edens’ – calculate the electron density in every grid
     point (see below for both). Each of these options
     have their own respective sections to specify options and grids.
+    In MPI runs, rank zero computes and writes ``divj``, vorticity and
+    ``edens``. Use OpenMP threads for parallelism in those modes.
 
 title
     Useless keyword, but since every program with a bit of self respect
@@ -60,7 +62,10 @@ debug=1
     gets.
 
 openshell=false
-    Open-shell calculation
+    Open-shell calculation. For file grids with a mesh, ``jvec.vtu``
+    contains the total current. The separate spin outputs are
+    ``jvecalpha.vtu``, ``jvecbeta.vtu`` and ``jvecspindens.vtu``.
+    With ``prop=on`` the properties refer to the total current.
     
 magnet=[Bx,By,Bz] 
     Define the direction of the external magnetic field by its vector 

@@ -24,6 +24,8 @@ ring-current strength is 12.04 nA/T (Turbomole: 11.80 nA/T).
 """
 import argparse
 import os
+import tempfile
+from pathlib import Path
 from functools import reduce
 
 import numpy as np
@@ -176,9 +178,10 @@ def write_mol(mol, blocks, path):
         f.write("\n".join(out) + "\n")
 
 
-def write_xdens(dms, path):
+def write_xdens(dms, path, header=""):
     """XDENS: D, then dD/dBx, dD/dBy, dD/dBz, each n*n values in Fortran order."""
     with open(path, 'w') as f:
+        f.write(header)
         for d in dms:
             np.savetxt(f, d.T.reshape(-1), fmt='%22.14E')
             f.write("\n")
@@ -211,9 +214,16 @@ def _check_closed_shell(mf):
         raise RuntimeError('SCF not converged')
 
 
+def _check_uniform_target(outdir):
+    if (Path(outdir) / 'XDENS_NUC').exists():
+        raise FileExistsError('XDENS_NUC already exists. Use a fresh output directory '
+                              'or regenerate both responses with --nuclei.')
+
+
 def write_gimic(mf, mo10, outdir='.'):
     """Write MOL and XDENS from a converged closed-shell SCF and its GIAO response."""
     _check_closed_shell(mf)
+    _check_uniform_target(outdir)
     mol, blocks, f = _to_gimic(mf)
     # GIMIC's perturbed densities are -2 times PySCF's dD/dB (same as the
     # factor 2 that Gaussian2gimic applies to Gaussian's P1, opposite sign)
@@ -257,24 +267,48 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
     mol, blocks, f = _to_gimic(mf)
     d1 = nuclear_perturbed_densities(mf, atoms)
     dms = [f(mf.make_rdm1())] + [-2.0 * f(x) for k in range(len(atoms)) for x in d1[k]]
-    os.makedirs(outdir, exist_ok=True)
-    write_mol(mol, blocks, os.path.join(outdir, 'MOL'))
-    path = os.path.join(outdir, fname)
-    write_xdens(dms, path)
-    with open(path) as fh:
-        body = fh.read()
-    with open(path, 'w') as fh:
-        fh.write('%d\n%s\n' % (len(atoms), ' '.join(str(a + 1) for a in atoms)))
-        fh.write(body)
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    target = outdir / fname
+    if target.resolve() in ((outdir / 'MOL').resolve(), (outdir / 'XDENS').resolve()):
+        raise ValueError('Nuclear densities need a separate file')
+    with tempfile.TemporaryDirectory(dir=outdir) as tmp:
+        molfile = Path(tmp) / 'MOL'
+        write_mol(mol, blocks, molfile)
+        # Allow adding a nuclear response to the same SCF calculation.
+        # A standalone nuclear export must not invalidate an existing XDENS.
+        uniform = outdir / 'XDENS'
+        if uniform.exists():
+            existing = outdir / 'MOL'
+            if not existing.exists() or existing.read_bytes() != molfile.read_bytes():
+                raise ValueError('MOL differs from the existing calculation. Use a fresh directory.')
+            with uniform.open() as fh:
+                for column in dms[0].T:
+                    saved = np.fromiter((float(fh.readline()) for _ in column), dtype=float)
+                    if not np.allclose(saved, column, rtol=1e-10, atol=1e-12):
+                        raise ValueError('XDENS has a different ground state. Use a fresh directory.')
+        header = '%d\n%s\n' % (len(atoms), ' '.join(str(a + 1) for a in atoms))
+        write_xdens(dms, Path(tmp) / 'nuclear', header)
+        os.replace(Path(tmp) / 'nuclear', target)
+        os.replace(molfile, outdir / 'MOL')
 
 
 def run(mf, outdir='.', nuclei=None):
-    """Solve the GIAO response of a converged SCF and write MOL and XDENS;
-    with nuclei (0-based indices) also XDENS_NUC."""
+    """Export a uniform response and optionally nuclear responses (0-based).
+    Use a fresh directory for a uniform-only run after a nuclear export."""
     _check_closed_shell(mf)
-    write_gimic(mf, solve_giao_response(mf), outdir)
-    if nuclei:
-        write_gimic_nuclear(mf, nuclei, outdir)
+    outdir = Path(outdir)
+    if not nuclei:
+        _check_uniform_target(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    # Finish both solves and writes before replacing any previous results.
+    with tempfile.TemporaryDirectory(dir=outdir) as tmp:
+        write_gimic(mf, solve_giao_response(mf), tmp)
+        if nuclei:
+            write_gimic_nuclear(mf, nuclei, tmp)
+            os.replace(Path(tmp) / 'XDENS_NUC', outdir / 'XDENS_NUC')
+        for name in ('XDENS', 'MOL'):
+            os.replace(Path(tmp) / name, outdir / name)
 
 
 def main():

@@ -252,6 +252,12 @@ def main():
     if args.verbose:
         print('integral: {0} au = {1} pA/mu_N'.format(au, si))
 
+    work = os.path.join(args.work_dir, 'short-g')
+    setup(work, INPUT.format(1, 'XDENS_NUC') + 'Properties {\n    nuclear_g=[0.0, 0.857438]\n}\n')
+    rc, text = gimic(args.binary_dir, work)
+    if rc == 0 or 'Properties.nuclear_g' not in text:
+        fail('nuclear_g must have one entry per atom for a nuclear perturbation')
+
     # a nucleus without densities in the file, and one outside the molecule
     work = os.path.join(args.work_dir, 'missing')
     short = os.path.join(args.work_dir, 'XDENS_NUC.short')
@@ -306,6 +312,12 @@ def prepare(args):
         inp = f.read()
     if 'nucleus=2\n' not in inp or 'xdens_nuc="../XDENS_NUC"' not in inp:
         fail('gimic-prepare --nucleus: the input lacks the keywords')
+    with open(os.path.join(work, 'XDENS'), 'w') as f:
+        f.write('12345.0\n')
+    r = run('--mode', '3d', '--nucleus', '2')
+    if r.returncode == 0 or 'different ground-state densities' not in r.stdout:
+        fail('gimic-prepare must reject a mismatched XDENS')
+    os.remove(os.path.join(work, 'XDENS'))
     r = run('--mode', '3d', '--nucleus', '4')
     if r.returncode == 0 or 'atom numbers between 1 and 3' not in r.stdout:
         fail('gimic-prepare --nucleus 4 must be refused')
@@ -319,7 +331,7 @@ def prepare(args):
         print('gimic-prepare --mode shielding --nucleus: SKIPPED ({0}); pip install numgrid scipy'.format(e))
         return
     r = run('--mode', 'shielding', '--nucleus', '1', '--nuclei', '2', '--angular', '50', '194',
-            '--radial-precision', '1e-10')
+            '--radial-precision', '1e-10', '--nuclear-g', '0', '0.857438', '0')
     d = os.path.join(work, 'coupling_1')
     if r.returncode != 0:
         fail('gimic-prepare --mode shielding --nucleus 1\n' + r.stdout[-2000:])
@@ -332,6 +344,8 @@ def prepare(args):
         sigma, coupling = results(f.read())
     if sorted(coupling) != [2]:
         fail('couplings.txt: expected the coupling with nucleus 2')
+    if abs(coupling[2]['g'][0] - 0.857438) > 1e-6:
+        fail('gimic-prepare did not apply --nuclear-g')
     compare('gimic-prepare: shielding of nucleus 1', sigma, SIGMA[1], TOL_SIGMA)
     compare('gimic-prepare: coupling tensor 2-1', coupling[2]['K'], transpose(COUPLING[(1, 2)]), TOL_K)
     with open(os.path.join(d, 'ssc_2_1.vtu'), 'rb') as f:

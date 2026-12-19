@@ -37,6 +37,12 @@ Hartree-Fock and DFT):
 This gives ``XDENS_NUC`` next to ``MOL`` and ``XDENS``. The atom numbers
 are those of the xyz file, which are also those of ``MOL``.
 
+Use a fresh output directory for each method. To replace a calculation
+that already has ``XDENS_NUC``, regenerate both responses with ``--nuclei``.
+When both files are present, ``gimic-prepare --nucleus`` checks that their
+ground-state density matrices agree. A standalone ``MOL`` and ``XDENS_NUC``
+pair is also supported.
+
 In the GIMIC input, two keywords at the top level select the calculation:
 
 nucleus=K

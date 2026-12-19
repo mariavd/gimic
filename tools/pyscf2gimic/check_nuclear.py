@@ -17,6 +17,8 @@ water without symmetry, def2-SVP (d functions, spherical), HF and B3LYP.
 import os
 import sys
 import tempfile
+from pathlib import Path
+from unittest import mock
 import warnings
 
 import numpy as np
@@ -72,4 +74,39 @@ for xc in (None, 'b3lyp'):
         worst = max(worst, err)
         print('%-5s atom %d  Tr(D S) = %.8f  max|sigma_para| = %.4f  max deviation = %.1e'
               % (xc or 'hf', ia + 1, nelec, abs(para[ia]).max(), err))
+# Reusing a directory for the same molecule at a different level of theory
+# must never leave the old nuclear response next to a new uniform response.
+with tempfile.TemporaryDirectory() as d:
+    def snapshot():
+        return {p.name: p.read_bytes() for p in Path(d).iterdir()}
+
+    hf = scf.RHF(mol).run(conv_tol=1e-12)
+    p2g.run(hf, d, atoms)
+    original = snapshot()
+    try:
+        p2g.run(mf, d)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError('uniform-only export left a stale nuclear response')
+    assert snapshot() == original
+    try:
+        p2g.write_gimic_nuclear(mf, atoms, d)
+    except ValueError as exc:
+        assert 'ground state' in str(exc)
+    else:
+        raise AssertionError('nuclear export accepted an unrelated XDENS')
+    assert snapshot() == original
+    with mock.patch.object(p2g, 'nuclear_perturbed_densities', side_effect=RuntimeError('test')):
+        try:
+            p2g.run(mf, d, atoms)
+        except RuntimeError as exc:
+            assert str(exc) == 'test'
+        else:
+            raise AssertionError('missing failure from the nuclear solve')
+    assert snapshot() == original
+    p2g.run(mf, d, atoms)
+    updated = snapshot()
+    assert all(original[name] != updated[name] for name in ('XDENS', 'XDENS_NUC'))
+
 sys.exit('FAILED' if worst > 1e-6 else 0)

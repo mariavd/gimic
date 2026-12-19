@@ -156,6 +156,23 @@ def nucleus_setting(args, rec, natoms):
     if k not in have:
         sys.exit('--nucleus %d: XDENS_NUC has the densities of the nuclei %s only'
                  % (k, ' '.join(str(i) for i in have)))
+    # PySCF separates matrices by blank lines. Catch mixed exports from
+    # older runs, but continue to support MOL + XDENS_NUC alone.
+    if os.path.isfile('XDENS'):
+        with open('XDENS') as uniform, open('XDENS_NUC') as nuclear:
+            nuclear.readline()
+            nuclear.readline()
+            for line in nuclear:
+                if not line.strip():
+                    break
+                try:
+                    same = math.isclose(float(line), float(uniform.readline()),
+                                        rel_tol=1e-10, abs_tol=1e-12)
+                except ValueError:
+                    same = False
+                if not same:
+                    sys.exit('XDENS and XDENS_NUC have different ground-state densities. '
+                             'Regenerate both files from the same calculation.')
     return k
 
 
@@ -1708,9 +1725,6 @@ def main_shielding(args, ask, rec):
                                                       if rotational and p['rotational_density'] == 'electronic' else '']))
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
-        if p['nuclear_g']:
-            text = text.replace('    magnetizability=on', '    magnetizability=on\n    nuclear_g=[%s]'
-                                % ', '.join(repr(float(x)) for x in p['nuclear_g']), 1)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
