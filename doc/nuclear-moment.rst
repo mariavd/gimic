@@ -149,10 +149,12 @@ default grid of ``gimic-prepare --mode shielding``:
   transpose of :math:`K_{KL}` from the moment of *L*, although the two runs
   use different densities and different integrands.
 
-PySCF itself prints only the isotropic couplings. The off-diagonal elements
-of its DSO and PSO tensors have the two nuclei in opposite order, so their
-sum is not a coupling tensor; the comparison uses DSO plus the transposed
-PSO. The diamagnetic tensor of GIMIC was also checked against a direct
+PySCF itself prints only the isotropic couplings. Up to now the
+off-diagonal elements of its DSO and PSO tensors had the two nuclei in
+opposite order, so their sum was not a coupling tensor, and the comparison
+used DSO plus the transposed PSO. With the corrected DSO (branch
+``claude/fix-ssc-tensor-order`` of mariavd/pyscf-properties) DSO + PSO
+agrees with GIMIC directly. The diamagnetic tensor of GIMIC was also checked against a direct
 numerical integration of the DSO formula.
 
 ``test/nuclear-moment`` repeats these checks for water in cc-pVDZ.

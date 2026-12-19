@@ -14,10 +14,10 @@ from GIMIC:
     coordinate origin (reciprocity): pyscf.prop.nmr with gauge_orig.
   * The field of the current at another nucleus is the orbital part of the
     indirect spin-spin coupling, the diamagnetic and paramagnetic
-    spin-orbit terms: pyscf.prop.ssc, make_dso and make_pso. PySCF only
-    prints the isotropic coupling; for the tensors, its DSO has the row on
-    the second atom of a pair and its PSO on the first, so the reference
-    is DSO + PSO^T.
+    spin-orbit terms: pyscf.prop.ssc, make_dso and make_pso. Released
+    pyscf-properties has the DSO tensor transposed against PSO, so the
+    numbers below are DSO + PSO^T; with the corrected DSO (mariavd/
+    pyscf-properties, claude/fix-ssc-tensor-order) they are DSO + PSO.
   * J in Hz: the isotropic K times the nuclear g factors, as PySCF does.
 
 and without a reference:
