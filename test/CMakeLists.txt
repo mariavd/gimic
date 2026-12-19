@@ -164,3 +164,12 @@ add_test(
           --binary-dir=${PROJECT_BINARY_DIR}/bin
           --work-dir=${PROJECT_BINARY_DIR}/test/electron-count
   )
+
+# XDENS: all layouts of the file give the same numbers, see
+# test/read-density/test
+add_test(
+  NAME read-density
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/read-density/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/read-density
+  )

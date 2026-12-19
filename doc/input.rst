@@ -42,6 +42,8 @@ basis=MOL
 
 density=XDENS
     Name of the density file (eg. XDENS). A relative path can also be given.
+    A file with one number per line, as the interfaces write it, is read by
+    all OpenMP threads; any other layout is read more slowly.
 
 nucleus=K
     Compute the current induced by the magnetic moment of nucleus K (atom

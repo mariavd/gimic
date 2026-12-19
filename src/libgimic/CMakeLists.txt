@@ -23,6 +23,7 @@ set(sources
     settings.f90
     teletype.f90
     tensor.f90
+    textread.f90
     timer.f90
     acid.f90
     )
