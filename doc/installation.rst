@@ -158,6 +158,20 @@ Current profile (slice_thickness)   4.16 10^6    13.3 s  3.6 s   67.6 s
 
 Small molecules such as benzene gain nothing from a GPU.
 
+The streamlines of the tropicity (``tropicity=on``) are followed on the GPU
+by the CUDA code, for closed-shell molecules; the OpenMP offload code leaves
+them to the CPU. The same molecule and node:
+
+======================================  ===========  =======  ======
+Calculation with ``tropicity=on``       Grid points  CPU      CUDA
+======================================  ===========  =======  ======
+Current profile, slices of 0.25 bohr    31 100       211 s    11 s
+Current profile, slices of 0.1 bohr     167 000      740 s    37 s
+Current profile, slices of 0.02 bohr    834 000      --       233 s
+3D grid, 0.5 bohr, ``capture=0.5``      232 000      317 s    31 s
+3D grid, 0.5 bohr, ``capture=0``        232 000      1271 s   66 s
+======================================  ===========  =======  ======
+
 
 Clusters with containerised conda (CSC Tykky)
 ---------------------------------------------

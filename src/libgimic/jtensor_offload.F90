@@ -48,6 +48,7 @@ module jtensor_offload
     implicit none
 
     public offload_init, offload_finalize, offload_active, ctensor_offload
+    public offload_streamlines, offload_set_field, offload_block, current_offload
     private
 
     integer(I4), parameter :: MAXCOMP=21      ! Cartesian components for l=MAX_L
@@ -128,6 +129,19 @@ module jtensor_offload
             integer(c_int), intent(in) :: spin(*)
             real(c_double), intent(out) :: ct(*)
             real(c_double), intent(out), optional :: rho(*)
+            integer(c_int) :: ierr
+        end function
+        function gimic_cuda_set_field(b) bind(C) result(ierr)
+            import :: c_int, c_double
+            real(c_double), intent(in) :: b(*)
+            integer(c_int) :: ierr
+        end function
+        function gimic_cuda_current(np, r, dia, use_para, use_dia, jv) &
+                bind(C) result(ierr)
+            import :: c_int, c_double
+            integer(c_int), value :: np, use_para, use_dia
+            real(c_double), intent(in) :: r(*), dia(*)
+            real(c_double), intent(out) :: jv(*)
             integer(c_int) :: ierr
         end function
     end interface
@@ -517,6 +531,58 @@ contains
             end if
             j(:,i0:i1)=ct(:,1:n)
         end do
+    end subroutine
+
+!
+! The current density in a fixed field, for following streamlines
+! (tropicity_module). Available with the CUDA code and closed shells.
+!
+    function offload_streamlines() result(r)
+        logical :: r
+
+        r=active .and. backend == BACKEND_CUDA .and. .not.settings%is_uhf
+    end function
+
+    ! the largest number of points for current_offload
+    function offload_block() result(n)
+        integer(I4) :: n
+
+        n=npb
+    end function
+
+    subroutine offload_set_field(bb)
+        real(DP), dimension(3), intent(in) :: bb
+
+        if (gimic_cuda_set_field(bb) /= 0) then
+            call msg_error('offload_set_field(): ' // trim(cuda_error()))
+            stop 1
+        end if
+        if (.not.settings%use_paramag .or. .not.settings%use_diamag) &
+            your_results_are_questionable=.true.
+    end subroutine
+
+    ! jv(3,n): current density at the points r(3,n), n <= offload_block(),
+    ! in the field of offload_set_field
+    subroutine current_offload(n, r, jv)
+        integer(I4), intent(in) :: n
+        real(DP), dimension(3,n), intent(in) :: r
+        real(DP), dimension(3,n), intent(out) :: jv
+
+        integer(I4) :: ip, ipara, idia
+
+        !$omp parallel do schedule(static)
+        do ip=1,n
+            dia(:,ip)=dia_vector(r(:,ip))
+        end do
+        !$omp end parallel do
+        ipara=0
+        idia=0
+        if (settings%use_paramag) ipara=1
+        if (settings%use_diamag) idia=1
+        if (gimic_cuda_current(n, r, dia, ipara, idia, jv) /= 0) then
+            call msg_error('current_offload(): ' // trim(cuda_error()))
+            stop 1
+        end if
     end subroutine
 
 !

@@ -280,6 +280,11 @@ for ParaView::
    gimic-prepare --mode 3d --field molecule --margin 10 10 5 --slurm --time 2 --submit
    gimic-prepare --rerun 3D/settings.json --spacing 0.25 --suffix fine
 
+With ``--tropicity`` the current density is also split into its diatropic,
+paratropic and undefined parts (``jvec_dia.vti``, ``jvec_para.vti``,
+``jvec_undef.vti``, ``tropicity.vti``; closed-shell molecules only). See the
+``tropicity`` keyword in the input chapter.
+
 Like a profile it needs ``MOL`` and ``XDENS`` in the working directory and
 takes the geometry from ``coord``, ``coord.xyz`` or ``MOL``. It needs no
 bond. What is not given as an option is asked for:

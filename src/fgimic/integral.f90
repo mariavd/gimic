@@ -170,7 +170,8 @@ contains
         real(DP), dimension(3) :: jvec
         real(DP), dimension(9) :: tt
         real(DP), dimension(:,:), allocatable :: coords, ttb, rsum, tt_all
-        logical :: use_off
+        logical :: use_off, trop_off
+        integer(I4), dimension(:), allocatable :: label_all
         ! blk(:,b,j): current through column j of the grid, resolved into the
         ! blocks b of the height axis (net, positive, negative contribution
         ! and, with the tropicity, the diatropic, paratropic and undefined
@@ -238,8 +239,11 @@ contains
 
         use_off=offload_active()
         if (use_off) call offload_grid_tensors(this%grid, spin, tt_all)
+        trop_off=trop .and. offload_streamlines()
+        if (trop_off) call offload_grid_labels(this%grid, bb, label_all)
 
 !$OMP PARALLEL DEFAULT(NONE) &
+!$OMP SHARED(trop_off,label_all) &
 !$OMP PRIVATE(i,j,k,b,r,rr,w,jp,tt,jvec,jt,coords,ttb,rsum,t1,label,it) &
 !$OMP SHARED(p1,p2,p3,this,center,spin,bb,normal,mol,xdens,lo,hi,bound) &
 !$OMP SHARED(nb1,order,blk,ndone,nstep,t0,rate,mpi_rank,trop,nc,use_off,tt_all) &
@@ -260,7 +264,11 @@ contains
                 else
                     call ctensor_batch(jt, coords, ttb, spin)
                 end if
-                if (trop) call tropicity_batch(jt, coords, bb, trim(spin), label)
+                if (trop_off) then
+                    label=label_all((k-1)*p1*p2+(j-1)*p1+1:(k-1)*p1*p2+j*p1)
+                else if (trop) then
+                    call tropicity_batch(jt, coords, bb, trim(spin), label)
+                end if
                 do i=1,p1
                     rr=coords(:,i)
                     r=sqrt(sum((rr-center)**2))
@@ -592,6 +600,31 @@ contains
             end do
         end do
         call ctensor_offload(coords, tt_all, spinn)
+        deallocate(coords)
+    end subroutine
+
+    ! tropicity of every point of the grid, in the order of
+    ! offload_grid_tensors, with the streamlines followed on the GPU
+    subroutine offload_grid_labels(grid, bb, label)
+        type(grid_t), intent(in) :: grid
+        real(DP), dimension(3), intent(in) :: bb
+        integer(I4), dimension(:), allocatable, intent(out) :: label
+
+        integer(I4) :: i, j, k, p1, p2, p3, n
+        real(DP), dimension(:,:), allocatable :: coords
+
+        call get_grid_size(grid, p1, p2, p3)
+        allocate(coords(3,p1*p2*p3), label(p1*p2*p3))
+        n=0
+        do k=1,p3
+            do j=1,p2
+                do i=1,p1
+                    n=n+1
+                    coords(:,n)=gridpoint(grid, i, j, k)
+                end do
+            end do
+        end do
+        call tropicity_offload(coords, bb, label)
         deallocate(coords)
     end subroutine
 

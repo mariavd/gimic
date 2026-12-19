@@ -113,6 +113,17 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/vti-binary
            --case=${PROJECT_SOURCE_DIR}/test/benzene
   )
+# tropicity: the GPU code path against the CPU code; see
+# test/tropicity-offload/test
+add_test(
+  NAME
+    tropicity-offload
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tropicity-offload/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/tropicity-offload
+           --case=${PROJECT_SOURCE_DIR}/test/benzene/tropicity-capture
+  )
 # the Properties keywords and the binary .vtu files; see test/properties/test
 add_test(
   NAME
