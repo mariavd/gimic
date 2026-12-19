@@ -1,8 +1,11 @@
 # Anapole moments and nuclear-moment currents — design
 
 Status: Part A is implemented (`anapole_property` in
-`src/fgimic/jfield.f90`, documented in `doc/anapole.rst`). Parts B and C are
-proposals.
+`src/fgimic/jfield.f90`, documented in `doc/anapole.rst`). Part B is
+implemented too (`nucleus=K`, `nuclear_property` in `src/fgimic/jfield.f90`,
+densities from PySCF through `pyscf2gimic.py --nuclei`, documented in
+`doc/nuclear-moment.rst`, which also has the outcome of the validation
+below). Part C is a proposal.
 
 Checks done for Part A:
 

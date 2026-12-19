@@ -58,6 +58,10 @@ def parse_keywords(args):
     top.add_kw('mofile', 'STR', ('',))
     top.add_kw('mos', 'INT_ARRAY', (0, 0))
     top.add_kw('xdens', 'STR', ('XDENS',))
+    # current induced by the magnetic moment of nucleus number `nucleus`
+    # (as in MOL) instead of by a uniform field; densities from xdens_nuc
+    top.add_kw('nucleus', 'INT', (0,))
+    top.add_kw('xdens_nuc', 'STR', ('XDENS_NUC',))
     top.add_kw('magnet_axis', 'STR', ('',))
     top.add_kw('magnet', 'DBL_ARRAY', (0.0, 0.0, 0.0))
     top.add_kw('openshell', 'BOOL', (False,))

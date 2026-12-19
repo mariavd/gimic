@@ -31,8 +31,8 @@ perturbed density matrices (m_x, m_y, m_z) per nucleus, each written as in
 alpha^2, in the same convention as the field-perturbed ones (-2 times
 PySCF's). No London orbitals are involved, so there is no gauge origin.
 
-GIMIC does not read this file yet (see doc/inhomogeneous-field-design.md,
-Part B). `check_nuclear.py` verifies the file by reciprocity: contracted
+GIMIC reads this file with `nucleus=K` in the input, or through
+`gimic-prepare --nucleus K` (see doc/nuclear-moment.rst). `check_nuclear.py` verifies the file by reciprocity: contracted
 with the orbital Zeeman operator it gives the paramagnetic shielding tensor
 of the nucleus for a common gauge origin, which PySCF computes independently
 from the field response. Agreement for HF and B3LYP: 1e-7 or better.

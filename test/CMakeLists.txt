@@ -132,6 +132,16 @@ add_test(
            --binary-dir=${PROJECT_BINARY_DIR}/bin
            --work-dir=${PROJECT_BINARY_DIR}/test/rotational
   )
+# current induced by a nuclear magnetic moment: shielding by reciprocity
+# and the orbital part of the spin-spin couplings against PySCF
+add_test(
+  NAME
+    nuclear-moment
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/nuclear-moment/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/nuclear-moment
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)

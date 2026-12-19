@@ -133,8 +133,39 @@ def write_xyz(atoms, fname='coord.xyz'):
             f.write('%s %14.8f %14.8f %14.8f\n' % (sym, x * BOHR, y * BOHR, z * BOHR))
 
 
-def load_geometry():
-    for name in ('MOL', 'XDENS'):
+def nucleus_setting(args, rec, natoms):
+    """--nucleus K: the current induced by the magnetic moment of nucleus K
+    instead of by a uniform field, from the densities in XDENS_NUC
+    (pyscf2gimic.py --nuclei). None without the option."""
+    k = args.nucleus if args.nucleus is not None else (rec and rec.get('nucleus'))
+    if not k:
+        return None
+    if not 1 <= k <= natoms:
+        sys.exit('--nucleus: atom numbers between 1 and %d' % natoms)
+    if not os.path.exists('XDENS_NUC'):
+        sys.exit('--nucleus needs XDENS_NUC, the densities induced by nuclear magnetic moments '
+                 '(pyscf2gimic.py --nuclei)')
+    try:
+        with open('XDENS_NUC') as f:
+            n = int(f.readline().split()[0])
+            have = [int(x) for x in f.readline().split()]
+        if n != len(have):
+            raise ValueError
+    except (ValueError, IndexError):
+        sys.exit('XDENS_NUC does not start with the number of nuclei and their numbers')
+    if k not in have:
+        sys.exit('--nucleus %d: XDENS_NUC has the densities of the nuclei %s only'
+                 % (k, ' '.join(str(i) for i in have)))
+    return k
+
+
+def nucleus_input(text, k):
+    """the input with the keywords for the moment of nucleus k"""
+    return text.replace('xdens="../XDENS"\n', 'xdens="../XDENS"\nnucleus=%d\nxdens_nuc="../XDENS_NUC"\n' % k, 1)
+
+
+def load_geometry(need_xdens=True):
+    for name in ('MOL', 'XDENS') if need_xdens else ('MOL',):
         if not os.path.exists(name):
             sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
     if os.path.exists('coord'):
@@ -993,6 +1024,12 @@ def main_3d(args, ask, atoms, rec):
     """the current density on a grid in a box around the molecule"""
     natoms = len(atoms)
     p = {'mode': '3d', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+    p['nucleus'] = nucleus_setting(args, rec, natoms)
+    if p['nucleus']:
+        if p['openshell']:
+            sys.exit('--nucleus is not available for open-shell molecules')
+        print('Current induced by the magnetic moment of nucleus %d (%s): the "field" is the direction of the moment'
+              % (p['nucleus'], atoms[p['nucleus'] - 1][0]))
 
     B = choose_field(args, ask, atoms, rec, p)
     p['field'] = B
@@ -1058,7 +1095,7 @@ def main_3d(args, ask, atoms, rec):
     npts = p['points'][0] * p['points'][1] * p['points'][2]
 
     # directory
-    dirname = '3D' + (('_' + args.suffix) if args.suffix else '')
+    dirname = '3D' + (('_nucleus%d' % p['nucleus']) if p['nucleus'] else '') + (('_' + args.suffix) if args.suffix else '')
     if os.path.isdir(dirname):
         if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
             sys.exit('stopped')
@@ -1070,6 +1107,8 @@ def main_3d(args, ask, atoms, rec):
                            bx=B[0], by=B[1], bz=B[2], s=p['spacing'],
                            ox=p['origin'][0], oy=p['origin'][1], oz=p['origin'][2],
                            lx=p['lengths'][0], ly=p['lengths'][1], lz=p['lengths'][2])
+    if p['nucleus']:
+        text = nucleus_input(text, p['nucleus'])
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1116,6 +1155,9 @@ def main_3d(args, ask, atoms, rec):
     for n in made:
         print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
     print('In ParaView open %s/jvec.vti and %s/mol-bohr.cml; both are in bohr.' % (dirname, dirname))
+    if p['nucleus']:
+        print('The vectors are the current per unit of alpha^2 m in a.u.; times 96.0468 gives pA per nuclear magneton')
+        print('and bohr^2. The current diverges as 1/r^2 at the nucleus: set the colour range by hand.')
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
 
 # -------------------------------------------------------------- shielding densities
@@ -1398,6 +1440,34 @@ def read_shieldings(path):
     return sig, chi, ana
 
 
+def read_couplings(path):
+    """the shielding by reciprocity and the coupling tensors that GIMIC
+    prints for the current induced by a nuclear moment, without the
+    contributions of the atoms"""
+    out, inside, skip = [], False, False
+    with open(path) as f:
+        for l in f:
+            t = l.strip()
+            if t.startswith('Current induced by the magnetic moment of nucleus') and not t.startswith('INFO'):
+                inside = True
+            if not inside:
+                continue
+            if t.startswith('****'):
+                skip = False
+                continue
+            if t.startswith('K atom contributions'):
+                skip = True
+            if t.startswith('***'):
+                break
+            if t.startswith('written ') or t.startswith('not writing'):
+                continue
+            if not skip:
+                out.append(t)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
 def read_rotational(path):
     """the rotational g tensor and the spin-rotation tensors as GIMIC prints
     them, without the contributions of the atoms"""
@@ -1468,7 +1538,8 @@ def main_shielding(args, ask, rec):
     def setting(name, given, default):
         return given if given is not None else (rec[name] if rec and rec.get(name) is not None else default)
 
-    for name in ('MOL', 'XDENS'):
+    nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
+    for name in ('MOL',) if nuc_wanted else ('MOL', 'XDENS'):
         if not os.path.exists(name):
             sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
     if args.openshell or (rec and rec.get('openshell')):
@@ -1478,6 +1549,17 @@ def main_shielding(args, ask, rec):
     atoms = [(a['element'],) + a['xyz'] for a in batoms]
     print('%d atoms from MOL (coordinates in bohr)' % natoms)
     p = {'mode': 'shielding', 'openshell': False}
+    # the moment of a nucleus instead of the field: the integrals are the
+    # orbital part of the spin-spin couplings with that nucleus
+    p['nucleus'] = nucleus_setting(args, rec, natoms)
+    if p['nucleus']:
+        for opt, given in (('--anapole', args.anapole or args.anapole_origin), ('--rotational-g', args.rotational_g),
+                           ('--spin-rotation', args.spin_rotation), ('--isotope-masses', args.isotope_masses),
+                           ('--no-shielding', args.no_shielding), ('--no-magnetizability', args.no_magnetizability)):
+            if given:
+                sys.exit('%s does not go with --nucleus' % opt)
+        print('Current induced by the magnetic moment of nucleus %d (%s): orbital part of its spin-spin couplings'
+              % (p['nucleus'], batoms[p['nucleus'] - 1]['element']))
 
     p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
     p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
@@ -1492,7 +1574,7 @@ def main_shielding(args, ask, rec):
     if args.rotational_density and not rotational:
         sys.exit('--rotational-density needs --rotational-g or --spin-rotation')
     for name in ('isotope_masses', 'nuclear_g'):
-        if p[name] and not rotational:
+        if p[name] and not rotational and not (p['nucleus'] and name == 'nuclear_g'):
             sys.exit('--%s needs --rotational-g or --spin-rotation' % name.replace('_', '-'))
         if p[name] and len(p[name]) != natoms:
             sys.exit('--%s: %d numbers for %d atoms (one per atom, 0 for the default)'
@@ -1522,7 +1604,9 @@ def main_shielding(args, ask, rec):
                 p['nuclei'] = rec['nuclei'] and nuclei(' '.join(str(i) for i in rec['nuclei']))
             else:
                 print('Atoms: ' + '  '.join('%d %s' % (i, a['element']) for i, a in enumerate(batoms, 1)))
-                p['nuclei'] = ask.ask('Nuclei whose shieldings or spin-rotation tensors are computed (atom numbers, or all)', 'all', nuclei)
+                p['nuclei'] = ask.ask('Nuclei whose %s are computed (atom numbers, or all)'
+                                      % ('couplings with nucleus %d' % p['nucleus'] if p['nucleus']
+                                         else 'shieldings or spin-rotation tensors'), 'all', nuclei)
         except ValueError as e:
             sys.exit('--nuclei: %s' % e)
     chosen = (p['nuclei'] or list(range(1, natoms + 1))) if p['shielding'] else []
@@ -1571,7 +1655,7 @@ def main_shielding(args, ask, rec):
             sys.exit('--radial-precision must be positive')
 
     # directory
-    dirname = 'shielding' + (('_' + args.suffix) if args.suffix else '')
+    dirname = (('coupling_%d' % p['nucleus']) if p['nucleus'] else 'shielding') + (('_' + args.suffix) if args.suffix else '')
     if grid_from and os.path.abspath(dirname) == grid_from:
         sys.exit('--grid-from: %s is the directory of this run; give it another name with --suffix' % dirname)
     if os.path.isdir(dirname):
@@ -1616,6 +1700,11 @@ def main_shielding(args, ask, rec):
                                                       for name in ('isotope_masses', 'nuclear_g') if p[name]] +
                                                      ['\n    rotational_density=electronic'
                                                       if rotational and p['rotational_density'] == 'electronic' else '']))
+    if p['nucleus']:
+        text = nucleus_input(text, p['nucleus'])
+        if p['nuclear_g']:
+            text = text.replace('    magnetizability=on', '    magnetizability=on\n    nuclear_g=[%s]'
+                                % ', '.join(repr(float(x)) for x in p['nuclear_g']), 1)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1630,7 +1719,16 @@ def main_shielding(args, ask, rec):
         print('  ' + l)
     print('  The run time depends on the number of grid points and hardly on the number of nuclei chosen:')
     print('  it goes into the current density on the grid, which all nuclei share.')
-    if p['vtu']:
+    if p['vtu'] and p['nucleus']:
+        ncells = p.get('mesh_tetrahedra')
+        if ncells is None:
+            with open(os.path.join(dirname, 'grid.1.ele')) as f:
+                ncells = int(f.readline().split()[0])
+        ascii = p['vtu_format'] == 'ascii'
+        partners = [k for k in chosen if k != p['nucleus']]
+        print('  .vtu files (%s): %d ssc_<N>_%d.vtu, about %s each, and jvec.vtu'
+              % (p['vtu_format'], len(partners), p['nucleus'], size_string(vtu_size(npts, ncells, 4, 1, ascii))))
+    elif p['vtu']:
         ncells = p.get('mesh_tetrahedra')
         if ncells is None:          # a copied mesh that could not be read without numpy
             with open(os.path.join(dirname, 'grid.1.ele')) as f:
@@ -1664,6 +1762,33 @@ def main_shielding(args, ask, rec):
 
     if args.dry_run:
         print('Grid, input and settings.json written; not running (--dry-run)')
+        return
+    if p['nucleus']:
+        if not run_gimic(args, ask, p, dirname,
+                         result='grep -E "spin-spin coupling|isotropic|shielding constant" gimic.out; ls -l *.vtu 2>/dev/null'):
+            return
+        table = read_couplings(os.path.join(dirname, 'gimic.out'))
+        partners = [k for k in chosen if k != p['nucleus']]
+        if sum(1 for l in table if l.startswith('spin-spin coupling')) != len(partners) or \
+                not any(l.startswith('shielding constant') for l in table):
+            with open(os.path.join(dirname, 'gimic.out')) as f:
+                sys.stdout.write(''.join(f.readlines()[-15:]))
+            sys.exit('GIMIC did not print the couplings: see %s/gimic.out' % dirname)
+        print('\n' + '\n'.join(table))
+        with open(os.path.join(dirname, 'couplings.txt'), 'w') as f:
+            f.write('\n'.join(table) + '\n')
+        print('\nTable written to %s/couplings.txt; the contributions of each atom are in %s/gimic.out' % (dirname, dirname))
+        made = sorted(n for n in os.listdir(dirname) if n.endswith('.vtu'))
+        for n in made:
+            print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
+        if made:
+            print('In ParaView open %s/ssc_<N>_%d.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are ssc_xx,'
+                  % (dirname, p['nucleus'], dirname))
+            print('ssc_yy, ssc_zz and their mean ssc: the density of the reduced coupling, 10^19 T^2 J^-1 per bohr^3.')
+            print('It diverges at both nuclei: set the colour range by hand.')
+        elif p['vtu']:
+            sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
+        print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
         return
     if not run_gimic(args, ask, p, dirname,
                      result='grep -E "^ atom  |shielding constant|isotropic magnetizability|isotropic anapole" gimic.out; ls -l *.vtu 2>/dev/null'):
@@ -1746,10 +1871,14 @@ def parse_args():
     ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
                     help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
     ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',
-                    help='rotational properties: nuclear g factor of each atom, 0 for the default NMR isotope')
+                    help='rotational properties, --nucleus: nuclear g factor of each atom, 0 for the default NMR isotope')
     ap.add_argument('--rotational-density', choices=['tensor', 'electronic'],
                     help='rotational properties: densities of g and M (tensor), or of xi - xi_dia and '
                          'sigma - sigma_dia without the inertia tensor and nuclear factors (electronic) [tensor]')
+    ap.add_argument('--nucleus', type=int, metavar='K',
+                    help='3d, shielding: the current induced by the magnetic moment of nucleus K instead of by a field '
+                         '(needs XDENS_NUC from pyscf2gimic.py --nuclei); with --mode shielding the integrals are the '
+                         'orbital part (DSO + PSO) of the spin-spin couplings of K with the --nuclei')
     ap.add_argument('--anapole', action='store_true', help='shielding: also compute the anapole magnetizability (anapole.vtu)')
     ap.add_argument('--anapole-origin', nargs=3, type=float, metavar='C',
                     help='shielding: origin for the anapole magnetizability in bohr [centre of the nuclei]; implies --anapole')
@@ -1833,7 +1962,11 @@ def main():
     if (args.mode or (rec and rec['mode'])) == 'shielding':
         return main_shielding(args, ask, rec)
 
-    atoms = load_geometry()
+    mode = args.mode or (rec and rec['mode']) or 'current'
+    nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
+    if nuc_wanted and mode != '3d':
+        sys.exit('--nucleus goes with --mode 3d and --mode shielding only')
+    atoms = load_geometry(need_xdens=not nuc_wanted)
     natoms = len(atoms)
     print('%d atoms (coordinates in bohr)' % natoms)
 

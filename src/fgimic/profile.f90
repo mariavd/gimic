@@ -166,7 +166,8 @@ contains
         end if
         if (nc == 6 .and. g%nslice(1) > 0 .and. g%nslice(2) > 0) then
             open(PFD, file='tropicity_squares_profile'//trim(suffix)//'.dat')
-            write(PFD, '(a)') '# GIMIC squares profile, split by tropicity (streamline tracing) [nA/T]'
+            write(PFD, '(a)') '# GIMIC squares profile, split by tropicity (streamline tracing) [' // &
+            trim(current_unit)//']'
             write(PFD, '(a)') '# x_centre  s_centre  cx  cy  cz  net  diatropic  paratropic  undefined'
             do b1=1,nb1
                 do n=1,nb2
@@ -203,7 +204,7 @@ contains
 
         ! ---- profile.dat: geometry, slices along both axes, nodes --------
         open(PFD, file='profile'//trim(suffix)//'.dat')
-        write(PFD, '(a)') '# GIMIC current profile; lengths in bohr, currents in nA/T'
+        write(PFD, '(a)') '# GIMIC current profile; lengths in bohr, currents in '//trim(current_unit)
         write(PFD, '(a,3f14.8)') '# grid origin        :', g%origin
         write(PFD, '(a,3f14.8)') '# basv1 (height)     :', g%basv(:,1)
         write(PFD, '(a,3f14.8)') '# basv2 (width)      :', g%basv(:,2)
@@ -246,7 +247,7 @@ contains
             write(PFD, '(a)') '#    n     x_start    x_centre' // &
                 '        cx            cy            cz' // &
                 '           net      positive      negative' // &
-                '      dJ/dx [nA/T/bohr]'
+                '      dJ/dx ['//trim(current_unit)//'/bohr]'
             do n=1,nb2
                 b2=slice_index(n, nb2, from_in)
                 x=real(n-1,DP)*d2
@@ -263,7 +264,7 @@ contains
             write(PFD, '(a)') '#    n     s_start    s_centre' // &
                 '        cx            cy            cz' // &
                 '           net      positive      negative' // &
-                '      dJ/ds [nA/T/bohr]'
+                '      dJ/ds ['//trim(current_unit)//'/bohr]'
             do b1=1,nb1
                 x=real(b1-1,DP)*d1
                 c=slice_centre(g, (real(b1,DP)-0.5d0)*d1, 0.5d0*g%l(2))
@@ -274,7 +275,7 @@ contains
             write(PFD, '(a)') ''
         end if
 
-        write(PFD, '(a)') '# Current per unit length at the Gauss nodes along the width [nA/T/bohr]'
+        write(PFD, '(a)') '# Current per unit length at the Gauss nodes along the width ['//trim(current_unit)//'/bohr]'
         write(PFD, '(a)') '#    j           x        weight' // &
                 '           net      positive      negative'
         if (from_in) then
@@ -299,7 +300,7 @@ contains
         ! ---- squares_profile.dat ---------------------------------------
         if (g%nslice(1) > 0 .and. g%nslice(2) > 0) then
             open(PFD, file='squares_profile'//trim(suffix)//'.dat')
-            write(PFD, '(a)') '# GIMIC squares profile: net current [nA/T] through each rectangle'
+            write(PFD, '(a)') '# GIMIC squares profile: net current ['//trim(current_unit)//'] through each rectangle'
             write(PFD, '(a,i6,a,i6,a)') '# matrix: ', nb1, ' rows (height slices, from the grid origin along basv1) x ', &
                 nb2, ' columns (width slices, in the order of current_profile.dat)'
             do b1=1,nb1
@@ -358,9 +359,10 @@ contains
 
         open(PFD, file='profile_points'//trim(suffix)//'.dat')
         write(PFD, '(a)') '# Analysis of the current profile along the width; x in bohr from the start of the profile'
-        write(PFD, '(a)') '# extremum  quantity        x            cx            cy            cz     dJ/dx [nA/T/bohr]'
+        write(PFD, '(a)') '# extremum  quantity        x            cx            cy            cz     dJ/dx [' // &
+            trim(current_unit)//'/bohr]'
         call nl
-        call msg_out('Current profile: extrema of dJ/dx [nA/T/bohr]')
+        call msg_out('Current profile: extrema of dJ/dx ['//trim(current_unit)//'/bohr]')
         do q=1,3
             do n=2,nb2-1
                 a=v(q,n-1); b=v(q,n); c=v(q,n+1)
@@ -387,10 +389,12 @@ contains
         end do
 
         write(PFD, '(a)') '#'
-        write(PFD, '(a)') '# zero crossings of the net current, and the current [nA/T] integrated between them (whole slices)'
+        write(PFD, '(a)') '# zero crossings of the net current, and the current [' // &
+            trim(current_unit)//'] integrated between them (whole slices)'
         write(PFD, '(a)') '#    x_from      x_to           net      positive      negative     [zero crossing at x_to: cx cy cz]'
         call nl
-        call msg_out('Current profile: zero crossings of the net current and the current between them [nA/T]')
+        call msg_out('Current profile: zero crossings of the net current and the current between them [' // &
+            trim(current_unit)//']')
         tot=0.d0
         xprev=0.d0
         do n=1,nb2
@@ -417,9 +421,10 @@ contains
         ! above 1% of its largest value, with the peak and the integral
         write(PFD, '(a)') '#'
         write(PFD, '(a)') '# blobs of the positive and the negative contribution: ranges above 1% of the largest value'
-        write(PFD, '(a)') '# quantity      x_from      x_to      x_peak   peak [nA/T/bohr]   current [nA/T]'
+        write(PFD, '(a)') '# quantity      x_from      x_to      x_peak   peak [' // &
+            trim(current_unit)//'/bohr]   current ['//trim(current_unit)//']'
         call nl
-        call msg_out('Current profile: positive and negative blobs (range, peak, current [nA/T])')
+        call msg_out('Current profile: positive and negative blobs (range, peak, current ['//trim(current_unit)//'])')
         do q=2,3
             call blobs(q)
         end do

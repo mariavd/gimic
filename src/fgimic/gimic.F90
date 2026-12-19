@@ -85,6 +85,8 @@ contains
         call getkw(input, 'basis', settings%basis)
         call getkw(input, 'xdens', settings%xdens)
         call getkw(input, 'density', settings%density)
+        call getkw(input, 'nucleus', settings%nucleus)
+        call getkw(input, 'xdens_nuc', settings%xdens_nuc)
         call getkw(input, 'magnet_axis', settings%magnet_axis)
         call getkw(input, 'magnet', settings%magnet)
         call getkw(input, 'openshell', settings%is_uhf)
@@ -99,6 +101,16 @@ contains
         settings%screen_thrs = SCREEN_THRS
         call getkw(input, 'Advanced.spherical', settings%use_spherical)
         call getkw(input, 'Advanced.GIAO', settings%use_giao)
+        if (settings%nucleus /= 0) then
+            ! the vector potential of a nuclear moment has no gauge origin
+            ! to choose, so there are no GIAO terms
+            settings%use_giao=.false.
+            if (settings%is_uhf) then
+                call msg_error('nucleus: implemented for closed-shell &
+                    &molecules only')
+                stop 1
+            end if
+        end if
         call getkw(input, 'Advanced.diamag', settings%use_diamag)
         call getkw(input, 'Advanced.paramag',settings%use_paramag)
         call getkw(input, 'Advanced.screening', settings%use_screening)
@@ -274,6 +286,54 @@ contains
         call del_getkw(input)
     end subroutine
 
+    ! position of the nucleus whose magnetic moment induces the current,
+    ! and the unit of the printed currents
+    subroutine set_nucleus()
+        type(atom_t), pointer :: atom
+        character(2) :: sym
+
+        if (settings%nucleus < 1 .or. settings%nucleus > get_natoms(mol)) then
+            write(str_g, '(a,i0,a,i0,a)') 'nucleus=', settings%nucleus, &
+                ': the molecule has ', get_natoms(mol), ' atoms'
+            call msg_error(str_g)
+            stop 1
+        end if
+        call get_atom(mol, settings%nucleus, atom)
+        call get_coord(atom, settings%nucleus_pos)
+        call get_symbol(atom, sym)
+        call use_nuclear_moment_units()
+        write(str_g, '(a,i0,3a)') 'Current induced by the magnetic moment &
+            &of nucleus ', settings%nucleus, ' (', trim(sym), ')'
+        call msg_info(str_g)
+        write(str_g, '(a,3f12.6)') '  at (bohr)', settings%nucleus_pos
+        call msg_info(str_g)
+        call msg_info('  "magnet" is the direction of the moment; au values &
+            &are per unit')
+        call msg_info('  of alpha^2 m, the other unit is ' // &
+            trim(current_unit))
+        call nl
+    end subroutine
+
+    ! the file with the densities of this run
+    function run_dens_file() result(fname)
+        character(128) :: fname
+
+        if (settings%nucleus /= 0) then
+            fname=settings%xdens_nuc
+        else
+            fname=settings%xdens
+        end if
+    end function
+
+    subroutine read_run_dens()
+        if (settings%nucleus /= 0) then
+            call set_nucleus()
+            call read_dens(xdens, settings%xdens_nuc, settings%nucleus)
+        else
+            call read_dens(xdens, settings%xdens)
+        end if
+    end subroutine
+
     subroutine driver
         type(cao2sao_t) :: c2s
 
@@ -290,7 +350,7 @@ contains
             end if
 
             call new_dens(xdens, mol)
-            call read_dens(xdens, settings%xdens)
+            call read_run_dens()
             ! a MOL file that does not match the density gives wrong
             ! results without any other sign
             call check_electron_count(mol, xdens, settings%check_electrons)
@@ -361,14 +421,14 @@ contains
 
         if (settings%dryrun) then
             ! estimate the run time when the density is there to be read
-            inquire(file=settings%xdens, exist=have_dens)
+            inquire(file=run_dens_file(), exist=have_dens)
             if (have_dens) then
                 if (settings%use_spherical) then
                     call new_c2sop(c2s,mol)
                     call set_c2sop(mol, c2s)
                 end if
                 call new_dens(xdens, mol)
-                call read_dens(xdens, settings%xdens)
+                call read_run_dens()
                 ! an open-shell run computes four fields: total, alpha,
                 ! beta and the spin density
                 if (settings%is_uhf) then
@@ -459,14 +519,14 @@ contains
 
         if (settings%dryrun) then
             ! estimate the run time when the density is there to be read
-            inquire(file=settings%xdens, exist=have_dens)
+            inquire(file=run_dens_file(), exist=have_dens)
             if (have_dens) then
                 if (settings%use_spherical) then
                     call new_c2sop(c2s,mol)
                     call set_c2sop(mol, c2s)
                 end if
                 call new_dens(xdens, mol)
-                call read_dens(xdens, settings%xdens)
+                call read_run_dens()
                 call integral_eta(grid, mol, xdens)
                 call del_dens(xdens)
                 if (settings%use_spherical) call del_c2sop(c2s)

@@ -90,7 +90,8 @@ contains
         ! the rotational g tensor and the spin-rotation tensors also need
         ! the electron density and the nuclei
         want_rho = settings%prop .and. &
-            (settings%rotational_g .or. settings%spin_rotation)
+            (settings%rotational_g .or. settings%spin_rotation .or. &
+             settings%nucleus /= 0)
         if (want_rho) then
             if (mpi_world_size > 1) then
                 call msg_error('Properties.rotational_g and spin_rotation &
@@ -1046,6 +1047,16 @@ contains
           close(GRIDELE)
         end if
 
+        ! the tensor is the current induced by a nuclear magnetic moment:
+        ! the integrals have another meaning
+        if (settings%nucleus /= 0) then
+          call nuclear_property(this, grd, wg, coord, nelpts, nuclei, &
+                                elements_exists, cells)
+          deallocate(wg, coord, nelpts, nuclei, grd)
+          if (elements_exists) deallocate(cells)
+          return
+        end if
+
         ! assume jtens has been calculated in the same order
         ! calculate shielding tensor diagonal elements
         allocate(intsigma(npts,3),pdata(npts))
@@ -1419,6 +1430,197 @@ contains
             c(3) = p(1)*q(2) - p(2)*q(1)
         end function
     end subroutine
+    ! Properties of the current induced by the magnetic moment of nucleus
+    ! K (nucleus=K): T(:,b) is the current per unit of alpha^2 m_Kb, in the
+    ! sign convention of GIMIC's tensor (minus the electronic current).
+    !
+    ! - The magnetic field that this current makes at another nucleus L
+    !   couples the two moments: E = m_L K_LK m_K with the reduced indirect
+    !   spin-spin coupling tensor
+    !       K_LK(a,b) = alpha^4 int [r_L x T(:,b)]_a / r_L^3 d^3r,
+    !   r_L = r - R_L. It holds the orbital part of the coupling, the
+    !   diamagnetic and paramagnetic spin-orbit terms (DSO + PSO); the
+    !   Fermi-contact and spin-dipole terms are spin densities, not
+    !   currents, and are not included. J = h gamma_K gamma_L K / (4 pi^2).
+    ! - The magnetic moment of this current, mu = 1/2 int r x J, is minus
+    !   m_K times the shielding tensor of K for a common gauge origin at
+    !   the coordinate origin (reciprocity):
+    !       sigma_K(a,b) = alpha^2 / 2 int [r x T(:,a)]_b d^3r
+    !   with a the component of the moment and b that of the field.
+    subroutine nuclear_property(this, grd, wg, coord, nelpts, nuclei, &
+            elements_exists, cells)
+        use vtkplot_module
+        type(jfield_t) :: this
+        real(DP), dimension(:,:), intent(in) :: grd, coord
+        real(DP), dimension(:), intent(in) :: wg
+        integer(int32), dimension(:,:), intent(in) :: nelpts
+        integer, dimension(:), intent(in) :: nuclei
+        logical, intent(in) :: elements_exists
+        integer(int32), allocatable, intent(in) :: cells(:,:)
+
+        real(DP), dimension(:,:), pointer :: jtens
+        real(DP), allocatable :: vdata(:,:), acont(:,:), gnuc(:)
+        integer, allocatable :: owner(:)
+        character(len=12), dimension(4), parameter :: ssc_names = &
+            (/ 'ssc         ', 'ssc_xx      ', 'ssc_yy      ', 'ssc_zz      ' /)
+        real(DP), dimension(3,3) :: t, s, sig
+        real(DP), dimension(3) :: r, c
+        real(DP) :: r3, x, kiso, kpos, kneg, gk, gl, jfac
+        integer :: i, k, l, n, a, b, z, npts, natoms, iatom, last
+        character(len=70) :: filename
+        ! reduced coupling: au (E_h / (e hbar / m_e)^2) in 10^19 T^2 J^-1
+        real(DP), parameter :: fac_au2si = 1.26726063d9
+        real(DP), parameter :: af2 = ALPHA_FS**2
+
+        jtens => this%tens
+        npts = size(wg)
+        natoms = size(coord, 1)
+        k = settings%nucleus
+        if (size(this%symbols) /= natoms) then
+            call msg_error('nuclear_property(): coord.au and MOL differ')
+            stop 1
+        end if
+
+        ! nuclear g factors of the usual NMR isotopes, or Properties.nuclear_g
+        allocate(gnuc(natoms))
+        gnuc = 0.d0
+        do l=1, natoms
+            z = element_number(this%symbols(l))
+            if (z == 0) z = nint(this%zcharge(l))
+            if (z >= 1 .and. z <= NUCDATA_MAX) gnuc(l) = nuc_g(z)
+        end do
+        if (allocated(settings%nuclear_g)) then
+            where (settings%nuclear_g /= 0.d0) gnuc = settings%nuclear_g
+        end if
+        gk = gnuc(k)
+
+        ! the atom whose grid a point belongs to
+        allocate(owner(npts))
+        iatom = 1
+        last = nelpts(1,2)
+        do i=1, npts
+            do while (i > last .and. iatom < natoms)
+                iatom = iatom + 1
+                last = last + nelpts(iatom,2)
+            end do
+            owner(i) = iatom
+        end do
+
+        write(*,*) ""
+        write(*,"(X,A,I0,3A)") "Current induced by the magnetic moment of &
+            &nucleus ", k, " (", trim(this%symbols(k)), ")"
+        write(*,*) "tensors: row = component at the other nucleus (of the"
+        write(*,*) "field for the shielding), column = component of the moment"
+
+        ! shielding of nucleus K by reciprocity
+        sig = 0.d0
+        do i=1, npts
+            t = reshape(jtens(:,i), (/3,3/))
+            r = grd(i,:)
+            do a=1, 3
+                c = cross3(r, t(:,a))
+                sig(:,a) = sig(:,a) + wg(i)*c
+            end do
+        end do
+        sig = 0.5d0*af2*1.d6*sig
+        write(*,*) ""
+        write(*,"(X,A,I0,A)") "shielding of nucleus ", k, " (ppm), common &
+            &gauge origin at the coordinate origin"
+        do a=1, 3
+            write(*,"(X,A10,I1,3F16.6)") "sigma row ", a, sig(a,:)
+        end do
+        write(*,"(X,A36,F16.6)") "shielding constant (reciprocity) = ", &
+            (sig(1,1) + sig(2,2) + sig(3,3))/3.d0
+        write(*,*) "****************************************************"
+
+        ! coupling with the other nuclei
+        allocate(vdata(npts,4), acont(natoms,3))
+        do n=1, size(nuclei)
+            l = nuclei(n)
+            if (l == k) cycle
+            gl = gnuc(l)
+            s = 0.d0
+            kpos = 0.d0
+            kneg = 0.d0
+            acont = 0.d0
+            do i=1, npts
+                t = reshape(jtens(:,i), (/3,3/))
+                r = grd(i,:) - coord(l,:)
+                r3 = sqrt(sum(r**2))**3
+                do b=1, 3
+                    c = cross3(r, t(:,b))/r3
+                    s(:,b) = s(:,b) + wg(i)*c
+                    vdata(i,b+1) = c(b)
+                end do
+                vdata(i,1) = (vdata(i,2) + vdata(i,3) + vdata(i,4))/3.d0
+                x = wg(i)*vdata(i,1)
+                acont(owner(i),1) = acont(owner(i),1) + x
+                if (x >= 0.d0) then
+                    kpos = kpos + x
+                    acont(owner(i),2) = acont(owner(i),2) + x
+                else
+                    kneg = kneg + x
+                    acont(owner(i),3) = acont(owner(i),3) + x
+                end if
+            end do
+            ! reduced coupling in 10^19 T^2 J^-1
+            x = af2**2*fac_au2si
+            s = s*x
+            vdata = vdata*x
+            acont = acont*x
+            kpos = kpos*x
+            kneg = kneg*x
+            kiso = (s(1,1) + s(2,2) + s(3,3))/3.d0
+            ! J (Hz) = g_K g_L mu_N^2 E_h/h K(au)
+            jfac = gk*gl*(0.5d0/PROTON_MASS_AU)**2*HARTREE_KHZ*1.d3/fac_au2si
+
+            write(*,*) ""
+            write(*,"(X,A,I0,3A,I0,3A)") "spin-spin coupling ", l, " (", &
+                trim(this%symbols(l)), ") - ", k, " (", &
+                trim(this%symbols(k)), "), orbital part (DSO + PSO)"
+            write(*,*) "reduced coupling tensor K in 10^19 T^2 J^-1"
+            do a=1, 3
+                write(*,"(X,A6,I1,3F16.6)") "K row ", a, s(a,:)
+            end do
+            write(*,"(X,A30,F16.6)") "isotropic K           = ", kiso
+            write(*,"(X,A30,F16.6)") "positive contribution = ", kpos
+            write(*,"(X,A30,F16.6)") "negative contribution = ", kneg
+            if (gk /= 0.d0 .and. gl /= 0.d0) then
+                write(*,"(X,A30,F16.6,A,F10.6,A,F10.6)") &
+                    "isotropic J (Hz)      = ", kiso*jfac, &
+                    "   nuclear g factors:", gl, ",", gk
+            else
+                write(*,*) "no nuclear g factor for one of the nuclei &
+                    &(Properties.nuclear_g sets one): J not printed"
+            end if
+            write(*,*) "K atom contributions, total, positive, negative"
+            do i=1, natoms
+                write(*,"(A5,I5,3F16.6)") "atom ", i, acont(i,:)
+            end do
+            write(*,"(A10,3F16.6)") "sum ", sum(acont(:,1)), &
+                sum(acont(:,2)), sum(acont(:,3))
+            write(*,*) "****************************************************"
+
+            ! the integrand: the isotropic coupling density and those of
+            ! the diagonal elements, in 10^19 T^2 J^-1 bohr^-3
+            if (elements_exists) then
+                write(filename, '(a,i0,a,i0,a)') "ssc_", l, "_", k, ".vtu"
+                call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                    this%grid%xdata, ssc_names, vdata, cells)
+                write(*,*) 'written ', trim(filename)
+            end if
+        end do
+        deallocate(vdata, acont, gnuc, owner)
+    contains
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
+    end subroutine
+
     ! The rotational g tensor and the nuclear spin-rotation tensors from
     ! the current density tensor and the electron density rho. In atomic
     ! units, with J^B_beta the current induced by a unit field along beta
