@@ -97,6 +97,10 @@ when the origin moves by (1,1,1) bohr, relative to the value.
 | aug-cc-pVQZ | -0.2679 | 0.2328 | 0.3439 | -0.2090 | -0.01753 | 0.7 % |
 | aug-cc-pVQZ, uncontracted | -0.2679 | 0.2328 | 0.3439 | -0.2090 | -0.01754 | 0.6 % |
 | aug-cc-pVQZ, Turbomole | -0.2679 | 0.2327 | 0.3434 | -0.2088 | -0.01754 | 0.7 % |
+| def2-QZVPD | -0.2679 | 0.2330 | 0.3438 | -0.2091 | -0.01724 | 1.9 % |
+| d-aug-cc-pVDZ | -0.2689 | 0.2332 | 0.3421 | -0.2110 | -0.01695 | 17 % |
+| d-aug-cc-pVTZ | -0.2687 | 0.2328 | 0.3431 | -0.2085 | -0.01768 | 1.4 % |
+| d-aug-cc-pVQZ | -0.2684 | 0.2329 | 0.3439 | -0.2089 | -0.01760 | 0.4 % |
 
 PySCF and Turbomole densities give the same tensor. Diffuse functions
 matter more than the cardinal number: aug-cc-pVTZ is within 1 % of
@@ -104,8 +108,15 @@ aug-cc-pVQZ in every element and 0.5 % in the isotropic value, def2-TZVPD
 within 2.5 % in the elements and 7 % in the isotropic value, and def2-TZVP
 without diffuse functions is not usable. The integrand weights the current
 with r squared, and the isotropic value is a small remainder of large
-elements of opposite sign, so it is the most sensitive number. One molecule
-and Hartree-Fock only; aug-cc-pV5Z was not run.
+elements of opposite sign, so it is the most sensitive number. The
+d-aug-cc-pVXZ and def2-QZVPD rows were added on a suggestion by a
+colleague: the elements agree within 1 % from d-aug-cc-pVDZ on, the
+isotropic value settles at about -0.0176 au, and the origin test falls with
+the basis set (17, 1.4, 0.4 %), so it reflects the non-conservation of the
+current in the finite basis. The grid built for aug-cc-pVQZ was used for
+all rows; a grid built for d-aug-cc-pVDZ gives the same tensor to 1e-6 au.
+One molecule and Hartree-Fock only; aug-cc-pV5Z was not run. The gap to
+M and M'' remains in every basis set.
 
 Note on the input: the `MOL` file of this run listed the contractions in the
 order of the Turbomole basis file, with the diffuse functions of the aug-

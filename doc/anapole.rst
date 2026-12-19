@@ -106,11 +106,21 @@ def2-TZVPD                 -0.2618  0.2294  -0.01627   5.0 %
 aug-cc-pVTZ                -0.2688  0.2345  -0.01744   2.1 %
 aug-cc-pVQZ                -0.2679  0.2328  -0.01753   0.7 %
 aug-cc-pVQZ, uncontracted  -0.2679  0.2328  -0.01754   0.6 %
+def2-QZVPD                 -0.2679  0.2330  -0.01724   1.9 %
+d-aug-cc-pVDZ              -0.2689  0.2332  -0.01695   17 %
+d-aug-cc-pVTZ              -0.2687  0.2328  -0.01768   1.4 %
+d-aug-cc-pVQZ              -0.2684  0.2329  -0.01760   0.4 %
 =========================  =======  ======  =========  ===========
 
 The origin test is the printed change of the isotropic value for an origin
-moved by (1,1,1) bohr, relative to the value. aug-cc-pVTZ is within 1 % of
-aug-cc-pVQZ in every element; def2-TZVP without diffuse functions is not
+moved by (1,1,1) bohr, relative to the value. It shrinks as the basis set
+grows, because it measures how far the current of the finite basis set is
+from being conserved. The tensor elements converge quickly once diffuse
+functions are present (even d-aug-cc-pVDZ is within 1 % of d-aug-cc-pVQZ),
+the isotropic value much more slowly: it is about -0.0176 au, and only
+aug-cc-pVQZ and d-aug-cc-pVQZ have origin tests below 1 %. A second set of
+diffuse functions helps the isotropic value more than going from
+def2-TZVPD to def2-QZVPD. def2-TZVP without diffuse functions is not
 sufficient. This is one molecule at one level of theory: check the origin
 test of your own calculation.
 
