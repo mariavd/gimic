@@ -336,7 +336,7 @@ contains
             do imo=1,nbas(irrep)
                 ioffc=ioffc+1
                 length=nbas(irrep)
-                call scopy(length,cfull(ioffr,ioffc),1,csym(ioffp),1)
+                call dcopy(length,cfull(ioffr,ioffc),1,csym(ioffp),1)
                 ioffp=ioffp+length
             end do
             ioffr=ioffr+nbas(irrep)
@@ -388,7 +388,7 @@ contains
                 do irrep1=1,irrep2-1
                     ioffr=ioffr+nbas(irrep1)
                 end do
-                call scopy(length,csym(ioffp),1,cfull(ioffr,ioffc),1)
+                call dcopy(length,csym(ioffp),1,cfull(ioffr,ioffc),1)
                 ioffp=ioffp+length
             end do
         end do
@@ -746,7 +746,7 @@ contains
 ! CANONICAL ORBITALS, IFLAGS(64).NE.0)
 !
             if(iflags(64).eq.0) then
-                call sscal(irpdpd(irrepx,21),halfm,scr(isij),1)
+                call dscal(irpdpd(irrepx,21),halfm,scr(isij),1)
             endif
 !
 ! MAKE PERTURBED OCCUPIED MOs
@@ -843,7 +843,7 @@ contains
 !
             call symc2(scr(istart),scr(iddens),nbas,nbasi,.false.,ispin,irrepx)
 
-            call scopy(nbas*nbas,scr(istart),1,scr(iddens),1)
+            call dcopy(nbas*nbas,scr(istart),1,scr(iddens),1)
 
             istart2=istart
             istart3=istart2+nbasc*nbas
@@ -915,7 +915,7 @@ contains
 !
 ! ADD CORRELATION CONTRIBUTION TO HF PART
 !
-                call saxpy(nbasc*nbasc,1.d0,scr(iscr1),1,scr(iddens),1)
+                call daxpy(nbasc*nbasc,1.d0,scr(iscr1),1,scr(iddens),1)
 !
 ! ANTISYMMETRIZE PERTURBED DENSITY MATRIX: D(mu,nu) = 1/2 (D(mu,nu) - D(nu,mu))
 !
