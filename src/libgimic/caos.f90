@@ -34,10 +34,7 @@ contains
         call get_gto_nlm(l, f)
         call cao2(ctr, sum(r**2), bfval, dbfval)
 
-        rp(0,:)=D1
-        do i=1,l
-            rp(i,:)=rp(i-1,:)*r
-        end do
+        call powers(r, l, rp)
 
         do i=1,ctr%nccomp
             n=nint(f(:,i))
@@ -62,47 +59,63 @@ contains
         type(contraction_t), intent(in), target :: ctr
         real(DP), dimension(:), intent(out) :: val
 
-        real(DP) :: p
         real(DP) :: q
         integer(I4) :: i
+        integer(I4), dimension(3) :: n
         real(DP), dimension(:,:), pointer :: f
-        real(DP) :: rr2
-
-        rr2=sum(r**2)
+        real(DP), dimension(0:MAX_L,3) :: rp   ! rp(n,ax) = r(ax)**n
 
         call get_gto_nlm(ctr%l, f)
-        q=cao(ctr, rr2)
+        q=cao(ctr, sum(r**2))
+        call powers(r, ctr%l, rp)
         do i=1,ctr%nccomp
-            p=product(r**f(:,i))*q
-!            if (abs(p) > 1.d-20) val(i)=p
-            val(i)=p
+            n=nint(f(:,i))
+            val(i)=rp(n(1),1)*rp(n(2),2)*rp(n(3),3)*q
         end do
     end subroutine
 
+    ! derivative along axis ax, as dval(:,ax) of cgto_dr
     subroutine dcgto(r, ctr, ax, val)
         real(DP), dimension(:), intent(in) :: r
         type(contraction_t), intent(in), target :: ctr
         integer(I4), intent(in) :: ax
         real(DP), dimension(:), intent(out) :: val
 
-        real(DP) :: bfval, dbfval
+        real(DP) :: bfval, dbfval, p, q
         real(DP), dimension(:,:), pointer :: f
-        real(DP), dimension(3) :: df
-        real(DP) :: up, down
+        real(DP), dimension(0:MAX_L,3) :: rp   ! rp(n,ax) = r(ax)**n
+        integer(I4), dimension(3) :: n, m
         integer(I4) :: i
-        real(DP) :: rr2
-
-        rr2=sum(r**2)
 
         call get_gto_nlm(ctr%l,f)
-        call cao2(ctr, rr2, bfval, dbfval)
+        call cao2(ctr, sum(r**2), bfval, dbfval)
+        call powers(r, ctr%l, rp)
         do i=1,ctr%nccomp
-            df=f(:,i)
-            df(ax)=df(ax)-1.d0
-            if (df(ax) < D0) df(ax)=D0
-            down=f(ax,i)*product(r**df)*bfval
-            up=2.d0*r(ax)*product(r**f(:,i))*dbfval
-            val(i)=down-up
+            n=nint(f(:,i))
+            p=rp(n(1),1)*rp(n(2),2)*rp(n(3),3)
+            if (n(ax) > 0) then
+                m=n
+                m(ax)=m(ax)-1
+                q=rp(m(1),1)*rp(m(2),2)*rp(m(3),3)
+                val(i)=n(ax)*q*bfval-2.d0*r(ax)*p*dbfval
+            else
+                val(i)=-2.d0*r(ax)*p*dbfval
+            end if
+        end do
+    end subroutine
+
+    ! rp(n,ax) = r(ax)**n for n = 0..l, by repeated multiplication: the
+    ! angular exponents are integers, so no pow() calls are needed
+    pure subroutine powers(r, l, rp)
+        real(DP), dimension(:), intent(in) :: r
+        integer(I4), intent(in) :: l
+        real(DP), dimension(0:MAX_L,3), intent(out) :: rp
+
+        integer(I4) :: i
+
+        rp(0,:)=D1
+        do i=1,l
+            rp(i,:)=rp(i-1,:)*r(1:3)
         end do
     end subroutine
 

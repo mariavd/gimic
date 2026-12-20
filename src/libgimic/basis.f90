@@ -122,6 +122,12 @@ contains
         real(DP) :: r2
         integer(I4) :: i,j
 
+        if (size(idxv) < basis%nctr) then
+            write(str_g, '(a,i0,a,i0,a)') 'filter_screened(): room for ', &
+                size(idxv), ' contractions, the basis has ', basis%nctr, '!'
+            call msg_critical(str_g)
+            stop 1
+        end if
         r2=sqrt(sum(r**2))
         j=1
         do i=1,basis%nctr
