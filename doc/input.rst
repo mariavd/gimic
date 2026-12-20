@@ -24,11 +24,16 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral
-    This keyword determines what is to be calculated, and in what order.
+calc=cdens,integral,divj,edens
+    This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
-    ’integral’ – integrate the current flow through a cut-plane. Each of these options
+    ’integral’ – integrate the current flow through a cut-plane,
+    ’divj’ – calculate the divergence of the current density in every
+    grid point, ’edens’ – calculate the electron density in every grid
+    point (see below for both). Each of these options
     have their own respective sections to specify options and grids.
+    In MPI runs, rank zero computes and writes ``divj``, vorticity and
+    ``edens``. Use OpenMP threads for parallelism in those modes.
 
 title
     Useless keyword, but since every program with a bit of self respect
@@ -39,13 +44,28 @@ basis=MOL
 
 density=XDENS
     Name of the density file (eg. XDENS). A relative path can also be given.
+    A file with one number per line, as the interfaces write it, is read by
+    all OpenMP threads; any other layout is read more slowly.
+
+nucleus=K
+    Compute the current induced by the magnetic moment of nucleus K (atom
+    number in MOL) instead of the current induced by a uniform field; see
+    :doc:`nuclear-moment`. ``magnet`` is then the direction of the moment.
+    Default 0: uniform field.
+
+xdens\_nuc=XDENS\_NUC
+    Name of the file with the densities for ``nucleus`` (written by
+    ``pyscf2gimic.py --nuclei``).
 
 debug=1
     Set debug level. The higher the number, the more useless output one
     gets.
 
 openshell=false
-    Open-shell calculation
+    Open-shell calculation. For file grids with a mesh, ``jvec.vtu``
+    contains the total current. The separate spin outputs are
+    ``jvecalpha.vtu``, ``jvecbeta.vtu`` and ``jvecspindens.vtu``.
+    With ``prop=on`` the properties refer to the total current.
     
 magnet=[Bx,By,Bz] 
     Define the direction of the external magnetic field by its vector 
@@ -59,6 +79,20 @@ magnet\_axis=z
     Note that ``magnet\_axis=X`` is used to specify the magnetic field 
     along the direction which is orthogonal to the molecular plane, but 
     parallel to the integration plane.
+
+    .. warning::
+
+       ``magnet\_axis=X`` is not recommended. The field is not derived from
+       the molecule but from the definition of the bond grid: it is
+       perpendicular to the plane through the two bond atoms and the
+       fixpoint. Its direction, and with it the sign of the integrated
+       current, therefore depends on which atoms are chosen and in which
+       order they are given, and it differs between integration planes of
+       the same molecule unless these three atoms always lie in the same
+       plane. In a non-planar molecule it is in general not the direction
+       one has in mind. For reproducible results give the field explicitly
+       with ``magnet=[Bx,By,Bz]`` (or ``magnet\_axis=x``, ``y`` or ``z``) and
+       quote it together with the results.
 
 Grid section
 -----------------
@@ -115,6 +149,10 @@ fixpoint=c
     Alternatively, specify an arbitrary point using the keyword ``fixcoord``.
 
 fixcoord=[x, y, z]
+
+    Alternatively, specify the atoms of the ring the integration starts from with ``towards``: their centroid is then the fixed point, and the sign of the current is chosen such that diatropic currents are positive, whatever the order of the bond atoms (see the section on grids).
+
+towards=[1, 2, 3, 4, 5, 6]
     Specify an arbitrary point in 3D as the third point defining the integration plane.
     Alternatively, specify an atomic index using the keyword ``fixpoint``.
     
@@ -175,7 +213,28 @@ rotation=[a, b, c]
 
 rotation_origin=[x, y, z] 
     The point in space around which to rotate. If not specified, the rotation is 
-    done at the middle of the bond.
+    done at the middle of the bond for a bond grid and at the centre of the grid 
+    for a base grid.
+
+Grid from a file
+~~~~~~~~~~~~~~~~~~
+
+An arbitrary set of points can be read from a file with
+
+Grid(file) {
+  file=points.grd
+}
+
+file=points.grd
+    Name of a text file with one grid point per line, given as the three
+    Cartesian coordinates ``x y z`` in bohr. Results are written in the
+    order of the points in the file.
+
+A grid of this type has no basis vectors, so the magnetic field has to be
+given with ``magnet=[Bx,By,Bz]`` or ``magnet_axis=x,y,z``; it is used exactly
+as given. Note that for base and bond grids GIMIC reverses the field if it
+has a positive component along the third basis vector of the grid, which
+changes the sign of the current density and of its divergence.
 
 Advanced section
 -----------------
@@ -188,11 +247,28 @@ Advanced {
 
 The available keywords are:
 
+vti_format=binary
+    Format of the ".vti" files for ParaView: ``binary`` (the default) or
+    ``ascii``. Binary files are several times smaller and load much faster;
+    they hold single precision numbers (about seven digits), text files six
+    digits. Use ``ascii`` only if the files have to be readable as text; to
+    get the numbers of a binary file as a table, use ``vti2csv``
+    (see :doc:`output`).
+
+vtu_format=binary
+    Format of the ".vtu" files (``jvec.vtu``, ``divj.vtu``, ``edens.vtu``, ``sigma_<N>.vtu``,
+    ``intchi.vtu``): ``binary`` (the default) or ``ascii``. As for the
+    ".vti" files, binary files are several times smaller and hold single
+    precision numbers.
+
 lip_order=5
     Polynomial order of the Lagrange Interpolation Polynomials.
     If a calculation has been preformed on a even spaced grid, generate a
     grid suitable for Gaussian integration by doing Lagrange interpolation
 
+
+divj_step=1.0e-3
+    Step length in bohr of the finite differences used by ``calc=divj``.
 
 spherical=off
     Use spherical cartesians (i.e. 5d/7f/10g…). This is usually handled
@@ -207,11 +283,150 @@ paramag=on
 GIAO=on
     Turn on/off gauge including atomic orbtitals (experts only)
 
+check_electrons=on
+    Compute the number of electrons in the density, tr(DS), at start-up and
+    stop if it is not a whole number. That happens when the basis set in the
+    ``MOL`` file does not match the density, for example when the
+    contractions of an atom are not grouped by angular momentum
+    (see :ref:`basis-check`). With ``off`` GIMIC only warns.
+
 screening=on
     Use screening to speed up calculations
 
 screen\_thrs=1.d-8
     Screening threshold
+
+Divergence of the current density
+-----------------------------------
+
+With ``calc=divj`` the divergence of the current density (the current
+leakage) is calculated in every point of the grid. All grids can be used:
+evenly spaced base and bond grids as well as a list of points read from
+a file with ``Grid(file)``. For example:
+
+calc=divj
+
+Grid(file) {
+  file=points.grd
+}
+
+Advanced {
+  divj_step=1.0e-3
+}
+
+The divergence is obtained with central differences. For each grid point
+**r** the current density is calculated in the six points displaced by
+:math:`\pm h` along the Cartesian axes, and
+
+.. math::
+
+   \nabla \cdot \mathbf{J}(\mathbf{r}) \approx \sum_{a=x,y,z}
+   \frac{J_a(\mathbf{r} + h\mathbf{e}_a) - J_a(\mathbf{r} - h\mathbf{e}_a)}{2h}
+
+The step *h* is set with ``divj_step`` in the Advanced section. The points of
+the stencil are generated around each grid point separately, so the accuracy
+does not depend on the spacing or the regularity of the grid, and a calculation
+costs six times as much as a ``calc=cdens`` calculation on the same grid. The
+error of the central difference is proportional to :math:`h^2`. It is largest
+close to the nuclei; repeat the calculation with a different step to check it.
+
+The results are in atomic units and are written to ``divj.txt``, ``divj.vti``
+and ``divj.vtu``, see the description of the generated files. The largest
+absolute value, its position and the root mean square over the grid are
+printed in the output.
+
+The divergence vanishes for the exact current density. With finite basis
+sets it does not, and its magnitude shows where and how much charge
+conservation is violated.
+
+Vorticity and Q criterion
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The six displaced points give all nine derivatives
+:math:`G_{ac} = \partial J_a / \partial x_c`, not only the three that make up
+the divergence. With ``vorticity=on`` in the Essential section a
+``calc=divj`` calculation also writes, at no extra cost:
+
+* the vorticity :math:`\boldsymbol{\omega} = \nabla \times \mathbf{J}`;
+* its component along the unit vector of the magnetic field,
+  :math:`\boldsymbol{\omega} \cdot \hat{\mathbf{B}}`;
+* the Q criterion
+
+  .. math::
+
+     Q = \tfrac{1}{2}\left(\lVert \mathbf{W} \rVert^2 - \lVert \mathbf{S} \rVert^2\right)
+       = -\tfrac{1}{2} \sum_{a,c} G_{ac} G_{ca},
+
+  where :math:`\mathbf{S}` and :math:`\mathbf{W}` are the symmetric and the
+  antisymmetric parts of :math:`\mathbf{G}`. Q is positive where rotation
+  dominates over strain, that is, inside vortices.
+
+calc=divj
+
+Essential {
+  vorticity=on
+}
+
+The quantities are the same as those of ParaView's Gradient filter
+("Compute Vorticity", "Compute QCriterion"), but the derivatives come from
+the current density itself instead of from neighbouring grid points, so they
+do not depend on the grid spacing.
+
+The sign of :math:`\boldsymbol{\omega} \cdot \hat{\mathbf{B}}` does not change
+when the field is reversed. Around a vortex core it is positive for a
+diatropic and negative for a paratropic vortex. On a plane 1 bohr above
+benzene it is negative in the paratropic region at the centre of the ring and
+positive above the C–C bonds. It is not a tropicity, however. The vorticity
+changes sign in the outer part of any vortex whose current falls off faster
+than 1/r, and it is non-zero in shear flow. Above benzene it is negative
+between 3.5 and 4.5 bohr from the axis on the line through the bond midpoints, where the current is diatropic and Q
+is positive. For the tropicity use ``tropicity=on`` (see below), which
+follows the streamlines.
+
+Electron density
+-----------------
+
+With ``calc=edens`` the electron density of the unperturbed density matrix in
+the density file,
+
+.. math::
+
+   \rho(\mathbf{r}) = \sum_{\mu\nu} D_{\mu\nu}\,
+   \chi_\mu(\mathbf{r})\,\chi_\nu(\mathbf{r}),
+
+is calculated in every point of the grid, in electrons per bohr³. The basis
+functions are those of the current density calculation, so the density is the
+one that the currents come from. No magnetic field is needed: ``magnet`` and
+``magnet_axis`` can be left out. All grids can be used, for example an evenly
+spaced box for isosurfaces in ParaView::
+
+   calc=edens
+
+   Grid(base) {
+       type=even
+       origin=[-8.0, -8.0, -5.0]
+       ivec=[1.0, 0.0, 0.0]
+       jvec=[0.0, 1.0, 0.0]
+       lengths=[16.0, 16.0, 10.0]
+       spacing=[0.1, 0.1, 0.1]
+   }
+
+The density is written to ``edens.txt``, ``edens.vti`` (evenly spaced grids)
+and ``edens.vtu`` (grids read from a file and Gauss grids, if the mesh
+``grid.1.ele`` is there), see the description of the generated files. For
+open shells the alpha, beta and spin (alpha − beta) densities are written as
+well.
+
+On a three-dimensional grid the density is also integrated, and the number of
+electrons inside the grid is printed next to tr(DS), the number of electrons
+in the density. Gauss and Lobatto grids use their quadrature weights, evenly
+spaced grids the trapezoidal rule, and a grid read from a file the weights in
+``grid_w.grd`` if that file is in the directory (the grids made by
+``gimic-prepare --mode shielding``). The density has cusps at the nuclei,
+which a box grid resolves only with a very fine spacing: for benzene a Gauss
+grid with 0.2 bohr spacing gives 41.9 electrons, while the molecular grid of
+``gimic-prepare --mode shielding`` gives 42.0000. Use the count on a box grid
+as a rough check only.
 
 Section: Essential
 ----------------------
@@ -234,6 +449,173 @@ integration grid is sensible in “tricky” molecules.
 
 jmod=off
     Unless necessary, it should be turned off to save computational time.
+
+Shieldings and magnetizability
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+prop=off
+    With ``prop=on`` a ``calc=cdens`` calculation on a grid read from a file
+    integrates the current density to the nuclear magnetic shieldings and
+    the magnetizability. ``gimic-prepare --mode shielding`` writes the grid
+    and the input (see :doc:`scripts`). The grid is a molecular integration
+    grid of numgrid: besides the points (``Grid(file) { file=gridfile.grd }``)
+    GIMIC reads, from the directory of the run, the integration weights
+    ``grid_w.grd``, the number of points of each atom ``nelpts.info`` and
+    the nuclei ``coord.au``. If one of them is missing, or if their numbers
+    of points or atoms do not agree, GIMIC stops with a message before
+    anything is computed. If the mesh ``grid.1.ele`` is there too, the
+    integrands are written as ".vtu" files (see :doc:`output`).
+
+What is computed with ``prop=on`` is chosen in the section::
+
+   Properties {
+      ...
+   }
+
+shielding=on
+    Compute the shieldings.
+
+magnetizability=on
+    Compute the magnetizability.
+
+anapole=off
+    Compute the anapole magnetizability (see :doc:`anapole`).
+
+anapole_origin=[x, y, z]
+    The origin for the anapole magnetizability, in bohr. Without the
+    keyword: the centre of the nuclei.
+
+rotational_g=off
+    Compute the rotational g tensor (see :doc:`rotational`).
+
+spin_rotation=off
+    Compute the nuclear spin-rotation tensors of the nuclei chosen with
+    ``nuclei`` (see :doc:`rotational`).
+
+isotope_masses=[m1, m2, ...]
+    For the rotational properties: the isotope mass of each atom in u, in
+    the order of the basis-set file; 0 takes the most abundant isotope.
+
+nuclear_g=[g1, g2, ...]
+    For the spin-rotation tensors: the nuclear g factor of each atom; 0
+    takes that of the usual NMR isotope of the element.
+
+rotational_density=tensor
+    What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain. ``tensor``: the densities
+    of the electronic part of g and of the spin-rotation tensors.
+    ``electronic``: the same integrands without the inertia tensor and the
+    nuclear factors, i.e. the densities of
+    :math:`\xi - \xi_\mathrm{dia}` (a.u.) and
+    :math:`\sigma - \sigma_\mathrm{dia}` (ppm), see :doc:`rotational`.
+    The printed tensors are the same in both cases.
+
+nuclei=[1, 7]
+    The nuclei whose shieldings are computed, as atom numbers in the order
+    of the basis-set file. Without the keyword: all nuclei. The choice
+    shortens the output and the number of ".vtu" files, but hardly the run
+    time, which goes into the current density on the grid. The
+    contributions printed for each nucleus still list all atoms: they say
+    from which atom's grid points the shielding comes.
+
+Vorticity
+~~~~~~~~~
+vorticity=off
+    With ``calc=divj``: also write the vorticity, its component along the
+    magnetic field and the Q criterion, see "Vorticity and Q criterion"
+    above. Ignored with a warning for other kinds of calculation.
+
+Tropicity by streamline tracing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The tropicity is a non-local property of the current density: it is the sense
+in which the streamline through a point circulates around the magnetic field.
+With this keyword GIMIC follows the streamline through every grid point until
+it has made one turn and labels the point diatropic, paratropic or undefined.
+The current density is evaluated analytically along the streamline, so the
+result does not depend on the spacing of the grid.
+
+tropicity=off
+    Assign the tropicity of every grid point by following its streamline.
+
+    With ``calc=cdens`` on an even grid, four more files are written:
+    ``jvec_dia.vti``, ``jvec_para.vti`` and ``jvec_undef.vti`` hold the
+    diatropic, paratropic and undefined parts of the current density (the
+    vector is zero where a point does not belong to that part), and
+    ``tropicity.vti`` holds the label itself (1 diatropic, -1 paratropic,
+    0 undefined). The three parts add up to ``jvec.vti``.
+
+    With ``calc=integral`` the integrated current strength is, in addition to
+    the positive and negative contributions, split into its diatropic,
+    paratropic and undefined parts. The three parts add up to the total
+    current strength; the undefined part is the uncertainty of the split.
+    For a current profile (``slice_thickness`` in the grid section) the split
+    of every slice is written to ``tropicity_profile.dat``; see the chapter
+    on the scripts.
+
+The split of the current strength converges more slowly with the number of
+quadrature points than the total current strength does, because the diatropic
+and paratropic parts end abruptly where the two kinds of streamlines meet.
+For benzene the two parts change by a few tenths of nA/T between the default
+grid and a converged one, while the total is already converged. Increase
+``grid_points`` (or reduce ``spacing``) until the split is stable.
+
+A streamline is left undefined when it does not make a full turn within the
+maximum path length, when it runs into a point where the current density
+vanishes, or when it circulates in a plane that contains the magnetic field.
+
+Following streamlines is much more expensive than calculating the current
+density itself: expect of the order of a thousand evaluations of the current
+density for every streamline. A GPU shortens this a lot: a CUDA build follows
+the streamlines on the GPU, see the GPU section of the installation chapter.
+
+With ``calc=cdens`` not every grid point is followed. A streamline that has
+been classified gives its label to the grid points it passes within a given
+distance (``capture`` below), and only the points that are left are followed
+themselves. On a three-dimensional grid of benzene with a spacing of 0.4 bohr
+this is ten times faster than following every point, and 1.2 % of the grid
+points get another label than they would on their own. These lie at the
+borders between diatropic and paratropic regions, where a point and the
+streamline next to it can belong to different vortices. Set ``capture=0`` to
+follow every grid point. The integration (``calc=integral``) always follows
+every quadrature point.
+
+The error of the capture depends on the molecule and on the spacing. For a
+molecule of 92 boron atoms and a spacing of 0.5 bohr, 8 % of the grid points
+got another label than with ``capture=0``. Which points these are is also
+sensitive to rounding: a CPU and a GPU run of that molecule differed in 1.2 %
+of the labels with ``capture=0.5``, and with ``capture=0`` only in 26 of
+232 000 points, where the current was below 1e-7 au.
+
+Limitations:
+
+* closed-shell systems only. For open-shell systems (``openshell=true``) the
+  keyword is ignored with a warning;
+* with ``calc=cdens`` the grid must be even (``type=even``). For Gauss grids
+  and grids read from a file the split files are not written;
+* the tropicity is assigned with OpenMP parallelisation only. In an MPI run
+  it is skipped with a warning.
+
+The optional section ``Tropicity`` tunes the streamline integration. The
+defaults are meant to be safe.
+
+max\_step=0.5
+    Largest step along a streamline, in bohr. The step is chosen adaptively
+    (Dormand-Prince Runge-Kutta) and is much shorter near the nuclei.
+
+accuracy=1.d-5
+    Error allowed in one step, in bohr.
+
+tolerance=0.1
+    A streamline is closed when it returns to within this distance of its
+    starting point, in bohr.
+
+max\_length=100.0
+    Path length after which a streamline that has not made a full turn is
+    given up, in bohr.
+
+capture=0.5
+    Only for ``calc=cdens``: a grid point within this distance of a
+    classified streamline, in units of the grid spacing, takes the label of
+    that streamline. Smaller values are more accurate and slower; 0 follows
+    every grid point.
 
 Current-density calculations
 ------------------------------

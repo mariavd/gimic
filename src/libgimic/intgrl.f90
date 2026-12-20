@@ -109,9 +109,100 @@ contains
         atm%basis%nctr=sum(atm%basis%nctrps(1:atm%basis%nshells))
 
         read(BASFD, '(a)') tmp
-        atm%symbol=tmp(1:2)
-        atm%id=tmp(3:4)
-        read(tmp(5:), *) atm%coord
+        call parse_atom_line(tmp, atm%symbol, atm%id, atm%coord)
+    end subroutine
+
+!
+! Parse the atom line of a MOL file: an element symbol, an optional index
+! and three coordinates, e.g. " C 1  x y z", "FE 1  x y z", "Fe12 x y z",
+! "C #1  x y z" or " Fe 10  x y z". The line is split at blanks, not at
+! fixed columns: the coordinates are the last three fields, the symbol is
+! the leading letters of the first field. The symbol is returned left
+! adjusted and capitalised as in the periodic table (Fe, not FE).
+!
+    subroutine parse_atom_line(line, symbol, id, coord)
+        character(*), intent(in) :: line
+        character(2), intent(out) :: symbol, id
+        real(DP), dimension(3), intent(out) :: coord
+
+        integer(I4) :: i, n, nf, ios, last
+        integer(I4), dimension(2,40) :: fld
+        character(len(line)) :: head
+        logical :: inside
+
+        ! locate the blank separated fields
+        nf=0
+        inside=.false.
+        do i=1,len_trim(line)
+            if (line(i:i) /= ' ' .and. line(i:i) /= achar(9)) then
+                if (.not.inside) then
+                    if (nf == size(fld,2)) exit
+                    nf=nf+1
+                    fld(1,nf)=i
+                    inside=.true.
+                end if
+                fld(2,nf)=i
+            else
+                inside=.false.
+            end if
+        end do
+
+        ! the coordinates are the last three fields
+        ios=1
+        last=0
+        if (nf >= 4) then
+            read(line(fld(1,nf-2):), *, iostat=ios) coord
+            last=fld(2,nf-3)
+        end if
+        if (ios /= 0) then
+            call msg_error('read_atom(): cannot read the coordinates in &
+                &the MOL file from the line:')
+            call msg_error(trim(line))
+            stop
+        end if
+
+        ! the symbol: the leading letters of the first field
+        head=line(fld(1,1):last)
+        symbol='  '
+        n=0
+        do i=1,len_trim(head)
+            if (.not.is_letter(head(i:i))) exit
+            n=n+1
+            if (n <= 2) symbol(n:n)=head(i:i)
+        end do
+        if (n == 0) then
+            call msg_error('read_atom(): no element symbol in the MOL &
+                &file on the line:')
+            call msg_error(trim(line))
+            stop
+        end if
+        call to_upper(symbol(1:1))
+        call to_lower(symbol(2:2))
+
+        ! the index: what follows the symbol, without blanks and '#'
+        id='  '
+        n=0
+        do i=i,len_trim(head)
+            if (head(i:i) == ' ' .or. head(i:i) == '#' .or. &
+                head(i:i) == achar(9)) cycle
+            n=n+1
+            if (n <= 2) id(n:n)=head(i:i)
+        end do
+    end subroutine
+
+    logical function is_letter(c)
+        character(1), intent(in) :: c
+        is_letter=(c >= 'a' .and. c <= 'z') .or. (c >= 'A' .and. c <= 'Z')
+    end function
+
+    subroutine to_upper(c)
+        character(1), intent(inout) :: c
+        if (c >= 'a' .and. c <= 'z') c=achar(iachar(c)-32)
+    end subroutine
+
+    subroutine to_lower(c)
+        character(1), intent(inout) :: c
+        if (c >= 'A' .and. c <= 'Z') c=achar(iachar(c)+32)
     end subroutine
 
 !
@@ -151,7 +242,7 @@ contains
     subroutine read_contraction(ctr)
         type(contraction_t), intent(inout) :: ctr
 
-        integer(I4) :: i, j, ios
+        integer(I4) :: i
 
         read(BASFD, *) ctr%npf, i
 
@@ -174,7 +265,7 @@ contains
         integer(I4), intent(in) :: idx
         integer(I4), intent(out) :: ncf
 
-        integer(I4) :: i, j, l, ncomp, nccomp, npf, nncf
+        integer(I4) :: i, j, l, ncomp, nccomp, npf
         real(DP) :: xp
         real(DP), dimension(:), allocatable :: cc
         type(contraction_t), pointer :: ctr

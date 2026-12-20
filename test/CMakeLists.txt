@@ -12,6 +12,21 @@ function(gimic_test _name)
 endfunction()
 
 
+# Run a case with several OpenMP thread counts; pointwise output must be
+# bitwise identical, integrals must agree to 1e-10. See test/threads/test.
+function(gimic_thread_test _name _case _threads)
+  add_test(
+    NAME
+      threads/${_name}
+    COMMAND
+      ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/threads/test
+             --binary-dir=${PROJECT_BINARY_DIR}/bin
+             --work-dir=${PROJECT_BINARY_DIR}/test/threads/${_name}
+             --case=${PROJECT_SOURCE_DIR}/test/${_case}
+             --threads=${_threads}
+    )
+endfunction()
+
 gimic_test(benzene/integration-gauss)
 gimic_test(benzene/integration-lobatto)
 gimic_test(benzene/vectors)
@@ -24,7 +39,22 @@ gimic_test(benzene/keyword-spacing)
 gimic_test(benzene/keyword-rotation)
 gimic_test(benzene/keyword-rotation_origin)
 gimic_test(benzene/keyword-radius)
+gimic_test(benzene/int-jmod-radius)
+gimic_test(benzene/int-jmod-radius-excluded)
 gimic_test(benzene/int-grid-bond-even)
+gimic_test(benzene/int-grid-std-gauss)
+gimic_test(benzene/profile)
+gimic_test(benzene/profile-orientation)
+gimic_test(benzene/profile-default-fixpoint)
+
+# the gimic-prepare command end to end (needs the gimic launcher and python3)
+add_test(
+  NAME prepare-tool
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/prepare-tool/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/prepare-tool
+  )
+gimic_test(benzene/profile-squares)
 gimic_test(benzene/int-cdens)
 gimic_test(benzene/diamag-off)
 gimic_test(benzene/paramag-off)
@@ -35,24 +65,122 @@ gimic_test(open-shell/3d)
 gimic_test(open-shell/integration)
 gimic_test(benzene/skip-jmod-integration)
 gimic_test(benzene/magnetizability)
-
-
-option(ENABLE_VALGRIND_TESTS "Enable Valgrind tests" OFF)
-if(ENABLE_VALGRIND_TESTS)
-  add_test(
-    NAME
-      benzene/valgrind-integral
-    COMMAND
-      ./test ${PROJECT_BINARY_DIR}/bin/gimic
-    WORKING_DIRECTORY
-      ${PROJECT_SOURCE_DIR}/test/benzene/valgrind-integral
-    )
-  add_test(
-    NAME
-      benzene/valgrind-2d
-    COMMAND
-      ./test ${PROJECT_BINARY_DIR}/bin/gimic
-    WORKING_DIRECTORY
-      ${PROJECT_SOURCE_DIR}/test/benzene/valgrind-2d
-    )
+gimic_test(benzene/anapole)
+gimic_test(benzene/tropicity-cdens)
+gimic_test(benzene/tropicity-capture)
+gimic_test(benzene/tropicity-integration)
+gimic_test(cot/tropicity-integration)
+gimic_test(benzene/divj)
+gimic_test(benzene/vorticity)
+gimic_test(c4h4/divj-file)
+gimic_test(open-shell/divj)
+# the atom line of MOL in the layouts of the interface scripts; see test/mol-atom-line/test
+add_test(
+  NAME
+    mol-atom-line
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/mol-atom-line/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/mol-atom-line
+           --case=${PROJECT_SOURCE_DIR}/test/benzene
+  )
+gimic_test(benzene/edens)
+# calc=edens: the electron count on a numgrid grid, open shells, the binary
+# .vti and .vtu files; see test/edens/test
+add_test(
+  NAME edens
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/edens/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/edens
+  )
+# calc=divj against itself and against calc=cdens; see test/divj-consistency/test
+add_test(
+  NAME
+    divj-consistency
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/divj-consistency/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/divj-consistency
+           --case=${PROJECT_SOURCE_DIR}/test/benzene
+  )
+# binary .vti files against the ascii ones, through vti2csv; see test/vti-binary/test
+add_test(
+  NAME
+    vti-binary
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/vti-binary/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/vti-binary
+           --case=${PROJECT_SOURCE_DIR}/test/benzene
+  )
+# tropicity: the GPU code path against the CPU code; see
+# test/tropicity-offload/test
+add_test(
+  NAME
+    tropicity-offload
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/tropicity-offload/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/tropicity-offload
+           --case=${PROJECT_SOURCE_DIR}/test/benzene/tropicity-capture
+  )
+# the Properties keywords and the binary .vtu files; see test/properties/test
+add_test(
+  NAME
+    properties
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/properties/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/properties
+           --case=${PROJECT_SOURCE_DIR}/test/c4h4/read-grid
+  )
+# rotational g tensor and spin-rotation tensors against Dalton and PySCF
+add_test(
+  NAME
+    rotational
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/rotational/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/rotational
+  )
+# current induced by a nuclear magnetic moment: shielding by reciprocity
+# and the orbital part of the spin-spin couplings against PySCF
+add_test(
+  NAME
+    nuclear-moment
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/nuclear-moment/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/nuclear-moment
+  )
+# a serial build would pass these trivially
+if(ENABLE_OPENMP)
+  gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)
+  gimic_thread_test(cdens-open-shell open-shell/3d 1,4)
+  gimic_thread_test(integration-closed-shell benzene/integration-gauss 1,4,16)
+  gimic_thread_test(integration-open-shell open-shell/integration 1,4,16)
+  gimic_thread_test(tropicity-cdens benzene/tropicity-cdens 1,4)
+  gimic_thread_test(tropicity-capture benzene/tropicity-capture 1,4)
+  gimic_thread_test(tropicity-integration benzene/tropicity-integration 1,4)
+  gimic_thread_test(profile benzene/profile 1,4)
+  gimic_thread_test(divj-closed-shell benzene/divj 1,4,16)
+  gimic_thread_test(edens-closed-shell benzene/edens 1,4,16)
 endif()
+
+# tr(D S) must be a whole number: a MOL file with the contractions in the
+# wrong order stops the run; see test/electron-count/test
+add_test(
+  NAME electron-count
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/electron-count/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/electron-count
+  )
+
+# XDENS: all layouts of the file give the same numbers, see
+# test/read-density/test
+add_test(
+  NAME read-density
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/read-density/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/read-density
+  )

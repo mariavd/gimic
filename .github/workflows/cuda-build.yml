@@ -1,0 +1,55 @@
+name: CUDA-build
+
+# Compiles and links the CUDA back end (./setup --cuda) with nvcc and cuBLAS
+# from the nvidia conda channel. The runners have no GPU: this checks that
+# the CUDA build compiles, and that it falls back to the CPU code when no
+# device is found. The kernels themselves are tested by the host build in
+# the Test workflow (GIMIC_OFFLOAD=cuda).
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  build:
+    # CUDA 12.9 accepts GCC up to version 14: Ubuntu 24.04 has GCC 13
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.10"
+    - name: Install Python dependencies
+      run: pip install -r requirements.txt
+    - name: Install OpenBLAS
+      run: sudo apt-get install --yes libopenblas-dev
+
+    - name: Install the CUDA compiler and cuBLAS
+      run: |
+        curl -sL -o micromamba https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-linux-64
+        chmod +x micromamba
+        MAMBA_ROOT_PREFIX=$RUNNER_TEMP/mamba ./micromamba create -y -q -p $RUNNER_TEMP/cuda \
+            -c nvidia -c conda-forge "cuda-version=12.9" \
+            cuda-nvcc-tools cuda-nvcc-impl cuda-cudart-dev libcublas-dev
+        rm micromamba
+
+    - name: Build
+      run: |
+        export PATH=$RUNNER_TEMP/cuda/bin:$PATH
+        ./setup --cuda --cmake-options="-DCUDAToolkit_ROOT=$RUNNER_TEMP/cuda -DCMAKE_CUDA_ARCHITECTURES=90"
+        cd build
+        make
+        make install
+
+    - name: Run without a GPU
+      run: |
+        export LD_LIBRARY_PATH=$RUNNER_TEMP/cuda/lib
+        cd build
+        ctest --output-on-failure -R 'benzene/(3d|integration-gauss)$'
+        GIMIC_OFFLOAD=cuda ctest --output-on-failure -R 'benzene/(3d|integration-gauss)$'

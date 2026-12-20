@@ -22,9 +22,25 @@ class GimicDriver:
         # launcher can be e.g. "mpirun -np 4" or "valgrind", etc.
         launcher = os.getenv('GIMIC_LAUNCHER', '')
 
+        # GIMIC parallelizes over grid points with OpenMP and calls BLAS
+        # from inside the parallel region; a threaded BLAS on top of that
+        # oversubscribes the cores badly. Keep BLAS single-threaded unless
+        # the user has chosen otherwise.
+        for var in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'BLIS_NUM_THREADS'):
+            os.environ.setdefault(var, '1')
+
         command = '{0} {1} < {2}'.format(launcher, GIMIC_EXECUTABLE, infile)
-        os.system(command)
+        status = os.system(command)
 
         os.unlink(infile)
+        # the exit status of gimic.bin, for the caller of the launcher
+        if hasattr(os, 'waitstatus_to_exitcode'):
+            try:
+                code = os.waitstatus_to_exitcode(status)
+            except ValueError:
+                code = 1
+        else:
+            code = status >> 8 if status >> 8 else (1 if status else 0)
+        return code if code >= 0 else 1
 
 # vim:et:ts=4:sw=4

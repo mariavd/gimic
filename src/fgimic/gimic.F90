@@ -17,30 +17,44 @@ program gimic
     use grid_class
     use basis_class
     use dens_class
+    use overlap_module
     use jtensor_class
+    use jtensor_offload
     use jfield_class
+    use divj_class
+    use edens_class
     use caos_module
     use gaussint_module
     ! acid and jav stuff
     use acid_module
+    !$ use omp_lib
     implicit none
 
     type(molecule_t) :: mol
     type(getkw_t) :: input
     type(grid_t) :: grid
     type(jfield_t) :: jf
-    type(jtensor_t) :: jt
     type(dens_t) :: xdens
     real(DP), dimension(3) :: magnet
 
-    character(BUFLEN) :: buf
+    integer(I4) :: nthreads
 
+    call start_klocka()
     call new_getkw(input)
     call set_debug_level(3)
 
     mpi_rank = init_mpi(settings%is_mpirun)
 
     call program_header
+    ! the team size actually obtained, not the requested maximum
+    nthreads=1
+    !$omp parallel
+    !$omp master
+    !$ nthreads=omp_get_num_threads()
+    !$omp end master
+    !$omp end parallel
+    !$ write(str_g, '(a,i0)') 'OpenMP threads: ', nthreads
+    !$ call msg_out(str_g)
     call initialize()
     call driver()
     call finalize()
@@ -58,12 +72,11 @@ program gimic
 
 contains
     subroutine initialize()
-        integer(I4) :: i, hostnm, ierr
-        integer(I4) :: chdir, system
-        character(BUFLEN) :: title, fdate, sys
-        real(DP), dimension(3) :: magnet
+        integer(I4) :: hostnm, ierr, i
+        character(BUFLEN) :: fdate, sys
+        integer(I4), dimension(:), pointer :: iptr
+        real(DP), dimension(:), pointer :: dptr
 
-        logical :: screen
 
         call getkw(input, 'debug', debug_level)
         call set_debug_level(debug_level)
@@ -72,6 +85,8 @@ contains
         call getkw(input, 'basis', settings%basis)
         call getkw(input, 'xdens', settings%xdens)
         call getkw(input, 'density', settings%density)
+        call getkw(input, 'nucleus', settings%nucleus)
+        call getkw(input, 'xdens_nuc', settings%xdens_nuc)
         call getkw(input, 'magnet_axis', settings%magnet_axis)
         call getkw(input, 'magnet', settings%magnet)
         call getkw(input, 'openshell', settings%is_uhf)
@@ -86,14 +101,93 @@ contains
         settings%screen_thrs = SCREEN_THRS
         call getkw(input, 'Advanced.spherical', settings%use_spherical)
         call getkw(input, 'Advanced.GIAO', settings%use_giao)
+        if (settings%nucleus /= 0) then
+            ! the vector potential of a nuclear moment has no gauge origin
+            ! to choose, so there are no GIAO terms
+            settings%use_giao=.false.
+            if (settings%is_uhf) then
+                call msg_error('nucleus: implemented for closed-shell &
+                    &molecules only')
+                stop 1
+            end if
+        end if
         call getkw(input, 'Advanced.diamag', settings%use_diamag)
         call getkw(input, 'Advanced.paramag',settings%use_paramag)
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
+        call getkw(input, 'Advanced.divj_step', settings%divj_step)
+        call getkw(input, 'Advanced.check_electrons', settings%check_electrons)
+        settings%vti_ascii = read_format('vti_format')
+        settings%vtu_ascii = read_format('vtu_format')
 
         call getkw(input, 'Essential.acid', settings%acid)
         call getkw(input, 'Essential.jmod', settings%jmod)
         call getkw(input, 'Essential.prop', settings%prop)
+        call getkw(input, 'Properties.shielding', settings%shielding)
+        call getkw(input, 'Properties.magnetizability', settings%magnetizability)
+        call getkw(input, 'Properties.anapole', settings%anapole)
+        settings%anapole_origin_set = &
+            keyword_is_set(input, 'Properties.anapole_origin')
+        if (settings%anapole_origin_set) then
+            call getkw(input, 'Properties.anapole_origin', &
+                settings%anapole_origin)
+        end if
+        if (keyword_is_set(input, 'Properties.nuclei')) then
+            nullify(iptr)
+            call getkw_ptr(input, 'Properties.nuclei', iptr)
+            if (associated(iptr)) then
+                allocate(settings%nuclei(size(iptr)))
+                settings%nuclei = iptr
+            end if
+        end if
+        call getkw(input, 'Properties.rotational_g', settings%rotational_g)
+        call getkw(input, 'Properties.spin_rotation', settings%spin_rotation)
+        settings%rotational_density_electronic = read_rotational_density()
+        if (keyword_is_set(input, 'Properties.isotope_masses')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.isotope_masses', dptr)
+            if (associated(dptr)) then
+                allocate(settings%isotope_masses(size(dptr)))
+                settings%isotope_masses = dptr
+            end if
+        end if
+        if (keyword_is_set(input, 'Properties.nuclear_g')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.nuclear_g', dptr)
+            if (associated(dptr)) then
+                allocate(settings%nuclear_g(size(dptr)))
+                settings%nuclear_g = dptr
+            end if
+        end if
+        if (settings%prop .and. .not.settings%shielding .and. &
+            .not.settings%magnetizability .and. .not.settings%anapole .and. &
+            .not.settings%rotational_g .and. .not.settings%spin_rotation) then
+            call msg_error('prop=on with shielding=off, magnetizability=off &
+                &and anapole=off: nothing to compute')
+            stop 1
+        end if
+        if (settings%prop .and. settings%is_uhf .and. &
+            (settings%rotational_g .or. settings%spin_rotation)) then
+            call msg_error('Properties.rotational_g and spin_rotation are &
+                &implemented for closed-shell molecules only')
+            stop 1
+        end if
+        call getkw(input, 'Essential.tropicity', settings%tropicity)
+        call getkw(input, 'Essential.vorticity', settings%vorticity)
+        if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
+            call msg_warn('vorticity=on needs calc=divj, ignored')
+            settings%vorticity=.false.
+        end if
+        call getkw(input, 'Tropicity.max_step', settings%trop_step)
+        call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)
+        call getkw(input, 'Tropicity.tolerance', settings%trop_tol)
+        call getkw(input, 'Tropicity.max_length', settings%trop_length)
+        call getkw(input, 'Tropicity.capture', settings%trop_capture)
+        if (settings%tropicity .and. settings%is_uhf) then
+            call msg_warn('The tropicity is not available for open-shell &
+                &systems, skipped')
+            settings%tropicity=.false.
+        end if
 
         ierr=hostnm(sys)
         if (mpi_rank == 0) then
@@ -132,10 +226,112 @@ contains
         end if
     end subroutine
 
+    ! Properties.rotational_density: true for electronic, false for tensor
+    ! (the default); not case sensitive
+    function read_rotational_density() result(electronic)
+        logical :: electronic
+
+        character(BUFLEN) :: mode
+        integer(I4) :: i
+
+        mode = 'tensor'
+        call getkw(input, 'Properties.rotational_density', mode)
+        do i=1,len_trim(mode)
+            if (mode(i:i) >= 'A' .and. mode(i:i) <= 'Z') then
+                mode(i:i) = achar(iachar(mode(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(mode)))
+        case ('tensor')
+            electronic = .false.
+        case ('electronic')
+            electronic = .true.
+        case default
+            call msg_error('Properties.rotational_density must be tensor or &
+                &electronic, not ' // trim(mode))
+            stop 1
+        end select
+    end function
+
+    ! Advanced.vti_format or Advanced.vtu_format: true for ascii, false for
+    ! binary (the default); not case sensitive
+    function read_format(key) result(ascii)
+        character(*), intent(in) :: key
+        logical :: ascii
+
+        character(BUFLEN) :: fmt
+        integer(I4) :: i
+
+        fmt = 'binary'
+        call getkw(input, 'Advanced.' // key, fmt)
+        do i=1,len_trim(fmt)
+            if (fmt(i:i) >= 'A' .and. fmt(i:i) <= 'Z') then
+                fmt(i:i) = achar(iachar(fmt(i:i)) + 32)
+            end if
+        end do
+        select case (trim(adjustl(fmt)))
+        case ('binary')
+            ascii = .false.
+        case ('ascii')
+            ascii = .true.
+        case default
+            call msg_error(key // ' must be binary or ascii, not ' // trim(fmt))
+            stop 1
+        end select
+    end function
+
     subroutine finalize()
         call del_basis(mol)
         call stop_mpi()
         call del_getkw(input)
+    end subroutine
+
+    ! position of the nucleus whose magnetic moment induces the current,
+    ! and the unit of the printed currents
+    subroutine set_nucleus()
+        type(atom_t), pointer :: atom
+        character(2) :: sym
+
+        if (settings%nucleus < 1 .or. settings%nucleus > get_natoms(mol)) then
+            write(str_g, '(a,i0,a,i0,a)') 'nucleus=', settings%nucleus, &
+                ': the molecule has ', get_natoms(mol), ' atoms'
+            call msg_error(str_g)
+            stop 1
+        end if
+        call get_atom(mol, settings%nucleus, atom)
+        call get_coord(atom, settings%nucleus_pos)
+        call get_symbol(atom, sym)
+        call use_nuclear_moment_units()
+        write(str_g, '(a,i0,3a)') 'Current induced by the magnetic moment &
+            &of nucleus ', settings%nucleus, ' (', trim(sym), ')'
+        call msg_info(str_g)
+        write(str_g, '(a,3f12.6)') '  at (bohr)', settings%nucleus_pos
+        call msg_info(str_g)
+        call msg_info('  "magnet" is the direction of the moment; au values &
+            &are per unit')
+        call msg_info('  of alpha^2 m, the other unit is ' // &
+            trim(current_unit))
+        call nl
+    end subroutine
+
+    ! the file with the densities of this run
+    function run_dens_file() result(fname)
+        character(128) :: fname
+
+        if (settings%nucleus /= 0) then
+            fname=settings%xdens_nuc
+        else
+            fname=settings%xdens
+        end if
+    end function
+
+    subroutine read_run_dens()
+        if (settings%nucleus /= 0) then
+            call set_nucleus()
+            call read_dens(xdens, settings%xdens_nuc, settings%nucleus)
+        else
+            call read_dens(xdens, settings%xdens)
+        end if
     end subroutine
 
     subroutine driver
@@ -154,7 +350,11 @@ contains
             end if
 
             call new_dens(xdens, mol)
-            call read_dens(xdens, settings%xdens)
+            call read_run_dens()
+            ! a MOL file that does not match the density gives wrong
+            ! results without any other sign
+            call check_electron_count(mol, xdens, settings%check_electrons)
+            call offload_init(mol, xdens)
         end if
 
         call new_grid(grid, input, mol)
@@ -162,7 +362,18 @@ contains
             call plot_grid_xyz(grid, 'grid.xyz', mol)
         end if
 
-        call get_magnet(grid, magnet)
+        ! before the current density is computed, and in a dry run
+        if (settings%prop .and. settings%calc(1:5) == 'cdens' .and. &
+            mpi_rank == 0) then
+            call check_property_files(grid, mol)
+        end if
+
+        ! the electron density needs no magnetic field
+        if (settings%calc(1:5) /= 'edens') then
+            call get_magnet(grid, magnet)
+        else
+            magnet=0.d0
+        end if
 
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation')
@@ -180,6 +391,10 @@ contains
             call run_cdens(jf,mol,xdens)
         else if (settings%calc(1:8) == 'integral') then
             call run_integral()
+        else if (settings%calc(1:4) == 'divj') then
+            call run_divj(mol,xdens)
+        else if (settings%calc(1:5) == 'edens') then
+            call run_edens(mol,xdens)
         else
             call msg_error('gimic(): Unknown operation!')
         end if
@@ -188,6 +403,7 @@ contains
             if (settings%use_spherical) then
                 call del_c2sop(c2s)
             end if
+            call offload_finalize()
             call del_dens(xdens)
         end if
         call del_grid(grid)
@@ -197,14 +413,39 @@ contains
         type(jfield_t) :: jf
         type(dens_t) :: xdens
         type(molecule_t) :: mol
+        type(cao2sao_t) :: c2s
+        logical :: have_dens
         call msg_out('Calculating current density')
         call msg_out('*****************************************')
         call new_jfield(jf, grid, magnet)
 
-        if (settings%dryrun) return
+        if (settings%dryrun) then
+            ! estimate the run time when the density is there to be read
+            inquire(file=run_dens_file(), exist=have_dens)
+            if (have_dens) then
+                if (settings%use_spherical) then
+                    call new_c2sop(c2s,mol)
+                    call set_c2sop(mol, c2s)
+                end if
+                call new_dens(xdens, mol)
+                call read_run_dens()
+                ! an open-shell run computes four fields: total, alpha,
+                ! beta and the spin density
+                if (settings%is_uhf) then
+                    call jfield_eta(jf, mol, xdens, 4.d0)
+                else
+                    call jfield_eta(jf, mol, xdens)
+                end if
+                call del_dens(xdens)
+                if (settings%use_spherical) call del_c2sop(c2s)
+            end if
+            call del_jfield(jf)
+            return
+        end if
 
         call calc_jvectors(jf, mol, xdens)
         call jvector_plots(jf)
+        if (settings%tropicity) call tropicity_plots(jf, mol, xdens)
 
         if (settings%is_uhf) then
             call calc_jvectors(jf, mol, xdens, 'alpha')
@@ -219,15 +460,87 @@ contains
         call del_jfield(jf)
     end subroutine
 
+    subroutine run_divj(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+        type(divj_t) :: dj
+
+        ! This mode computes the full grid locally and writes shared files.
+        if (mpi_rank /= 0) return
+
+        call msg_out('Calculating divergence of the current density')
+        call msg_out('*****************************************')
+        call new_divj(dj, grid, magnet)
+
+        if (.not. settings%dryrun) then
+            call calc_divj(dj, mol, xdens)
+            call divj_plots(dj)
+            call vorticity_plots(dj)
+
+            if (settings%is_uhf) then
+                call calc_divj(dj, mol, xdens, 'alpha')
+                call divj_plots(dj, 'alpha')
+                call vorticity_plots(dj, 'alpha')
+
+                call calc_divj(dj, mol, xdens, 'beta')
+                call divj_plots(dj, 'beta')
+                call vorticity_plots(dj, 'beta')
+
+                call calc_divj(dj, mol, xdens, 'spindens')
+                call divj_plots(dj, 'spindens')
+                call vorticity_plots(dj, 'spindens')
+            end if
+        end if
+        call del_divj(dj)
+    end subroutine
+
+    subroutine run_edens(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+        type(edens_t) :: ed
+
+        ! This mode computes the full grid locally and writes shared files.
+        if (mpi_rank /= 0) return
+
+        call msg_out('Calculating the electron density')
+        call msg_out('*****************************************')
+        call nl
+        if (settings%dryrun) return
+
+        call new_edens(ed, grid)
+        call calc_edens(ed, mol, xdens)
+        call edens_plots(ed)
+        call del_edens(ed)
+    end subroutine
+
     subroutine run_integral()
         use integral_class
         type(integral_t) :: it
+        type(cao2sao_t) :: c2s
+        logical :: have_dens
 
         call msg_out('Integrating current density')
         call msg_out('*****************************************')
         call new_integral(it, grid)
 
-        if (settings%dryrun) return
+        if (settings%dryrun) then
+            ! estimate the run time when the density is there to be read
+            inquire(file=run_dens_file(), exist=have_dens)
+            if (have_dens) then
+                if (settings%use_spherical) then
+                    call new_c2sop(c2s,mol)
+                    call set_c2sop(mol, c2s)
+                end if
+                call new_dens(xdens, mol)
+                call read_run_dens()
+                call integral_eta(grid, mol, xdens)
+                call del_dens(xdens)
+                if (settings%use_spherical) call del_c2sop(c2s)
+            end if
+            return
+        end if
+
+        call integral_eta(grid, mol, xdens)
 
         if (settings%jmod) then
           call msg_note('Integrating |J|')

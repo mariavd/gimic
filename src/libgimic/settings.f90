@@ -16,6 +16,11 @@ module settings_module
         character(128) :: basis
         character(128) :: xdens
         character(128) :: mofile
+        ! current induced by the magnetic moment of this nucleus instead of
+        ! by a uniform field (0: uniform field); densities from xdens_nuc
+        integer(I4) :: nucleus=0
+        character(128) :: xdens_nuc
+        real(DP), dimension(3) :: nucleus_pos=0.d0
         character(128) :: density
         real(DP), dimension(3) :: magnet
         character(2) :: magnet_axis
@@ -28,10 +33,47 @@ module settings_module
         logical :: acid=.false.
         logical :: jmod=.false.
         logical :: prop=.false.
+        ! anapole magnetizability with prop=on, see anapole_property
+        logical :: anapole=.false.
+        logical :: anapole_origin_set=.false.
+        real(DP), dimension(3) :: anapole_origin=0.d0
+        ! streamline tracing for the tropicity, see tropicity_module
+        logical :: tropicity=.false.
+        real(DP) :: trop_step=0.5d0      ! largest step along the streamline (bohr)
+        real(DP) :: trop_accuracy=1.d-5  ! error allowed in one step (bohr)
+        real(DP) :: trop_tol=0.1d0       ! closure tolerance (bohr)
+        real(DP) :: trop_length=100.d0   ! maximum path length (bohr)
+        ! grid points within this distance of a streamline, in units of the
+        ! grid spacing, take its label (0: follow every grid point)
+        real(DP) :: trop_capture=0.5d0
         real(DP) :: screen_thrs
         logical :: use_screening
         integer(I4), dimension(2) :: morange
         integer(I4) :: lip_order
+        real(DP) :: divj_step=1.d-3
+        ! with calc=divj: also curl J and the Q criterion, see divj_class
+        logical :: vorticity=.false.
+        ! stop if tr(D S) is not a whole number (Advanced.check_electrons)
+        logical :: check_electrons=.true.
+        ! .vti files as text instead of binary (Advanced.vti_format=ascii)
+        logical :: vti_ascii=.false.
+        ! .vtu files as text instead of binary (Advanced.vtu_format=ascii)
+        logical :: vtu_ascii=.false.
+        ! with prop=on: what is computed (Properties section)
+        logical :: shielding=.true.
+        logical :: magnetizability=.true.
+        ! nuclei whose shieldings are computed; not allocated = all
+        integer(I4), allocatable :: nuclei(:)
+        ! rotational g tensor and spin-rotation tensors with prop=on, see
+        ! rotational_property
+        logical :: rotational_g=.false.
+        logical :: spin_rotation=.false.
+        ! Properties.rotational_density=electronic: write xi - xi_dia and
+        ! sigma - sigma_dia densities instead of those of g and M
+        logical :: rotational_density_electronic=.false.
+        ! per atom, 0 = the default: isotope mass (u) and nuclear g factor
+        real(DP), allocatable :: isotope_masses(:)
+        real(DP), allocatable :: nuclear_g(:)
     end type
 
     type(settings_t), save :: settings

@@ -22,8 +22,28 @@ interpolates the values given at grid points within each cell.
 In case of vti files, all required information is given by the grid and no
 further input is required.
 
-In case of vtu files we require an external program to create a tetrahedral
-mesh.  One choice for such a program is TetGen
+The vti files are written in binary, so that large grids load quickly. If the
+values at the grid points are needed as text, convert the file with
+``vti2csv jvec.vti``, or set ``vti_format=ascii`` in the Advanced section of
+the input (see :doc:`input` and :doc:`output`). In a binary ``jvec.vti`` each
+cell also carries the norm of the current averaged over its corners, as the
+cell array ``norm``.
+
+.. note::
+
+   For rotated and reversed regular grids, both binary and ASCII files
+   include a ``Direction`` matrix. Its columns are the grid basis vectors.
+   Use a reader that honours this attribute, or export the Cartesian
+   coordinates in bohr with ``vti2csv``. Vector components remain in the
+   molecular Cartesian frame. Regenerate older rotated files that lack
+   ``Direction``, as their headers do not record the rotation.
+
+In case of vtu files GIMIC needs a tetrahedral mesh of the grid points, the
+file 'grid.1.ele'.  For the numgrid grids of the shielding densities,
+``gimic-prepare --mode shielding`` makes the grid and the mesh itself (with
+SciPy) and no other program is needed; see the section on shielding densities
+in :doc:`scripts`.  For a grid of your own the mesh comes from an external
+program.  One choice for such a program is TetGen
 (http://wias-berlin.de/software/index.jsp?id=TetGen&lang=1).  The workflow is:
 
 1. obtain a grid of your choice.  The file format should be: no header entries,
@@ -41,7 +61,8 @@ tetgen.
 quadruple of indices for each tetrahedral cell.
 
 4. run your gimic job to obtain 'jvec.vtu'.  The generated 'grid.1.ele' is read
-automatically.
+automatically.  The file is binary by default; ``vtu_format=ascii`` in the
+Advanced section gives a text file.
 
 (What we cannot do yet: it might for some systems be useful to visualise
 properties not in a volume but on a surface, as for example the surface of a
@@ -59,10 +80,12 @@ Streamlines
 Follow the instructions under ``/examples/benzene/ParaView-README``
 
 File needed: "jvec.vti"
-Note, you need to generate your own molecule file, eg. in cml format,
-which is readable in ParaView. You can use for example Avogadro
-(https://avogadro.cc/) and read in mol.xyz and export it to mol.cml.
-Then you need to convert the mol.cml file to bohr.
+ParaView also needs the molecule in a format it can read, with the
+coordinates in bohr like those of jvec.vti. ``gimic-prepare --mode 3d``
+(see the section on the scripts) writes it as ``mol-bohr.cml`` next to
+``jvec.vti``. For a calculation set up by hand, export mol.xyz to mol.cml
+with for example Avogadro (https://avogadro.cc/) and convert the
+coordinates in mol.cml to bohr.
 
 Note that animations are also possible using ParaView.
 
@@ -76,3 +99,27 @@ ACID plots
 
 This is possible with ParaView using the file "acid.vti".
 
+Current profiles over the current density
+------------------------------------------
+
+A current profile (``gimic-prepare``, or ``slice_thickness`` in the input)
+writes ``profile_plane_1.2.vtp`` and ``profile_line_1.2.vtp`` (named after
+the bond atoms) next to its data files.
+They show where the integration plane lies and what it cuts through when
+loaded into ParaView together with the ``jvec.vti`` of a separate 3D
+calculation of the same molecule (both in bohr): colour the plane by
+``net`` to see the current through each slice, or make it translucent and
+colour the line by ``net per bohr`` to see the profile itself; the vertices
+of the line are the sign changes of the net current, ``marker`` 1 being the
+vortex origin. A Slice filter on ``jvec.vti`` with the plane's origin and
+normal (printed in ``profile.dat``) gives the vector field in the plane, and
+a Surface LIC or Glyph representation of it shows which vortices the profile
+crosses, and where their centres lie relative to the bond.
+
+``gimic-prepare`` writes this pipeline as ``paraview_profile_1.2.py`` next to
+the data (``--jvec path/to/jvec.vti`` includes the slice of the current
+density): run ``paraview --script=paraview_profile_1.2.py``, or load it in
+the Python shell of ParaView, and save a state file from there if you want
+one. The profile is a single polyline in ``profile_line_1.2.vtp``, so it is
+drawn as a continuous line (a tube in the script); no programmable filter
+is needed.

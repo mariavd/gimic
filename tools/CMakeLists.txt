@@ -16,10 +16,8 @@ configure_file(jfilter.py.in jfilter.py)
 configure_file(turbo2gimic.py.in turbo2gimic.py)
 configure_file(sortorbitals.py.in sortorbitals.py)
 configure_file(unstructured_grid_gen.py.in unstructured_grid_gen.py)
-
-configure_file(${CMAKE_CURRENT_SOURCE_DIR}/PyGimicTest.py.in
-    ${CMAKE_CURRENT_BINARY_DIR}/PyGimicTest.py @ONLY
-    )
+configure_file(gimic-prepare.py.in gimic-prepare @ONLY)
+configure_file(vti2csv.py.in vti2csv)
 
 install(PROGRAMS 
     ${CMAKE_CURRENT_BINARY_DIR}/MOL2mol.sh
@@ -29,7 +27,15 @@ install(PROGRAMS
     ${CMAKE_CURRENT_BINARY_DIR}/turbo2gimic.py
     ${CMAKE_CURRENT_BINARY_DIR}/sortorbitals.py
     ${CMAKE_CURRENT_BINARY_DIR}/unstructured_grid_gen.py
+    ${CMAKE_CURRENT_BINARY_DIR}/gimic-prepare
+    ${CMAKE_CURRENT_BINARY_DIR}/vti2csv
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/pyscf2gimic.py
     DESTINATION bin
+    )
+
+# the SLURM header gimic-prepare uses for --slurm (copy to ~/.gimic/jobscript-header and edit)
+install(FILES ${PROJECT_SOURCE_DIR}/jobscripts/src/jobscript-header
+    DESTINATION share/gimic
     )
 
 install(DIRECTORY QCTools 

@@ -1,0 +1,35 @@
+#!/usr/bin/env python
+
+# The anapole magnetizability of benzene on the numgrid grid of the
+# magnetizability test. With the origin at the centre every element is zero
+# by symmetry, so the origin is moved by 1 bohr along x: the tensor is then
+# a = -1/2 d x chi, with the elements a(2,3) = chi_zz/2 and
+# a(3,2) = -chi_yy/2 (the latter only to 0.7 %; the relation assumes a
+# conserved current).
+
+import os
+import sys
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
+
+from runtest import version_info, get_filter, cli, run
+from runtest_config import configure
+
+assert version_info.major == 2
+
+options = cli()
+
+f = [
+    get_filter(from_string=' tensor a(alpha,beta)',
+               num_lines=5,
+               abs_tolerance=1.0e-7),
+    get_filter(from_string=' isotropic magnetizability chi',
+               num_lines=4,
+               rel_tolerance=1.0e-8),
+]
+
+ierr = run(options,
+           configure,
+           input_files=['gimic.inp'],
+           filters={'stdout': f})
+
+sys.exit(ierr)

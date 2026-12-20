@@ -4,6 +4,8 @@ module dens_class
     use settings_module
     use basis_class
     use reorder_class
+    use textread_module
+    use, intrinsic :: iso_fortran_env, only: int64
     implicit none
 
     public new_dens, read_dens, set_dens, set_pdens
@@ -53,13 +55,19 @@ contains
 
     end subroutine
 
-    subroutine read_dens(this, xdens_file)
+    ! nucleus: read the densities of that nucleus from a file written by
+    ! pyscf2gimic --nuclei: the number of nuclei, their numbers, the density
+    ! matrix, then three perturbed densities (m_x, m_y, m_z) per nucleus
+    subroutine read_dens(this, xdens_file, nucleus)
         type(dens_t), intent(inout) :: this
-        character(80), intent(in) :: xdens_file
+        character(*), intent(in) :: xdens_file
+        integer(I4), intent(in), optional :: nucleus
 
-        integer(I4) :: b, mo, ispin, s
+        integer(I4) :: b, ispin, s, nnuc, pos, i
+        integer(I4), allocatable :: nuclei(:)
         type(reorder_t) :: order
         real(DP), dimension(:,:), allocatable :: array
+        logical :: fast
 
         if ( .not.associated(this%da) ) then
             call msg_error('read_dens(): dens not allocated!')
@@ -72,24 +80,57 @@ contains
 
         open(XDFD, file=xdens_file, status='old', err=42)
 
-        dens=>this%da
-        s=size(this%da(:,1,1))
-        allocate(array(s,s))
+        ! XDENS_NUC starts with a header: it is read by the Fortran library
+        fast=.false.
+        if (.not.present(nucleus)) call read_dens_fast(this, xdens_file, fast)
+        if (.not.fast) then
+            ! not one number per line: leave it to the Fortran library
+            dens=>this%da
+            s=size(this%da(:,1,1))
+            allocate(array(s,s))
 
-        do ispin=1,this%spin
-            if (ispin == 2) dens=>this%db
-            if (this%pdens_p) then
-                do b=0,3
+            if (present(nucleus)) then
+                read(XDFD, *, err=43, end=43) nnuc
+                if (nnuc < 1) goto 43
+                allocate(nuclei(nnuc))
+                read(XDFD, *, err=43, end=43) nuclei
+                pos=0
+                do i=1,nnuc
+                    if (nuclei(i) == nucleus) pos=i
+                end do
+                if (pos == 0) then
+                    write(str_g, '(3a,i0,a,*(i0,1x))') 'read_dens(): ', &
+                        trim(xdens_file), ' has no densities for nucleus ', &
+                        nucleus, '; it has those of ', nuclei
+                    call msg_error(str_g)
+                    stop 1
+                end if
+                call read_array(XDFD,s*s,array)
+                dens(:,:,0)=array
+                do i=1,3*(pos-1)
+                    call read_array(XDFD,s*s,array)
+                end do
+                do b=1,3
                     call read_array(XDFD,s*s,array)
                     dens(:,:,b)=array
                 end do
             else
-                call read_array(XDFD,s*s,array)
-                dens(:,:,0)=array
+                do ispin=1,this%spin
+                    if (ispin == 2) dens=>this%db
+                    if (this%pdens_p) then
+                        do b=0,3
+                            call read_array(XDFD,s*s,array)
+                            dens(:,:,b)=array
+                        end do
+                    else
+                        call read_array(XDFD,s*s,array)
+                        dens(:,:,0)=array
+                    end if
+                end do
             end if
-        end do
 
-        deallocate(array)
+            deallocate(array)
+        end if
 
         if (settings%is_uhf) then
             call  msg_info('scaling perturbed densities by 0.d5')
@@ -108,6 +149,10 @@ contains
         close(XDFD)
         return
 
+43      call msg_error('read_dens(): ' // trim(xdens_file) // ' does not &
+            &start with the number of nuclei and their numbers')
+        stop 1
+
 42      your_results_are_questionable = .true.
         call get_debug_level(b)
         if (debug_level < 10) then
@@ -124,6 +169,32 @@ contains
                 dens(:,:,b)=1.d0
             end do
         end do
+    end subroutine
+
+    ! read the densities with all threads; ok=.false. if the file is not in
+    ! the usual layout of one number per line
+    subroutine read_dens_fast(this, xdens_file, ok)
+        type(dens_t), intent(inout) :: this
+        character(*), intent(in) :: xdens_file
+        logical, intent(out) :: ok
+
+        type(textread_t) :: file
+        integer(int64) :: n
+        integer(I4) :: ispin, b
+
+        call textread_open(file, xdens_file, ok)
+        if (.not.ok) return
+        dens=>this%da
+        n=size(dens(:,:,0), kind=int64)
+        do ispin=1,this%spin
+            if (ispin == 2) dens=>this%db
+            do b=0,ubound(dens,3)
+                call textread_next(file, n, dens(:,:,b), ok)
+                if (.not.ok) exit
+            end do
+            if (.not.ok) exit
+        end do
+        call textread_close(file)
     end subroutine
 
     subroutine read_array(iunit,n,array)
@@ -289,7 +360,7 @@ contains
         character(*), intent(in) :: mofile
         integer(I4), dimension(2), optional :: morange
 
-        integer(4) :: n, i,j
+        integer(4) :: n, i
         real(DP), dimension(:,:), allocatable :: mos
         type(reorder_t) :: order
 

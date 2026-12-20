@@ -1,4 +1,4 @@
-#!@Python3_EXECUTABLE@
+#!@PYTHON_SHEBANG@
 # -*- coding: utf-8 -*-
 # vim:filetype=python:
 #
@@ -26,12 +26,9 @@ def main():
     args = parse_cmdline()
     inkeys = parse_keywords(args)
 
-    if inkeys.getkw('backend')[0] == 'fgimic':
-        from fgimic.gimic import GimicDriver
-    else:
-        from pygimic.pygimic import GimicDriver
+    from fgimic.gimic import GimicDriver
     gimic = GimicDriver(args, inkeys)
-    gimic.run()
+    sys.exit(gimic.run())
 
 def parse_cmdline():
     parser = ArgumentParser(description="GIMIC {0}".format(version))
@@ -40,12 +37,6 @@ def parse_cmdline():
             default='gimic.inp', help='input file [default: gimic.inp]')
     parser.add_argument('-t', '--title', action='store', dest='title',
             help='title of job')
-    parser.add_argument('-b','--backend',
-            action='store',
-            dest='backend',
-            choices=('pygimic','fgimic','gimlet'),
-            default='fgimic',
-            help='backend library [default: %(default)s]')
     parser.add_argument('-d','--debug', action='store', type=int, dest='debug',
             help='debug level')
     parser.add_argument('-o','--output', action='store', dest='outfile',
@@ -62,18 +53,21 @@ def parse_keywords(args):
     top.add_kw('title', 'STR', ('',))
     top.add_kw('debug', 'INT', (0,))
     top.add_kw('calc', 'STR', None)
-    top.add_kw('backend', 'STR', 'gimic')
     top.add_kw('basis', 'STR', ('mol',))
     top.add_kw('density', 'STR', ('',))
     top.add_kw('mofile', 'STR', ('',))
     top.add_kw('mos', 'INT_ARRAY', (0, 0))
     top.add_kw('xdens', 'STR', ('XDENS',))
+    # current induced by the magnetic moment of nucleus number `nucleus`
+    # (as in MOL) instead of by a uniform field; densities from xdens_nuc
+    top.add_kw('nucleus', 'INT', (0,))
+    top.add_kw('xdens_nuc', 'STR', ('XDENS_NUC',))
     top.add_kw('magnet_axis', 'STR', ('',))
     top.add_kw('magnet', 'DBL_ARRAY', (0.0, 0.0, 0.0))
     top.add_kw('openshell', 'BOOL', (False,))
     top.add_kw('dryrun', 'BOOL', (False,))
 
-    adv=getkw.Section('Advanced')
+    adv=getkw.Section('Advanced', callback=check_advanced)
     adv.add_kw('screening', 'BOOL', (False,))
     adv.add_kw('screening_thrs', 'DBL', (1.0e-8,))
     adv.add_kw('spherical', 'BOOL', (True,))
@@ -81,11 +75,42 @@ def parse_keywords(args):
     adv.add_kw('diamag', 'BOOL', (True,))
     adv.add_kw('paramag', 'BOOL', (True,))
     adv.add_kw('lip_order', 'INT', (3,))
+    adv.add_kw('divj_step', 'DBL', (1.0e-3,))
+    adv.add_kw('vti_format', 'STR', ('binary',))
+    adv.add_kw('vtu_format', 'STR', ('binary',))
+    adv.add_kw('check_electrons', 'BOOL', (True,))
 
     ess=getkw.Section('Essential')
     ess.add_kw('acid', 'BOOL', (False,))
     ess.add_kw('jmod', 'BOOL', (False,))
     ess.add_kw('prop', 'BOOL', (False,))
+    ess.add_kw('tropicity', 'BOOL', (False,))
+    ess.add_kw('vorticity', 'BOOL', (False,))
+
+    # with Essential.prop=on: shieldings and magnetizability on a grid read
+    # from a file (gimic-prepare --mode shielding)
+    props=getkw.Section('Properties', callback=check_properties)
+    props.add_kw('shielding', 'BOOL', (True,))
+    props.add_kw('magnetizability', 'BOOL', (True,))
+    # anapole magnetizability; the origin defaults to the centre of the nuclei
+    props.add_kw('anapole', 'BOOL', (False,))
+    props.add_kw('anapole_origin', 'DBL_ARRAY', 3)
+    # nuclei whose shieldings are computed (1-based); absent = all
+    props.add_kw('nuclei', 'INT_ARRAY', -1)
+    # rotational g tensor and spin-rotation tensors (of the nuclei above)
+    props.add_kw('rotational_g', 'BOOL', (False,))
+    props.add_kw('spin_rotation', 'BOOL', (False,))
+    props.add_kw('rotational_density', 'STR', ('tensor',))
+    # one number per atom, 0 = default: isotope mass (u), nuclear g factor
+    props.add_kw('isotope_masses', 'DBL_ARRAY', -1)
+    props.add_kw('nuclear_g', 'DBL_ARRAY', -1)
+
+    trop=getkw.Section('Tropicity')
+    trop.add_kw('max_step', 'DBL', (0.5,))
+    trop.add_kw('accuracy', 'DBL', (1.0e-5,))
+    trop.add_kw('tolerance', 'DBL', (0.1,))
+    trop.add_kw('max_length', 'DBL', (100.0,))
+    trop.add_kw('capture', 'DBL', (0.5,))
 
     grid=getkw.Section('Grid', callback=check_grid)
     grid.set_arg('STR', ('std',))
@@ -110,23 +135,19 @@ def parse_keywords(args):
     grid.add_kw("gridplot", 'INT', 1)
     grid.add_kw("grid_points", 'INT_ARRAY', 3)
     grid.add_kw("gauss_order", 'INT', (7,))
-
-    gimlet=getkw.Section('Gimlet')
-    gimlet.add_kw('teletype', 'BOOL', True)
-    gimlet.add_kw('printlevel', 'INT', 3)
-    gimlet.add_kw('rel_prec', 'DBL', 1.0e-4)
-    gimlet.add_kw('order', 'INT', 7)
-    gimlet.add_kw('max_depth', 'INT', 10)
-    gimlet.add_kw('initial_scale', 'INT', 0)
-    gimlet.add_kw('wavelet', 'STR', 'I')
-    gimlet.add_kw('boxes', 'INT_ARRAY', (1,1,1))
-    gimlet.add_kw('translation', 'INT_ARRAY', (0,0,0))
-    gimlet.add_kw('origin', 'DBL_ARRAY', (0.0,0.0,0.0))
+    # current profile: slice thickness along the width (axis 2) and the
+    # height (axis 1) of the plane in bohr; 0 = not sliced
+    grid.add_kw("slice_thickness", 'DBL_ARRAY', (0.0, 0.0))
+    # reference centre for the sign convention (diatropic positive) and, for
+    # bond grids, the default fixed point: atoms (centroid) or a point
+    grid.add_kw("towards", 'INT_ARRAY', -1)
+    grid.add_kw("towards_coord", 'DBL_ARRAY', 3)
 
     top.add_sect(adv)
     top.add_sect(ess)
+    top.add_sect(props)
+    top.add_sect(trop)
     top.add_sect(grid)
-    top.add_sect(gimlet)
 
     input=getkw.GetkwParser(top)
     inkw=input.parseFile(args.infile)
@@ -140,8 +161,6 @@ def parse_keywords(args):
         inkw.setkw('dryrun', args.dryrun)
     if args.outfile:
         inkw.setkw('outfile', args.outfile)
-    if args.backend:
-        inkw.setkw('backend', args.backend)
 
     inkw.run_callbacks(top)
     return inkw
@@ -190,7 +209,8 @@ def check_grid(grid):
         required=('file',)
         ignore=('ivec', 'jvec', 'bond', 'fixpoint',
                 'origin', 'rotation', 'rotation_origin',
-                'radius', 'lengths','distance', 'spacing')
+                'radius', 'lengths','distance', 'spacing',
+                'slice_thickness', 'towards', 'towards_coord')
         for i in required:
             if not check_opt(grid,i):
                 print(err % (i,arg))
@@ -210,9 +230,9 @@ def check_grid(grid):
         if check_opt(grid, 'origin'):
             print("Error: Keyword 'origin' incompatible with 'bond' grids")
             sys.exit(1)
-        if not (check_opt(grid, 'fixpoint') or check_opt(grid, 'fixcoord')):
-            print("Error: Either fixpoint or fixcoord must be specified")
-            sys.exit(1)
+        # fixpoint, fixcoord, towards or towards_coord orient the plane about
+        # the bond; without them GIMIC uses the bond midpoint displaced along
+        # B x bond, which needs an explicit magnet vector (checked there)
 
         if check_opt(grid,'width'):
             wdthgt=wdthgt+1
@@ -251,6 +271,13 @@ def check_grid(grid):
         print("Error: unknown grid type '%s'" % arg)
         sys.exit(1)
 
+    if check_opt(grid, 'towards') and check_opt(grid, 'towards_coord'):
+        print("Error: Both towards and towards_coord have been specified")
+        sys.exit(1)
+    if check_opt(grid, 'slice_thickness') and grid.getkw('type')[0] == 'even':
+        print("Error: 'slice_thickness' needs a quadrature grid (type=gauss or lobatto)")
+        sys.exit(1)
+
     if grid.getkw('type')[0] == 'even':
         if check_opt(grid,'gauss_order'):
             print("Error: 'gauss_order' incompatible with type=even grids")
@@ -262,9 +289,30 @@ def check_grid(grid):
             print("Error: either spacing or grid_points must be specified")
             sys.exit(1)
 
+def check_advanced(adv):
+    for key in ('vti_format', 'vtu_format'):
+        fmt=adv.getkw(key)[0]
+        if fmt.lower() not in ('binary', 'ascii'):
+            print("Error: %s must be binary or ascii, not '%s'" % (key, fmt))
+            sys.exit(1)
+
+def check_properties(props):
+    mode=props.getkw('rotational_density')[0]
+    if mode.lower() not in ('tensor', 'electronic'):
+        print("Error: Properties.rotational_density must be tensor or electronic, not '%s'" % mode)
+        sys.exit(1)
+    if check_opt(props, 'nuclei'):
+        nuclei=[int(i) for i in props.getkw('nuclei')]
+        if not nuclei:
+            print("Error: Properties.nuclei: no nuclei given")
+            sys.exit(1)
+        if min(nuclei) < 1:
+            print("Error: Properties.nuclei: atom numbers start at 1, not %d" % min(nuclei))
+            sys.exit(1)
+
 def check_top(top):
     calc=top.getkw('calc')[0]
-    allow={'cdens':1, 'integral':1, 'divj':1, 'edens':1, 'gimlet':1}
+    allow={'cdens':1, 'integral':1, 'divj':1, 'edens':1}
     ortho = ['T', 'X']
     if calc not in allow:
         print('Error: unknown option calc = ', calc)
@@ -274,7 +322,8 @@ def check_top(top):
     if omagn == True and pmagn == True:
         print('Error: Both magnet vector and axis set simultaneously!')
         sys.exit(1)
-    if omagn == False and pmagn == False:
+    # the electron density (calc=edens) needs no field
+    if omagn == False and pmagn == False and calc != 'edens':
         print('Error: Direction of magnetic field must be set!')
         sys.exit(1)
     if pmagn:

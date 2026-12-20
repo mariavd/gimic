@@ -10,6 +10,8 @@ module jfield_class
     use globals_module
     use settings_module
     use jtensor_class
+    use jtensor_offload
+    use timer_module
     use dens_class
     use grid_class
     use basis_class
@@ -17,6 +19,8 @@ module jfield_class
     use parallel_module
     use tensor_module
     use acid_module
+    use tropicity_module
+    use nucdata_module
 
     implicit none
 
@@ -25,14 +29,18 @@ module jfield_class
         real(DP), dimension(:,:), pointer :: tens
         real(DP), dimension(:,:), pointer :: vec
         type(grid_t), pointer :: grid
+        ! for the rotational properties (get_property): the electron
+        ! density at the grid points, and the charges and symbols of the
+        ! nuclei in the order of MOL
+        real(DP), allocatable :: rho(:), zcharge(:)
+        character(2), allocatable :: symbols(:)
     end type
 
     public new_jfield, del_jfield, calc_jtensors, calc_jvectors
     public jfield_t, jvector_plots, jfield_eta, compute_jvectors
+    public tropicity_plots, check_property_files
     private
 
-    real(DP) :: vec_scale=D1
-    character(BUFLEN) :: jmod_plt, jvec_plt
 
 contains
 
@@ -57,6 +65,9 @@ contains
         this%b=0.d0
         deallocate(this%tens)
         deallocate(this%vec)
+        if (allocated(this%rho)) deallocate(this%rho)
+        if (allocated(this%zcharge)) deallocate(this%zcharge)
+        if (allocated(this%symbols)) deallocate(this%symbols)
     end subroutine
 
     subroutine calc_jtensors(this, mol, xdens, spin, z)
@@ -67,12 +78,37 @@ contains
         integer, optional :: z
 
         integer(I4) :: i, j, k, p1, p2, p3
-        integer :: n, m
-        real(DP), dimension(3) :: coord
+        integer :: n, m, nn, ip
+        real(DP), dimension(:,:), allocatable :: coords
         real(DP), dimension(:,:), pointer :: tens
         character(8) :: spincase
-        integer(I4) :: lo, hi, npts, first, last, fd2
+        integer(I4) :: lo, hi, npts, first, last
         type(jtensor_t) :: jt
+        type(atom_t), pointer :: atm
+        logical :: want_rho
+
+        ! the rotational g tensor and the spin-rotation tensors also need
+        ! the electron density and the nuclei
+        want_rho = settings%prop .and. &
+            (settings%rotational_g .or. settings%spin_rotation .or. &
+             settings%nucleus /= 0)
+        if (want_rho) then
+            if (mpi_world_size > 1) then
+                call msg_error('Properties.rotational_g and spin_rotation &
+                    &do not run under MPI')
+                stop 1
+            end if
+            if (.not.allocated(this%rho)) then
+                allocate(this%rho(size(this%tens,2)))
+                allocate(this%zcharge(get_natoms(mol)))
+                allocate(this%symbols(get_natoms(mol)))
+            end if
+            do i=1, get_natoms(mol)
+                call get_atom(mol, i, atm)
+                this%zcharge(i) = atm%charge
+                this%symbols(i) = atm%symbol
+            end do
+        end if
 
         call get_grid_size(this%grid, p1, p2, p3)
         if (present(z)) then
@@ -111,22 +147,50 @@ contains
 
         call jfield_eta(this, mol, xdens)
 
-        !$omp parallel default(none) &
-        !$omp private(jt,coord,n,i,j,k) &
-        !$omp shared(this,mol,xdens,spincase,tens,lo,hi)
-        call new_jtensor(jt, mol, xdens)
+        if (offload_active()) then
+            ! whole range in one call; ctensor_offload blocks it internally
+            allocate(coords(3,npts))
+            do n=lo,hi
+                call get_grid_index(this%grid, n, i, j, k)
+                coords(:,n-lo+1) = gridpoint(this%grid, i, j, k)
+            end do
+            if (want_rho) then
+                call ctensor_offload(coords, tens(:,1:npts), spincase, this%rho(lo:hi))
+            else
+                call ctensor_offload(coords, tens(:,1:npts), spincase)
+            end if
+            deallocate(coords)
+        else
 
+        !$omp parallel default(none) &
+        !$omp private(jt,coords,n,nn,ip,i,j,k) &
+        !$omp shared(this,mol,xdens,spincase,tens,lo,hi,want_rho)
+        call new_jtensor(jt, mol, xdens)
+        allocate(coords(3,JT_BLOCK))
+
+        ! JT_BLOCK points at a time, see ctensor_batch
         !$omp do schedule(static)
-        do n=lo,hi
-            call get_grid_index(this%grid, n, i, j, k)
-            coord = gridpoint(this%grid, i, j, k)
+        do n=lo,hi,JT_BLOCK
+            nn=min(JT_BLOCK, hi-n+1)
+            do ip=1,nn
+                call get_grid_index(this%grid, n+ip-1, i, j, k)
+                coords(:,ip) = gridpoint(this%grid, i, j, k)
+            end do
             ! here the ACID T tensor is calculated and put on tens
-            call ctensor(jt, coord, tens(:,n-lo+1), spincase)
+            if (want_rho) then
+                call ctensor_batch(jt, coords(:,1:nn), tens(:,n-lo+1:n-lo+nn), &
+                    spincase, this%rho(n-lo+1:n-lo+nn))
+            else
+                call ctensor_batch(jt, coords(:,1:nn), tens(:,n-lo+1:n-lo+nn), spincase)
+            end if
         end do
         !$omp end do
 
+        deallocate(coords)
         call del_jtensor(jt)
         !$omp end parallel
+
+        end if
 
         if (mpi_world_size > 1) then
             call gather_data(tens(:,first:last), this%tens(:,first:))
@@ -183,53 +247,75 @@ contains
         !$omp end parallel
     end subroutine
 
-! Make a rough estimate of how long the calculation will take
-! (using one core)
+! Estimate the run time from the cost of a few blocks of grid points,
+! evaluated exactly as in the main loop (ctensor_batch), with the wall clock.
+! The blocks are spread evenly over the whole grid: with screening a point
+! far from the molecule is much cheaper than one inside it, so the first
+! points of the grid (a corner of the box) alone would not be typical. Each
+! block is a run of neighbouring points, as in the main loop. The estimate
+! itself costs at most a few per cent of the calculation: a small grid is
+! sampled with fewer blocks.
     subroutine jfield_eta(this, mol, xdens, fac)
+        !$ use omp_lib
         type(jfield_t) :: this
         type(molecule_t) :: mol
         type(dens_t) :: xdens
         real(DP), intent(in), optional :: fac
 
-        integer(I4) :: i, j, p1, p2, p3
-        real(DP), dimension(9) :: foo
+        integer(I4), parameter :: MAX_BLOCKS=16
+        integer(I4) :: i, j, k, ip, nn, p1, p2, p3, nthreads, nblk, ib, rep
+        integer(8) :: t0, t1, rate, ntot, first
+        real(DP) :: delta_t, cpu_est, best
+        real(DP), dimension(:,:), allocatable :: coords, tens
         type(jtensor_t) :: jt
-        real(DP) :: delta_t
-        real(4) :: tim1, tim2
-        real(4), dimension(2) :: times
-        real(DP), dimension(3) :: bar=(/D1,D1,D1/)
-        character(len=16) :: days_str
-        real(DP), dimension(3) :: foobar
-        real(DP), parameter :: SC=0.25d0
-        real(4) :: hours_per_sec = 1.0/3600.0
-        real(4) :: days_per_hour = 1.0/24.0
-        real(4) :: hours_per_day = 24.0
-        integer :: no_tests = 100
 
         call get_grid_size(this%grid, p1, p2, p3)
+        ntot=int(p1,8)*int(p2,8)*int(p3,8)
+        nn=int(min(int(JT_BLOCK,8), ntot))
+        if (nn < 1) return
+        nblk=int(max(1_8, min(int(MAX_BLOCKS,8), ntot/(64*nn))))
 
+        allocate(coords(3,nn), tens(9,nn))
         call new_jtensor(jt, mol, xdens)
-        call etime(times, tim1)
-        tim1=times(1)
-        do i=1,no_tests
-            call jtensor(jt, (/i*SC, i*SC, i*SC/), foo, spin_a)
-            foobar=matmul(bar,reshape(foo,(/3,3/)))
+        delta_t=0.d0
+        do ib=1,nblk
+            first=1
+            if (nblk > 1) first=1+(int(ib-1,8)*(ntot-nn))/int(nblk-1,8)
+            do ip=1,nn
+                call get_grid_index(this%grid, int(first)+ip-1, i, j, k)
+                coords(:,ip)=gridpoint(this%grid, i, j, k)
+            end do
+            ! the shortest of three timings: the samples take milliseconds,
+            ! anything else the machine does in between adds to them, and
+            ! the very first call also pays for what is set up once
+            best=huge(1.d0)
+            do rep=1,3
+                call system_clock(t0, rate)
+                call ctensor_batch(jt, coords, tens, 'total')
+                call system_clock(t1)
+                best=min(best, real(t1-t0, DP)/real(rate, DP))
+            end do
+            delta_t=delta_t+best
         end do
-        call etime(times, tim2)
-        tim2=times(1)
         call del_jtensor(jt)
+        deallocate(coords, tens)
 
-        delta_t=tim2-tim1
-        if ( present(fac) ) delta_t=delta_t*fac
-        write(str_g, '(a,f11.2,a,a,f6.1,a)') 'Estimated CPU time for single core &
-            &calculation: ', delta_t*real(p1*p2*p3)/real(no_tests), ' sec', &
-            ' (',  delta_t*real(p1*p2*p3)/real(no_tests) * hours_per_sec, ' h )'
-        if ( delta_t*real(p1*p2*p3)/real(no_tests) * hours_per_sec .gt. 2*hours_per_day ) then ! will take more than two days?
-            write(days_str, '(a,f6.1,a)') ' (', &
-                delta_t*real(p1*p2*p3)/real(no_tests) * hours_per_sec*days_per_hour, ' days )'
-            str_g = trim(str_g) // days_str
+        if (present(fac)) delta_t=delta_t*fac
+        cpu_est=delta_t*real(ntot, DP)/real(nn*nblk, DP)
+
+        call msg_info(time_string('Estimated CPU time for single core calculation: ', cpu_est))
+        if (offload_active()) then
+            ! the estimate times the CPU code; the run itself uses the GPU
+            call msg_info('Current tensors are computed by the offload code path; the estimate above is for the CPU code')
+            call nl
+            return
         end if
-        call msg_info(str_g)
+        nthreads=1
+        !$ nthreads=omp_get_max_threads()
+        if (nthreads > 1) then
+            write(str_g, '(a,i0,a)') 'Estimated wall time on ', nthreads, ' threads: '
+            call msg_info(time_string(trim(str_g), cpu_est/real(nthreads, DP)))
+        end if
         call nl
     end subroutine
 
@@ -261,17 +347,14 @@ contains
         logical :: debug
 
         integer(I4) :: i, j, k, p1, p2, p3
-        integer(I4) :: fd1, fd2, fd4, fd5
-        integer(I4) :: idx, ptf
+        integer(I4) :: fd2
         real(DP), dimension(3)             :: v, coord
         real(DP), dimension(3)             :: center, normal
         real(DP), dimension(:,:), pointer  :: jv
-        real(DP), dimension(:,:), pointer  :: jtens
         real(DP), allocatable              :: jval_regular(:, :, :, :)
         real(real64), allocatable          :: jval_unstructured(:, :)
         integer(int32), allocatable        :: cells(:, :) ! ncells x 4
 
-        real(DP) :: val
         real(DP) :: bound, r
         integer(int32) :: dummy, ncells
         logical                            :: fd2_isopen = .false.
@@ -403,8 +486,9 @@ contains
           end if
         end if
 
-        ! case external 3D grid - numgrid
-        if (settings%prop) then
+        ! Property densities belong to the total current. The subsequent
+        ! alpha, beta and spin plots must not overwrite those files.
+        if (settings%prop .and. .not.present(tag)) then
           call get_property(this)
         end if
 
@@ -435,7 +519,11 @@ contains
             end do
             close(GRIDELE)
 
-            call write_vtk_vector_unstructuredgrid("jvec.vtu", this%grid%xdata, jval_unstructured, cells)
+            if (present(tag)) then
+              call write_vtk_vector_unstructuredgrid('jvec'//tag//'.vtu', this%grid%xdata, jval_unstructured, cells)
+            else
+              call write_vtk_vector_unstructuredgrid('jvec.vtu', this%grid%xdata, jval_unstructured, cells)
+            end if
             deallocate(cells)
           else
             write(*,*) 'not writing a vtu file, because the file grid.1.ele was not found.'
@@ -445,6 +533,202 @@ contains
 
     end subroutine
 
+
+! Split the current density into its diatropic, paratropic and undefined
+! parts by following the streamline through every grid point, and write
+! each part to its own vti file (the current is zero where the point does
+! not belong to that part). tropicity.vti holds the label itself:
+! 1 diatropic, -1 paratropic, 0 undefined.
+    subroutine tropicity_plots(this, mol, xdens)
+        use vtkplot_module
+        type(jfield_t), intent(inout) :: this
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+
+        integer(I4) :: i, j, k, p1, p2, p3, n, nn, ip, npts, l, d
+        integer(I4) :: stride, nseed, nblk, ib, m, ntraced, nun
+        real(DP) :: radius
+        logical :: capture
+        integer(I4), dimension(:), allocatable :: label, seed, slab
+        logical, dimension(:), allocatable :: assigned
+        real(DP), dimension(:,:), allocatable :: coords
+        real(DP), dimension(:,:,:,:), allocatable :: jpart
+        real(DP), dimension(:,:,:), allocatable :: val
+        type(capture_t), dimension(:), allocatable :: caps
+        integer(I4), dimension(3), parameter :: &
+            part = (/TROP_DIA, TROP_PARA, TROP_UNDEF/)
+        character(5), dimension(3), parameter :: &
+            pname = (/'dia  ', 'para ', 'undef'/)
+        type(jtensor_t) :: jt
+
+        if (mpi_rank > 0) return
+        if (mpi_world_size > 1) then
+            call msg_warn('tropicity_plots(): not available with MPI, skipped')
+            return
+        end if
+        if (this%grid%gtype /= 'even') then
+            call msg_warn('tropicity_plots(): needs an even grid, skipped')
+            return
+        end if
+
+        call get_grid_size(this%grid, p1, p2, p3)
+        npts=p1*p2*p3
+        allocate(label(npts), assigned(npts), seed(npts), slab(npts))
+        label=TROP_UNDEF
+        assigned=.false.
+
+        ! grid points within radius of a classified streamline take its label
+        radius=huge(1.d0)
+        do d=1,3
+            if (this%grid%npts(d) > 1) radius=min(radius, this%grid%step(d))
+        end do
+        radius=settings%trop_capture*radius
+        capture=(settings%trop_capture > 0.d0)
+
+        call msg_out('Following streamlines to assign the tropicity')
+        write(str_g, '(a,f7.3,a,es9.2,a,f7.3,a,f9.2)') '   max_step', &
+            settings%trop_step, '  accuracy', settings%trop_accuracy, &
+            '  tolerance', settings%trop_tol, &
+            '  max_length', settings%trop_length
+        call msg_out(str_g)
+        if (capture) then
+            write(str_g, '(a,f7.3,a,f7.3,a)') '   capture ', &
+                settings%trop_capture, ' of the grid spacing (', radius, &
+                ' bohr)'
+            call msg_out(str_g)
+        end if
+
+        ! The streamlines are followed in rounds. In a round every
+        ! stride-th grid point that has no label yet is a starting point;
+        ! afterwards the labels are handed to the grid points the
+        ! streamlines have passed, in the order of the starting points, so
+        ! that the result does not depend on the number of threads. The
+        ! last round follows whatever is left.
+        stride=64
+        if (.not.capture) stride=1
+        ntraced=0
+        do
+            nseed=0
+            nun=0
+            do n=1,npts
+                if (assigned(n)) cycle
+                if (mod(nun, stride) == 0) then
+                    nseed=nseed+1
+                    seed(nseed)=n
+                end if
+                nun=nun+1
+            end do
+
+            if (nseed > 0) then
+                nblk=(nseed+JT_BLOCK-1)/JT_BLOCK
+                if (offload_streamlines()) nblk=1
+                allocate(caps(nblk))
+                if (offload_streamlines()) then
+                    allocate(coords(3,nseed))
+                    do ip=1,nseed
+                        call get_grid_index(this%grid, seed(ip), i, j, k)
+                        coords(:,ip)=gridpoint(this%grid, i, j, k)
+                    end do
+                    if (capture) then
+                        caps(1)%origin=gridpoint(this%grid, 1, 1, 1)
+                        caps(1)%basv=this%grid%basv
+                        caps(1)%step=this%grid%step
+                        caps(1)%npts=this%grid%npts
+                        caps(1)%radius=radius
+                        call tropicity_offload(coords, this%b, slab(1:nseed), caps(1))
+                    else
+                        call tropicity_offload(coords, this%b, slab(1:nseed))
+                    end if
+                    deallocate(coords)
+                else
+                    !$omp parallel default(none) &
+                    !$omp private(jt,coords,ib,m,nn,ip,i,j,k) &
+                    !$omp shared(this,mol,xdens,seed,slab,caps,nseed,nblk) &
+                    !$omp shared(capture,radius)
+                    call new_jtensor(jt, mol, xdens)
+                    allocate(coords(3,JT_BLOCK))
+                    ! streamlines differ a lot in length: hand the blocks out
+                    ! dynamically
+                    !$omp do schedule(dynamic)
+                    do ib=1,nblk
+                        m=(ib-1)*JT_BLOCK
+                        nn=min(JT_BLOCK, nseed-m)
+                        do ip=1,nn
+                            call get_grid_index(this%grid, seed(m+ip), i, j, k)
+                            coords(:,ip)=gridpoint(this%grid, i, j, k)
+                        end do
+                        if (capture) then
+                            caps(ib)%origin=gridpoint(this%grid, 1, 1, 1)
+                            caps(ib)%basv=this%grid%basv
+                            caps(ib)%step=this%grid%step
+                            caps(ib)%npts=this%grid%npts
+                            caps(ib)%radius=radius
+                            call tropicity_batch(jt, coords(:,1:nn), this%b, &
+                                'total', slab(m+1:m+nn), caps(ib))
+                        else
+                            call tropicity_batch(jt, coords(:,1:nn), this%b, &
+                                'total', slab(m+1:m+nn))
+                        end if
+                    end do
+                    !$omp end do
+                    deallocate(coords)
+                    call del_jtensor(jt)
+                    !$omp end parallel
+                end if
+
+                ! the starting points keep the label of their own streamline
+                do m=1,nseed
+                    label(seed(m))=slab(m)
+                    assigned(seed(m))=.true.
+                end do
+                if (capture) then
+                    do ib=1,nblk
+                        do m=1,caps(ib)%n
+                            n=caps(ib)%node(m)
+                            if (.not.assigned(n)) then
+                                label(n)=caps(ib)%lab(m)
+                                assigned(n)=.true.
+                            end if
+                        end do
+                    end do
+                end if
+                deallocate(caps)
+                ntraced=ntraced+nseed
+            end if
+
+            if (stride == 1) exit
+            stride=stride/2
+        end do
+
+        call tropicity_summary(label)
+        if (capture) then
+            write(str_g, '(a,i0,a,i0,a)') '   ', ntraced, &
+                ' streamlines followed for ', npts, ' grid points'
+            call msg_out(str_g)
+            call nl
+        end if
+
+        allocate(jpart(p1,p2,p3,3), val(p1,p2,p3))
+        do l=1,3
+            do k=1,p3
+                do j=1,p2
+                    do i=1,p1
+                        n=i+(j-1)*p1+(k-1)*p1*p2
+                        if (label(n) == part(l)) then
+                            jpart(i,j,k,:)=this%vec(:,n)
+                        else
+                            jpart(i,j,k,:)=0.d0
+                        end if
+                        val(i,j,k)=real(label(n), DP)
+                    end do
+                end do
+            end do
+            call write_vtk_vector_imagedata('jvec_' // trim(pname(l)) // &
+                '.vti', this%grid, jpart)
+        end do
+        call write_vtk_imagedata('tropicity.vti', this%grid, val)
+        deallocate(jpart, val, label, assigned, seed, slab)
+    end subroutine
 
     subroutine jmod2_vtkplot(this, tag)
     ! based on jmod_vtkplot
@@ -584,43 +868,168 @@ contains
         deallocate(val)
     end subroutine
 
+    ! With prop=on: stop with a message if the grid is not read from a file,
+    ! if one of the files of get_property is missing, if their numbers of
+    ! atoms or points do not agree with each other and with the grid, or if
+    ! Properties.nuclei names an atom that is not there. Called before the
+    ! current density is computed (also in a dry run).
+    subroutine check_property_files(grid, mol)
+        type(grid_t), intent(in) :: grid
+        type(molecule_t) :: mol
+        type(atom_t), pointer :: atm
+        real(DP) :: xyz(3), centre(3)
+
+        integer :: i, natoms, nlines, npts, nw, nsum, idx, n
+        logical :: exists
+        character(len=12), dimension(4), parameter :: needed = &
+            (/ 'coord.au    ', 'gridfile.grd', 'grid_w.grd  ', 'nelpts.info ' /)
+
+        if (trim(grid%mode) /= 'file') then
+            call msg_error('prop=on needs the grid read from a file: &
+                &Grid(file) { file=gridfile.grd }')
+            stop 1
+        end if
+        ! with prop=on the properties were asked for: a missing file is an error
+        do i=1,size(needed)
+            inquire(FILE=trim(needed(i)), EXIST=exists)
+            if (.not.exists) then
+                call msg_error('prop=on: the file ' // trim(needed(i)) // &
+                    ' is missing (gimic-prepare --mode shielding writes it)')
+                stop 1
+            end if
+        end do
+
+        open(unit=15, file="nelpts.info")
+        natoms = getnlines(15)
+        nsum = 0
+        do i=1,natoms
+            read(15,*) idx, n
+            nsum = nsum + n
+        end do
+        close(15)
+        open(unit=15, file="coord.au")
+        nlines = getnlines(15)
+        if (nlines /= natoms) then
+            write(str_g, '(a,i0,a,i0,a)') 'prop=on: coord.au has ', nlines, &
+                ' atoms, nelpts.info ', natoms, ': the files do not belong together'
+            call msg_error(str_g)
+            stop 1
+        end if
+
+        if (natoms /= get_natoms(mol)) then
+            call msg_error('prop=on: coord.au and MOL have different atom counts')
+            stop 1
+        end if
+        do i=1,natoms
+            read(15,*) xyz
+            call get_atom(mol, i, atm)
+            call get_coord(atm, centre)
+            ! Same tolerance in bohr as gimic-prepare --grid-from.
+            if (.not.all(abs(xyz-centre) <= 1.d-6)) then
+                write(str_g,'(a,i0)') 'prop=on: coord.au and MOL differ at atom ', i
+                call msg_error(str_g)
+                stop 1
+            end if
+        end do
+        close(15)
+
+        ! the property routine assumes the same points in the same order in
+        ! all files and in the grid the current density is computed on
+        open(unit=15, file="grid_w.grd")
+        nw = getnlines(15)
+        close(15)
+        open(unit=15, file="gridfile.grd")
+        npts = getnlines(15)
+        if (nw /= npts .or. nsum /= npts .or. product(grid%npts) /= npts) then
+            write(str_g, '(a,4(a,i0))') 'prop=on: the numbers of points differ: ', &
+                'gridfile.grd ', npts, ', grid_w.grd ', nw, &
+                ', nelpts.info ', nsum, ', grid ', product(grid%npts)
+            call msg_error(str_g)
+            stop 1
+        end if
+
+        ! Grid.file may point to a different file of the same length.
+        do i=1,npts
+            read(15,*) xyz
+            if (.not.all(abs(xyz-grid%xdata(:,i)) <= 1.d-12)) then
+                write(str_g,'(a,i0)') 'prop=on: Grid.file and gridfile.grd differ at point ', i
+                call msg_error(str_g)
+                stop 1
+            end if
+        end do
+        close(15)
+
+        ! one number per atom for the rotational properties
+        if (settings%rotational_g .or. settings%spin_rotation) then
+            if (allocated(settings%isotope_masses)) then
+                if (size(settings%isotope_masses) /= natoms) then
+                    write(str_g, '(a,i0,a,i0,a)') 'Properties.isotope_masses: ', &
+                        size(settings%isotope_masses), ' numbers for ', natoms, &
+                        ' atoms (one per atom, 0 = default)'
+                    call msg_error(str_g)
+                    stop 1
+                end if
+            end if
+        end if
+        if (settings%spin_rotation .or. settings%rotational_g .or. settings%nucleus /= 0) then
+            if (allocated(settings%nuclear_g)) then
+                if (size(settings%nuclear_g) /= natoms) then
+                    write(str_g, '(a,i0,a,i0,a)') 'Properties.nuclear_g: ', &
+                        size(settings%nuclear_g), ' numbers for ', natoms, &
+                        ' atoms (one per atom, 0 = default)'
+                    call msg_error(str_g)
+                    stop 1
+                end if
+            end if
+        end if
+
+        if (allocated(settings%nuclei)) then
+            do i=1,size(settings%nuclei)
+                if (settings%nuclei(i) < 1 .or. settings%nuclei(i) > natoms) then
+                    write(str_g, '(a,i0,a,i0)') 'Properties.nuclei: ', &
+                        settings%nuclei(i), ' is not an atom number from 1 to ', natoms
+                    call msg_error(str_g)
+                    stop 1
+                end if
+            end do
+        end if
+    end subroutine
+
+    ! Shielding constants and magnetizability by integrating the current
+    ! density tensor over a molecular grid (numgrid, written by
+    ! gimic-prepare --mode shielding). Needs, next to the input:
+    !   gridfile.grd  the points (bohr), in the order of the grid GIMIC read
+    !   grid_w.grd    their integration weights
+    !   nelpts.info   per atom: atom number, number of points of its grid
+    !   coord.au      the nuclei (bohr), in the order of MOL
+    ! and, for the .vtu files only, the tetrahedral mesh grid.1.ele.
+    ! Properties.nuclei chooses the nuclei, Properties.shielding and
+    ! Properties.magnetizability switch the two parts.
     subroutine get_property(this)
       use vtkplot_module
-        ! assume external grid is read in correctly via read grid
-        ! assume grid_w.grd, coord.au, gridfile.grd are in the same directory
-        ! for visualization of unstructured grid file grid.1.ele is needed
-        ! assume this has been generated with tetgen and is in the same directory
         type(jfield_t) :: this
         real(DP), dimension(:,:), pointer :: jtens
         real(DP), allocatable :: wg(:), coord(:,:), grd(:,:), grd_tmp(:,:)
-        real(DP), allocatable :: intchi(:,:), pdata(:), intsigma(:,:)  
-        real(DP), allocatable :: scont(:,:) 
+        real(DP), allocatable :: intchi(:,:), pdata(:), intsigma(:,:)
+        real(DP), allocatable :: scont(:,:)
         real(DP), dimension(3) :: d, bb, jvec, sigma, chi, csum
         real(DP), dimension(3) :: tmpscont, R0
         real(DP) :: f, tmp, si_tmp, spos, sneg
-        integer :: i, j, k, npts, natoms, dummy, ncells
+        integer :: i, j, k, n, npts, natoms, dummy, ncells
         integer :: iatom, iatom_npts, l
         integer(int32), allocatable :: cells(:,:) ! for vtu file
-        integer(int32), allocatable :: nelpts(:,:) 
-        logical :: coords_exists, points_exists, weights_exists
-        logical :: elements_exists, nelpts_exists
-        logical :: testflag 
+        integer(int32), allocatable :: nelpts(:,:)
+        integer, allocatable :: nuclei(:)
+        logical :: elements_exists
+        logical :: testflag
         real(DP), parameter :: fac_au2simag = 7.89104d-29
         character(len=70) :: filename
-        character(len=70) :: formatstring
+        character(len=12), dimension(3), parameter :: &
+            sigma_names = (/ 'sigma_xx    ', 'sigma_yy    ', 'sigma_zz    ' /), &
+            chi_names = (/ 'intchi_xx   ', 'intchi_yy   ', 'intchi_zz   ' /)
 
         ! testflag to check if int J d^3 is indeed zero
         testflag = .false.
-
-        inquire(FILE='coord.au',     EXIST=coords_exists)
-        inquire(FILE='gridfile.grd', EXIST=points_exists)
-        inquire(FILE='grid_w.grd',   EXIST=weights_exists)
-        inquire(FILE='nelpts.info',  EXIST=nelpts_exists)
-        if(.not. (coords_exists .and. points_exists .and. weights_exists)) then
-          write(*,*) 'at least one of the files coord.au, gridfile.grd, and grid_w.grd is missing.',&
-                     'Therefore any property calculation is skipped.'
-          return
-        endif
 
         jtens => this%tens
 
@@ -628,16 +1037,14 @@ contains
         ! needed for atom decomposition of contributions
         open(unit=15, file="nelpts.info")
         natoms = getnlines(15)
-        allocate(nelpts(natoms,2)) 
+        allocate(nelpts(natoms,2))
         do i = 1, natoms
           read(15,*) nelpts(i,1:2)
-          ! write(*,*) nelpts(i,1:2)
         end do
         close(15)
 
         ! get atom coordinates in bohr
         open(unit=15, file="coord.au")
-        natoms = getnlines(15)
         allocate(coord(natoms,3))
         do i=1, natoms
           read(15,*) coord(i,1:3)
@@ -646,34 +1053,37 @@ contains
 
         ! get weights from numgrid files (external)
         open(unit=15, file="grid_w.grd")
-        open(unit=16, file="gridfile.grd")
         npts = getnlines(15)
         write(*,*) "npts", npts
         allocate(wg(npts),grd(npts,3))
 
         do i=1, npts
           read(15,*) wg(i)
-          read(16,*) grd(i, 1:3)
+          grd(i,:) = this%grid%xdata(:,i)
         end do
         close(15)
-        close(16)
+
+        ! the nuclei whose shieldings are computed
+        if (allocated(settings%nuclei)) then
+            allocate(nuclei(size(settings%nuclei)))
+            nuclei = settings%nuclei
+        else
+            allocate(nuclei(natoms))
+            nuclei = (/ (i, i=1,natoms) /)
+        end if
 
         ! test if int J d^3 eq. zero
         if (testflag) then
           allocate(grd_tmp(npts,3))
           ! hardcode here gauge origin
-          R0(1) = 100.0d0 
-          R0(2) = 100.0d0 
-          R0(3) = 100.0d0 
-          do i=1, npts
-            grd_tmp(:,1) = grd(:,1) - R0(1) 
-            grd_tmp(:,2) = grd(:,2) - R0(2) 
-            grd_tmp(:,3) = grd(:,3) - R0(3) 
-          end do
-          ! check if int j d^3 eq. zero
-          !grd_tmp = 1.0d0
+          R0(1) = 100.0d0
+          R0(2) = 100.0d0
+          R0(3) = 100.0d0
+          grd_tmp(:,1) = grd(:,1) - R0(1)
+          grd_tmp(:,2) = grd(:,2) - R0(2)
+          grd_tmp(:,3) = grd(:,3) - R0(3)
           grd = grd_tmp
-          deallocate(grd_tmp) 
+          deallocate(grd_tmp)
         end if
 
         ! get cell information for printing vtu file
@@ -686,14 +1096,26 @@ contains
             read(GRIDELE, *) dummy, cells(1:4, i)
           end do
           close(GRIDELE)
-        end if 
+        end if
+
+        ! the tensor is the current induced by a nuclear magnetic moment:
+        ! the integrals have another meaning
+        if (settings%nucleus /= 0) then
+          call nuclear_property(this, grd, wg, coord, nelpts, nuclei, &
+                                elements_exists, cells)
+          deallocate(wg, coord, nelpts, nuclei, grd)
+          if (elements_exists) deallocate(cells)
+          return
+        end if
 
         ! assume jtens has been calculated in the same order
         ! calculate shielding tensor diagonal elements
         allocate(intsigma(npts,3),pdata(npts))
         allocate(scont(natoms,3))
         ! loop  atoms
-        do k=1, natoms
+        do n=1, size(nuclei)
+          if (.not.settings%shielding) exit
+          k = nuclei(n)
           ! loop grid points
           sigma = 0.0d0
           spos  = 0.0d0
@@ -731,29 +1153,28 @@ contains
             ! sigma_zz
             intsigma(i,3) = 1.0d6*f*(d(1)*jvec(2) - d(2)*jvec(1))
             sigma(3) = sigma(3) + 1.0d6*wg(i)*f*(d(1)*jvec(2) - d(2)*jvec(1))
-            pdata(i) = (intsigma(i,1) + intsigma(i,2) + intsigma(i,3)) 
+            pdata(i) = (intsigma(i,1) + intsigma(i,2) + intsigma(i,3))
             ! collect positive and negative contributions
             if (pdata(i).ge.0.0d0) then
                 spos = spos + pdata(i)*wg(i)
-            else 
+            else
                 sneg = sneg + pdata(i)*wg(i)
             end if
-            ! collect atom contributions 
+            ! collect atom contributions
             if (i == iatom_npts) then
-                scont(iatom,1) = (sigma(1)+sigma(2)+sigma(3))/3.0d0  
-                scont(iatom,2) = (spos)/3.0d0  
-                scont(iatom,3) = (sneg)/3.0d0  
-                !write(*,*) scont(iatom, 1), scont(iatom, 2), scont(iatom,3)
-                iatom = iatom + 1 
+                scont(iatom,1) = (sigma(1)+sigma(2)+sigma(3))/3.0d0
+                scont(iatom,2) = (spos)/3.0d0
+                scont(iatom,3) = (sneg)/3.0d0
+                iatom = iatom + 1
                 if (iatom.le.natoms) then
-                  iatom_npts = iatom_npts + nelpts(iatom,2) 
-                end if 
+                  iatom_npts = iatom_npts + nelpts(iatom,2)
+                end if
             end if
             !
           end do ! loop npts
           !
           write(*,*) "atom ",k
-          write(*,*) "in ppm" 
+          write(*,*) "in ppm"
           write(*,"(X,A10,2X,F14.6)") "sigma_xx ", sigma(1)
           write(*,"(X,A10,2X,F14.6)") "sigma_yy ", sigma(2)
           write(*,"(X,A10,2X,F14.6)") "sigma_zz ", sigma(3)
@@ -763,58 +1184,42 @@ contains
           write(*,"(A30,2X,F14.6)") "negative contribution = ", sneg/3.0d0
           write(*,"(A30,2X,F14.6)") "sum = ", (spos + sneg)/3.0d0
           write(*,*) " "
-          write(*,*) "atom contributions, total, positive, negative" 
+          write(*,*) "atom contributions, total, positive, negative"
           csum = 0.0d0
           tmpscont = 0.0d0
           do l=1, natoms
             if (l==1) then
               write(*,"(A5,I5,3F14.6)") "atom ", l, scont(l,1),scont(l,2),scont(l,3)
-              csum(1) = csum(1) + scont(l,1) 
-              csum(2) = csum(2) + scont(l,2) 
-              csum(3) = csum(3) + scont(l,3) 
-            else 
-              tmpscont(1) = scont(l,1) - scont(l-1,1) 
-              tmpscont(2) = scont(l,2) - scont(l-1,2) 
-              tmpscont(3) = scont(l,3) - scont(l-1,3) 
-              write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)  
-              csum(1) = csum(1) + tmpscont(1) 
-              csum(2) = csum(2) + tmpscont(2) 
-              csum(3) = csum(3) + tmpscont(3) 
+              csum(1) = csum(1) + scont(l,1)
+              csum(2) = csum(2) + scont(l,2)
+              csum(3) = csum(3) + scont(l,3)
+            else
+              tmpscont(1) = scont(l,1) - scont(l-1,1)
+              tmpscont(2) = scont(l,2) - scont(l-1,2)
+              tmpscont(3) = scont(l,3) - scont(l-1,3)
+              write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)
+              csum(1) = csum(1) + tmpscont(1)
+              csum(2) = csum(2) + tmpscont(2)
+              csum(3) = csum(3) + tmpscont(3)
             end if
           end do
           write(*,"(A10, 3F14.6)") "sum ", csum(1), csum(2), csum(3)
           write(*,*) "****************************************************"
 
-          ! plot integrand intsigma
+          ! the integrand: sigma_<N>.vtu with sigma_xx, sigma_yy and sigma_zz;
+          ! their sum is pdata, three times the integrand of the constant
           if(elements_exists) then
-            if (k < 10) then
-              formatstring = "(A5,I1,A4)"
-            else
-              formatstring = "(A5,I2,A4)"
-            endif
-            write (filename,formatstring) "sigma", k, ".vtu"
-            ! print *, trim(filename)
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, pdata, cells)
-            if (k < 10) then
-              formatstring = "(A8,I1,A4)"
-            else
-              formatstring = "(A8,I2,A4)"
-            endif
-            write (filename,formatstring) "sigma_xx", k, ".vtu"
-            print *, filename 
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, intsigma(:,1), cells)
-            write (filename,formatstring) "sigma_yy", k, ".vtu"
-            print *, filename 
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, intsigma(:,2), cells)
-            write (filename,formatstring) "sigma_zz", k, ".vtu"
-            print *, filename 
-            call write_vtk_scalar_unstructuredgrid(trim(filename), this%grid%xdata, intsigma(:,3), cells)
+            write (filename,'(a,i0,a)') "sigma_", k, ".vtu"
+            call write_vtk_scalars_unstructuredgrid(trim(filename), this%grid%xdata, &
+                sigma_names, intsigma, cells)
+            write(*,*) 'written ', trim(filename)
           end if
         end do !loop atoms
         write(*,*) ""
-        
+
         ! calculate diagonal elements of magnetizabilitz tensor
-        ! for magnetizability no loop over coords is needed 
+        ! for magnetizability no loop over coords is needed
+        if (settings%magnetizability) then
         allocate(intchi(npts,3))
         chi = 0.0d0
         spos = 0.0d0
@@ -849,27 +1254,26 @@ contains
           intchi(i,3) = 0.5d0*(grd(i,1)*jvec(2) - grd(i,2)*jvec(1))
           chi(3) = chi(3) + wg(i)*0.5d0*(grd(i,1)*jvec(2) - grd(i,2)*jvec(1))
           ! calculate sum of integrands
-          pdata(i) = (intchi(i,1) + intchi(i,2) + intchi(i,3)) 
+          pdata(i) = (intchi(i,1) + intchi(i,2) + intchi(i,3))
           ! collect positive and negative contributions
           if (pdata(i).ge.0.0d0) then
               spos = spos + pdata(i)*wg(i)
-          else 
+          else
               sneg = sneg + pdata(i)*wg(i)
           end if
-          ! collect atom contributions 
+          ! collect atom contributions
           if (i == iatom_npts) then
-              scont(iatom,1) = (chi(1)+chi(2)+chi(3))/3.0d0  
-              scont(iatom,2) = (spos)/3.0d0  
-              scont(iatom,3) = (sneg)/3.0d0  
-              !write(*,*) scont(iatom, 1), scont(iatom, 2), scont(iatom,3)
-              iatom = iatom + 1 
+              scont(iatom,1) = (chi(1)+chi(2)+chi(3))/3.0d0
+              scont(iatom,2) = (spos)/3.0d0
+              scont(iatom,3) = (sneg)/3.0d0
+              iatom = iatom + 1
               if (iatom.le.natoms) then
-                iatom_npts = iatom_npts + nelpts(iatom,2) 
-              end if 
+                iatom_npts = iatom_npts + nelpts(iatom,2)
+              end if
           end if
           !
         end do !npts
-        ! 
+        !
         write(*,*) ""
         write(*,"(X,A7,2X,F14.8)") "chi_xx ", chi(1)
         write(*,"(X,A7,2X,F14.8)") "chi_yy ", chi(2)
@@ -881,55 +1285,866 @@ contains
         write(*,"(X,A30,2X,F14.6)") "negative contribution         = ", sneg/3.0d0
         write(*,"(X,A30,2X,F14.6)") "sum ", (spos + sneg)/3.0d0
         write(*,*) ""
-        si_tmp = tmp*fac_au2simag 
-        write(*,*) "in SI units J/T^2 " 
-        write(*,*) "conversion factor: 7.89104*10^-29 J/T^2 " 
+        si_tmp = tmp*fac_au2simag
+        write(*,*) "in SI units J/T^2 "
+        write(*,*) "conversion factor: 7.89104*10^-29 J/T^2 "
         write(*,*) ""
-        write(*,"(A30,2X,E14.6)") "isotropic magnetizability = ", si_tmp 
+        write(*,"(A30,2X,E14.6)") "isotropic magnetizability = ", si_tmp
         write(*,"(A30,2X,E14.6)") "positive contribution     = ", (spos/3.0d0)*fac_au2simag
         write(*,"(A30,2X,E14.6)") "negative contribution     = ", (sneg/3.0d0)*fac_au2simag
         write(*,"(A30,2X,E14.6)") "sum ", ((spos + sneg)/3.0d0)*fac_au2simag
         write(*,*) "****************************************************"
         write(*,*) ""
-        write(*,*) "atom contributions, total, positive, negative" 
+        write(*,*) "atom contributions, total, positive, negative"
         csum = 0.0d0
         tmpscont = 0.0d0
         do l=1, natoms
           if (l==1) then
             write(*,"(A5,I5,3F14.6)") "atom ", l, scont(l,1),scont(l,2),scont(l,3)
-            csum(1) = csum(1) + scont(l,1) 
-            csum(2) = csum(2) + scont(l,2) 
-            csum(3) = csum(3) + scont(l,3) 
-          else 
-            tmpscont(1) = scont(l,1) - scont(l-1,1) 
-            tmpscont(2) = scont(l,2) - scont(l-1,2) 
-            tmpscont(3) = scont(l,3) - scont(l-1,3) 
-            write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)  
-            csum(1) = csum(1) + tmpscont(1) 
-            csum(2) = csum(2) + tmpscont(2) 
-            csum(3) = csum(3) + tmpscont(3) 
+            csum(1) = csum(1) + scont(l,1)
+            csum(2) = csum(2) + scont(l,2)
+            csum(3) = csum(3) + scont(l,3)
+          else
+            tmpscont(1) = scont(l,1) - scont(l-1,1)
+            tmpscont(2) = scont(l,2) - scont(l-1,2)
+            tmpscont(3) = scont(l,3) - scont(l-1,3)
+            write(*,"(A5,I5,3F14.6)") "atom ", l, tmpscont(1), tmpscont(2), tmpscont(3)
+            csum(1) = csum(1) + tmpscont(1)
+            csum(2) = csum(2) + tmpscont(2)
+            csum(3) = csum(3) + tmpscont(3)
           end if
         end do
         write(*,"(A10, 3F14.6)") "sum ", csum(1), csum(2), csum(3)
         write(*,*) "****************************************************"
 
-        ! plot integrand intchi 
+        ! the integrand: intchi.vtu with intchi_xx, intchi_yy and intchi_zz
         if(elements_exists) then
-          call write_vtk_scalar_unstructuredgrid("intchi.vtu", this%grid%xdata, pdata, cells)
-          call write_vtk_scalar_unstructuredgrid("intchi_xx.vtu", this%grid%xdata, intchi(:,1), cells)
-          call write_vtk_scalar_unstructuredgrid("intchi_yy.vtu", this%grid%xdata, intchi(:,2), cells)
-          call write_vtk_scalar_unstructuredgrid("intchi_zz.vtu", this%grid%xdata, intchi(:,3), cells)
-        end if 
+          call write_vtk_scalars_unstructuredgrid("intchi.vtu", this%grid%xdata, &
+              chi_names, intchi, cells)
+          write(*,*) 'written intchi.vtu'
+        end if
+        deallocate(intchi)
+        end if ! magnetizability
 
+        if (settings%anapole) then
+          call anapole_property(this, grd, wg, coord, nelpts, &
+                                elements_exists, cells)
+        end if
+
+        if (settings%rotational_g .or. settings%spin_rotation) then
+          call rotational_property(this, grd, wg, coord, nelpts, nuclei, &
+                                   elements_exists, cells)
+        end if
 
         ! clean up
-        deallocate(wg, coord, nelpts)
-        deallocate(intchi, pdata, intsigma)
+        deallocate(wg, coord, nelpts, nuclei, grd)
+        deallocate(pdata, intsigma, scont)
         if(elements_exists) then
           deallocate(cells)
-        end if 
+        end if
 
     end subroutine
+
+    ! The anapole magnetizability a, the anapole (toroidal) moment induced
+    ! by a uniform magnetic field: a_ind = a B, with
+    !
+    !    a(alpha,beta) = 1/6 int [ r x (r x J^B_beta(r)) ]_alpha d^3r
+    !
+    ! r is taken from the origin Properties.anapole_origin (default: the
+    ! centre of the nuclei). The same tensor gives the magnetic moment
+    ! induced by a field with a curl. See doc/anapole.rst.
+    !
+    ! The sign convention of the current is that of the magnetizability
+    ! above (the tensor is contracted with -B).
+    !
+    ! The isotropic value, tr(a)/3, does not depend on the origin when the
+    ! current is conserved, and is zero for achiral molecules. It is
+    ! evaluated a second time with the origin moved by (1,1,1) bohr; the
+    ! difference measures how well the current is conserved on this grid
+    ! and in this basis set.
+    subroutine anapole_property(this, grd, wg, coord, nelpts, &
+            elements_exists, cells)
+        use vtkplot_module
+        type(jfield_t) :: this
+        real(DP), dimension(:,:), intent(in) :: grd, coord
+        real(DP), dimension(:), intent(in) :: wg
+        integer(int32), dimension(:,:), intent(in) :: nelpts
+        logical, intent(in) :: elements_exists
+        integer(int32), allocatable, intent(in) :: cells(:,:)
+
+        real(DP), dimension(:,:), pointer :: jtens
+        real(DP), allocatable :: dens(:,:), iso(:), acont(:,:), vdata(:,:)
+        character(len=12), dimension(4), parameter :: anapole_names = &
+            (/ 'anapole     ', 'anapole_xx  ', 'anapole_yy  ', 'anapole_zz  ' /)
+        real(DP), dimension(3,3) :: a, ashift, t
+        real(DP), dimension(3) :: r0, r, jv, v
+        real(DP) :: aiso, aiso_shift, apos, aneg, x
+        integer :: i, b, npts, natoms, iatom, last
+        ! e^2 a0^3 / m_e in J T^-2 m
+        real(DP), parameter :: fac_au2si = 7.89104d-29*5.29177210903d-11
+        real(DP), dimension(3), parameter :: shift = (/1.d0, 1.d0, 1.d0/)
+
+        jtens => this%tens
+        npts = size(wg)
+        natoms = size(coord, 1)
+
+        if (settings%anapole_origin_set) then
+          r0 = settings%anapole_origin
+        else
+          r0 = sum(coord, 1)/dble(natoms)
+        end if
+
+        allocate(dens(npts,3), iso(npts), acont(natoms,3))
+        a = 0.d0
+        ashift = 0.d0
+        apos = 0.d0
+        aneg = 0.d0
+        acont = 0.d0
+        iatom = 1
+        last = nelpts(1,2)
+        do i=1, npts
+          do while (i > last .and. iatom < natoms)
+            iatom = iatom + 1
+            last = last + nelpts(iatom,2)
+          end do
+          t = reshape(jtens(:,i), (/3,3/))
+          do b=1, 3
+            jv = -t(:,b)
+            r = grd(i,:) - r0
+            v = cross3(r, cross3(r, jv))/6.d0
+            a(:,b) = a(:,b) + wg(i)*v
+            dens(i,b) = v(b)
+            r = r - shift
+            ashift(:,b) = ashift(:,b) + wg(i)*cross3(r, cross3(r, jv))/6.d0
+          end do
+          iso(i) = (dens(i,1) + dens(i,2) + dens(i,3))/3.d0
+          x = wg(i)*iso(i)
+          acont(iatom,1) = acont(iatom,1) + x
+          if (x >= 0.d0) then
+            apos = apos + x
+            acont(iatom,2) = acont(iatom,2) + x
+          else
+            aneg = aneg + x
+            acont(iatom,3) = acont(iatom,3) + x
+          end if
+        end do
+        aiso = (a(1,1) + a(2,2) + a(3,3))/3.d0
+        aiso_shift = (ashift(1,1) + ashift(2,2) + ashift(3,3))/3.d0
+
+        write(*,*) ""
+        write(*,*) "anapole magnetizability in au"
+        write(*,"(X,A,3F14.8)") "origin (bohr): ", r0
+        write(*,*) "tensor a(alpha,beta): row = component of the anapole,"
+        write(*,*) "column = direction of the magnetic field"
+        do i=1, 3
+          write(*,"(X,A9,I1,3ES18.8)") "a row ", i, a(i,:)
+        end do
+        write(*,*) ""
+        write(*,"(X,A38,2X,ES16.8)") "isotropic anapole magnetizability = ", aiso
+        write(*,"(X,A38,2X,ES16.8)") "positive contribution             = ", apos
+        write(*,"(X,A38,2X,ES16.8)") "negative contribution             = ", aneg
+        write(*,"(X,A38,2X,ES16.8)") "origin moved by (1,1,1) bohr      = ", aiso_shift
+        write(*,"(X,A38,2X,ES16.8)") "change with the origin            = ", &
+            aiso_shift - aiso
+        write(*,*) ""
+        write(*,*) "in SI units J T^-2 m"
+        write(*,*) "conversion factor: 4.17576*10^-39 J T^-2 m "
+        write(*,"(X,A38,2X,E16.8)") "isotropic anapole magnetizability = ", &
+            aiso*fac_au2si
+        write(*,*) ""
+        write(*,*) "anapole atom contributions, total, positive, negative"
+        do i=1, natoms
+          write(*,"(A5,I5,3ES16.6)") "atom ", i, acont(i,:)
+        end do
+        write(*,"(A10,3ES16.6)") "sum ", sum(acont(:,1)), sum(acont(:,2)), &
+            sum(acont(:,3))
+        write(*,*) "****************************************************"
+
+        ! the integrand: anapole.vtu with the isotropic density and the
+        ! densities of the diagonal elements
+        if (elements_exists) then
+          allocate(vdata(npts,4))
+          vdata(:,1) = iso
+          vdata(:,2:4) = dens
+          call write_vtk_scalars_unstructuredgrid("anapole.vtu", &
+              this%grid%xdata, anapole_names, vdata, cells)
+          deallocate(vdata)
+          write(*,*) 'written anapole.vtu'
+        end if
+        deallocate(dens, iso, acont)
+    contains
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
+    end subroutine
+    ! Properties of the current induced by the magnetic moment of nucleus
+    ! K (nucleus=K): T(:,b) is the current per unit of alpha^2 m_Kb, in the
+    ! sign convention of GIMIC's tensor (minus the electronic current).
+    !
+    ! - The magnetic field that this current makes at another nucleus L
+    !   couples the two moments: E = m_L K_LK m_K with the reduced indirect
+    !   spin-spin coupling tensor
+    !       K_LK(a,b) = alpha^4 int [r_L x T(:,b)]_a / r_L^3 d^3r,
+    !   r_L = r - R_L. It holds the orbital part of the coupling, the
+    !   diamagnetic and paramagnetic spin-orbit terms (DSO + PSO); the
+    !   Fermi-contact and spin-dipole terms are spin densities, not
+    !   currents, and are not included. J = h gamma_K gamma_L K / (4 pi^2).
+    ! - The magnetic moment of this current, mu = 1/2 int r x J, is minus
+    !   m_K times the shielding tensor of K for a common gauge origin at
+    !   the coordinate origin (reciprocity):
+    !       sigma_K(a,b) = alpha^2 / 2 int [r x T(:,a)]_b d^3r
+    !   with a the component of the moment and b that of the field.
+    subroutine nuclear_property(this, grd, wg, coord, nelpts, nuclei, &
+            elements_exists, cells)
+        use vtkplot_module
+        type(jfield_t) :: this
+        real(DP), dimension(:,:), intent(in) :: grd, coord
+        real(DP), dimension(:), intent(in) :: wg
+        integer(int32), dimension(:,:), intent(in) :: nelpts
+        integer, dimension(:), intent(in) :: nuclei
+        logical, intent(in) :: elements_exists
+        integer(int32), allocatable, intent(in) :: cells(:,:)
+
+        real(DP), dimension(:,:), pointer :: jtens
+        real(DP), allocatable :: vdata(:,:), acont(:,:), gnuc(:)
+        integer, allocatable :: owner(:)
+        character(len=12), dimension(4), parameter :: ssc_names = &
+            (/ 'ssc         ', 'ssc_xx      ', 'ssc_yy      ', 'ssc_zz      ' /)
+        real(DP), dimension(3,3) :: t, s, sig
+        real(DP), dimension(3) :: r, c
+        real(DP) :: r3, x, kiso, kpos, kneg, gk, gl, jfac
+        integer :: i, k, l, n, a, b, z, npts, natoms, iatom, last
+        character(len=70) :: filename
+        ! reduced coupling: au (E_h / (e hbar / m_e)^2) in 10^19 T^2 J^-1
+        real(DP), parameter :: fac_au2si = 1.26726063d9
+        real(DP), parameter :: af2 = ALPHA_FS**2
+
+        jtens => this%tens
+        npts = size(wg)
+        natoms = size(coord, 1)
+        k = settings%nucleus
+        if (size(this%symbols) /= natoms) then
+            call msg_error('nuclear_property(): coord.au and MOL differ')
+            stop 1
+        end if
+
+        ! nuclear g factors of the usual NMR isotopes, or Properties.nuclear_g
+        allocate(gnuc(natoms))
+        gnuc = 0.d0
+        do l=1, natoms
+            z = element_number(this%symbols(l))
+            if (z == 0) z = nint(this%zcharge(l))
+            if (z >= 1 .and. z <= NUCDATA_MAX) gnuc(l) = nuc_g(z)
+        end do
+        if (allocated(settings%nuclear_g)) then
+            where (settings%nuclear_g /= 0.d0) gnuc = settings%nuclear_g
+        end if
+        gk = gnuc(k)
+
+        ! the atom whose grid a point belongs to
+        allocate(owner(npts))
+        iatom = 1
+        last = nelpts(1,2)
+        do i=1, npts
+            do while (i > last .and. iatom < natoms)
+                iatom = iatom + 1
+                last = last + nelpts(iatom,2)
+            end do
+            owner(i) = iatom
+        end do
+
+        write(*,*) ""
+        write(*,"(X,A,I0,3A)") "Current induced by the magnetic moment of &
+            &nucleus ", k, " (", trim(this%symbols(k)), ")"
+        write(*,*) "tensors: row = component at the other nucleus (of the"
+        write(*,*) "field for the shielding), column = component of the moment"
+
+        ! shielding of nucleus K by reciprocity
+        sig = 0.d0
+        do i=1, npts
+            t = reshape(jtens(:,i), (/3,3/))
+            r = grd(i,:)
+            do a=1, 3
+                c = cross3(r, t(:,a))
+                sig(:,a) = sig(:,a) + wg(i)*c
+            end do
+        end do
+        sig = 0.5d0*af2*1.d6*sig
+        write(*,*) ""
+        write(*,"(X,A,I0,A)") "shielding of nucleus ", k, " (ppm), common &
+            &gauge origin at the coordinate origin"
+        do a=1, 3
+            write(*,"(X,A10,I1,3F16.6)") "sigma row ", a, sig(a,:)
+        end do
+        write(*,"(X,A36,F16.6)") "shielding constant (reciprocity) = ", &
+            (sig(1,1) + sig(2,2) + sig(3,3))/3.d0
+        write(*,*) "****************************************************"
+
+        ! coupling with the other nuclei
+        allocate(vdata(npts,4), acont(natoms,3))
+        do n=1, size(nuclei)
+            l = nuclei(n)
+            if (l == k) cycle
+            gl = gnuc(l)
+            s = 0.d0
+            kpos = 0.d0
+            kneg = 0.d0
+            acont = 0.d0
+            do i=1, npts
+                t = reshape(jtens(:,i), (/3,3/))
+                r = grd(i,:) - coord(l,:)
+                r3 = sqrt(sum(r**2))**3
+                do b=1, 3
+                    c = cross3(r, t(:,b))/r3
+                    s(:,b) = s(:,b) + wg(i)*c
+                    vdata(i,b+1) = c(b)
+                end do
+                vdata(i,1) = (vdata(i,2) + vdata(i,3) + vdata(i,4))/3.d0
+                x = wg(i)*vdata(i,1)
+                acont(owner(i),1) = acont(owner(i),1) + x
+                if (x >= 0.d0) then
+                    kpos = kpos + x
+                    acont(owner(i),2) = acont(owner(i),2) + x
+                else
+                    kneg = kneg + x
+                    acont(owner(i),3) = acont(owner(i),3) + x
+                end if
+            end do
+            ! reduced coupling in 10^19 T^2 J^-1
+            x = af2**2*fac_au2si
+            s = s*x
+            vdata = vdata*x
+            acont = acont*x
+            kpos = kpos*x
+            kneg = kneg*x
+            kiso = (s(1,1) + s(2,2) + s(3,3))/3.d0
+            ! J (Hz) = g_K g_L mu_N^2 E_h/h K(au)
+            jfac = gk*gl*(0.5d0/PROTON_MASS_AU)**2*HARTREE_KHZ*1.d3/fac_au2si
+
+            write(*,*) ""
+            write(*,"(X,A,I0,3A,I0,3A)") "spin-spin coupling ", l, " (", &
+                trim(this%symbols(l)), ") - ", k, " (", &
+                trim(this%symbols(k)), "), orbital part (DSO + PSO)"
+            write(*,*) "reduced coupling tensor K in 10^19 T^2 J^-1"
+            do a=1, 3
+                write(*,"(X,A6,I1,3F16.6)") "K row ", a, s(a,:)
+            end do
+            write(*,"(X,A30,F16.6)") "isotropic K           = ", kiso
+            write(*,"(X,A30,F16.6)") "positive contribution = ", kpos
+            write(*,"(X,A30,F16.6)") "negative contribution = ", kneg
+            if (gk /= 0.d0 .and. gl /= 0.d0) then
+                write(*,"(X,A30,F16.6,A,F10.6,A,F10.6)") &
+                    "isotropic J (Hz)      = ", kiso*jfac, &
+                    "   nuclear g factors:", gl, ",", gk
+            else
+                write(*,*) "no nuclear g factor for one of the nuclei &
+                    &(Properties.nuclear_g sets one): J not printed"
+            end if
+            write(*,*) "K atom contributions, total, positive, negative"
+            do i=1, natoms
+                write(*,"(A5,I5,3F16.6)") "atom ", i, acont(i,:)
+            end do
+            write(*,"(A10,3F16.6)") "sum ", sum(acont(:,1)), &
+                sum(acont(:,2)), sum(acont(:,3))
+            write(*,*) "****************************************************"
+
+            ! the integrand: the isotropic coupling density and those of
+            ! the diagonal elements, in 10^19 T^2 J^-1 bohr^-3
+            if (elements_exists) then
+                write(filename, '(a,i0,a,i0,a)') "ssc_", l, "_", k, ".vtu"
+                call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                    this%grid%xdata, ssc_names, vdata, cells)
+                write(*,*) 'written ', trim(filename)
+            end if
+        end do
+        deallocate(vdata, acont, gnuc, owner)
+    contains
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
+    end subroutine
+
+    ! The rotational g tensor and the nuclear spin-rotation tensors from
+    ! the current density tensor and the electron density rho. In atomic
+    ! units, with J^B_beta the current induced by a unit field along beta
+    ! (GIMIC's tensor contracted with -B, as for the magnetizability),
+    ! I the inertia tensor and r_K = r - R_K:
+    !
+    !   g   = [ g_nuc + m_p int D(r) d^3r ] I^-1
+    !   D(alpha,beta) = -2 [r x J^B_beta]_alpha
+    !                   - rho (r^2 delta_ab - r_alpha r_beta),  r from the
+    !                   centre of mass
+    !   g_nuc = m_p sum_K Z_K (R_K^2 1 - R_K R_K^T)
+    !
+    !   M_K = g_K mu_N [ M_nuc + alpha^2 int D_K(r)/r_K^3 d^3r ] I^-1
+    !   D_K: the same with r_K in place of r
+    !   M_nuc = alpha^2 sum_{L/=K} Z_L (R_LK^2 1 - R_LK R_LK^T)/R_LK^3
+    !
+    ! The integrals are 4 (xi - xi_dia(R_CM)) and 2 (sigma_K -
+    ! sigma_K_dia(R_K)), Eqs. (34) and (35) of J. Gauss, K. Ruud and
+    ! T. Helgaker, J. Chem. Phys. 105, 2804 (1996); the sign of M_K is that
+    ! of their Eq. (1), E = -I_K M_K J. See doc/rotational.rst.
+    !
+    ! The first index of a tensor is the component of the magnetic moment
+    ! (of the molecule or of the nuclear spin), the second the component of
+    ! the rotational angular momentum.
+    subroutine rotational_property(this, grd, wg, coord, nelpts, nuclei, &
+            elements_exists, cells)
+        use vtkplot_module
+        type(jfield_t) :: this
+        real(DP), dimension(:,:), intent(in) :: grd, coord
+        real(DP), dimension(:), intent(in) :: wg
+        integer(int32), dimension(:,:), intent(in) :: nelpts
+        integer, dimension(:), intent(in) :: nuclei
+        logical, intent(in) :: elements_exists
+        integer(int32), allocatable, intent(in) :: cells(:,:)
+
+        real(DP), dimension(:,:), pointer :: jtens
+        real(DP), allocatable :: mass(:), gnuc(:), vdata(:,:), acont(:,:), &
+            apos(:,:), aneg(:,:), edata(:,:)
+        integer, allocatable :: znum(:), owner(:)
+        logical, allocatable :: nmr_default(:)
+        character(len=12), dimension(4), parameter :: g_names = &
+            (/ 'rotg        ', 'rotg_aa     ', 'rotg_bb     ', 'rotg_cc     ' /), &
+            m_names = &
+            (/ 'nsr         ', 'nsr_aa      ', 'nsr_bb      ', 'nsr_cc      ' /), &
+            xi_names = &
+            (/ 'xi_p        ', 'xi_p_aa     ', 'xi_p_bb     ', 'xi_p_cc     ' /), &
+            sigma_names = &
+            (/ 'sigma_p     ', 'sigma_p_aa  ', 'sigma_p_bb  ', 'sigma_p_cc  ' /)
+        character(len=1), dimension(3), parameter :: axis = (/ 'A', 'B', 'C' /)
+        real(DP), dimension(3,3) :: inertia, u, iinv, t, jb, dcur, dden, &
+            tnuc, tcur, tden, ttot, d, dn
+        real(DP), dimension(3) :: cm, w, winv, r, rl
+        real(DP) :: nel, r2, r3, fac, x, escale
+        logical :: electronic
+        integer :: i, k, n, a, b, npts, natoms, iatom, last
+        character(len=70) :: filename
+
+        jtens => this%tens
+        npts = size(wg)
+        natoms = size(coord, 1)
+
+        if (.not.allocated(this%rho) .or. size(this%zcharge) /= natoms) then
+            call msg_error('rotational_property(): the electron density on &
+                &the grid is missing, or coord.au and MOL differ')
+            stop 1
+        end if
+
+        ! masses and nuclear g factors
+        allocate(mass(natoms), gnuc(natoms), znum(natoms), nmr_default(natoms))
+        do k=1, natoms
+            znum(k) = element_number(this%symbols(k))
+            if (znum(k) == 0) znum(k) = nint(this%zcharge(k))
+            if (znum(k) < 1 .or. znum(k) > NUCDATA_MAX) then
+                write(str_g, '(a,i0,a)') 'rotational_property(): no nuclear &
+                    &data for atom ', k, '; give Properties.isotope_masses &
+                    &and nuclear_g for a lighter stand-in or extend nucdata.f90'
+                call msg_error(str_g)
+                stop 1
+            end if
+            mass(k) = nuc_mass(znum(k))
+            gnuc(k) = nuc_g(znum(k))
+        end do
+        nmr_default = .true.
+        if (allocated(settings%isotope_masses)) then
+            where (settings%isotope_masses > 0.d0) mass = settings%isotope_masses
+        end if
+        if (allocated(settings%nuclear_g)) then
+            where (settings%nuclear_g /= 0.d0)
+                gnuc = settings%nuclear_g
+                nmr_default = .false.
+            end where
+        end if
+
+        ! centre of mass, inertia tensor (m_e bohr^2), its principal axes
+        ! (columns of u, A the smallest moment) and its inverse; an axis
+        ! without a moment of inertia (linear molecules) is left out
+        cm = matmul(mass, coord)/sum(mass)
+        inertia = 0.d0
+        do k=1, natoms
+            r = coord(k,:) - cm
+            inertia = inertia + mass(k)*AMU_AU*second_moment(r)
+        end do
+        call jacobi3(inertia, w, u)
+        do a=1, 3
+            if (w(a) > 1.d-8*maxval(w)) then
+                winv(a) = 1.d0/w(a)
+            else
+                winv(a) = 0.d0
+            end if
+        end do
+        do a=1, 3
+            do b=1, 3
+                iinv(a,b) = sum(u(a,:)*winv*u(b,:))
+            end do
+        end do
+
+        ! the atom each grid point belongs to
+        allocate(owner(npts), acont(natoms,4), apos(natoms,4), aneg(natoms,4))
+        iatom = 1
+        last = nelpts(1,2)
+        do i=1, npts
+            do while (i > last .and. iatom < natoms)
+                iatom = iatom + 1
+                last = last + nelpts(iatom,2)
+            end do
+            owner(i) = iatom
+        end do
+
+        nel = sum(wg*this%rho)
+
+        write(*,*) ""
+        write(*,*) "rotational properties"
+        write(*,"(X,A,F16.8)") "electrons on the grid: ", nel
+        write(*,*) "atom, isotope mass (u), nuclear g factor"
+        do k=1, natoms
+            if (nmr_default(k) .and. gnuc(k) /= 0.d0) then
+                write(*,"(X,I5,X,A2,F14.6,F14.8,A,I0,A)") k, this%symbols(k), &
+                    mass(k), gnuc(k), '   (g of the isotope ', &
+                    nuc_nmr_isotope(znum(k)), ')'
+            else
+                write(*,"(X,I5,X,A2,F14.6,F14.8)") k, this%symbols(k), &
+                    mass(k), gnuc(k)
+            end if
+        end do
+        write(*,"(X,A,3F16.8)") "centre of mass (bohr): ", cm
+        write(*,*) "principal moments of inertia (u bohr^2) and axes"
+        do a=1, 3
+            write(*,"(X,A,A1,F16.6,3F12.6)") "I", axis(a), w(a)/AMU_AU, u(:,a)
+        end do
+        write(*,*) "tensors: row = component of the magnetic moment,"
+        write(*,*) "column = component of the rotational angular momentum"
+
+        allocate(vdata(npts,4))
+        ! Properties.rotational_density=electronic: the .vtu files get the
+        ! integrands without I^-1 and the nuclear factors (xi - xi_dia(CM)
+        ! in au, sigma - sigma_dia(R_K) in ppm) instead of those of g and M
+        electronic = settings%rotational_density_electronic
+        if (electronic) then
+            allocate(edata(npts,4))
+        else
+            allocate(edata(1,4))
+        end if
+
+        if (settings%rotational_g) then
+            dcur = 0.d0
+            dden = 0.d0
+            call clear_contributions()
+            do i=1, npts
+                t = reshape(jtens(:,i), (/3,3/))
+                jb = -t
+                r = grd(i,:) - cm
+                do b=1, 3
+                    d(:,b) = -2.d0*cross3(r, jb(:,b))
+                end do
+                dn = -this%rho(i)*second_moment(r)
+                dcur = dcur + wg(i)*d
+                dden = dden + wg(i)*dn
+                ! the density of the diagonal elements in the principal axes
+                d = matmul(transpose(u), matmul(d + dn, u))
+                do a=1, 3
+                    vdata(i,a+1) = PROTON_MASS_AU*d(a,a)*winv(a)
+                end do
+                vdata(i,1) = sum(vdata(i,2:4))/3.d0
+                call add_point(i)
+                if (electronic) call add_electronic(i, d, -0.25d0)
+            end do
+            tnuc = 0.d0
+            do k=1, natoms
+                tnuc = tnuc + this%zcharge(k)*second_moment(coord(k,:) - cm)
+            end do
+            tnuc = PROTON_MASS_AU*matmul(tnuc, iinv)
+            tcur = PROTON_MASS_AU*matmul(dcur, iinv)
+            tden = PROTON_MASS_AU*matmul(dden, iinv)
+            ttot = tnuc + tcur + tden
+
+            write(*,*) ""
+            write(*,*) "rotational g tensor"
+            write(*,*) "(as accurate as the integrated magnetizability: needs"
+            write(*,*) "a large basis set with diffuse functions)"
+            call print_tensor('g', 'F16.8')
+            call print_electronic('xi - xi_dia(centre of mass), au', &
+                'xi_p', -0.25d0, 'F16.8')
+            if (elements_exists .and. electronic) then
+                call write_vtk_scalars_unstructuredgrid("rotg.vtu", &
+                    this%grid%xdata, xi_names, edata, cells)
+                write(*,*) 'written rotg.vtu (xi - xi_dia densities)'
+            else if (elements_exists) then
+                call write_vtk_scalars_unstructuredgrid("rotg.vtu", &
+                    this%grid%xdata, g_names, vdata, cells)
+                write(*,*) 'written rotg.vtu'
+            end if
+            write(*,*) "****************************************************"
+        end if
+
+        if (settings%spin_rotation) then
+            do n=1, size(nuclei)
+                k = nuclei(n)
+                write(*,*) ""
+                write(*,"(X,A,I0,X,A2,A)") "spin-rotation tensor of atom ", k, &
+                    this%symbols(k), " in kHz"
+                if (gnuc(k) == 0.d0) then
+                    write(*,*) "no nuclear magnetic moment: skipped &
+                        &(Properties.nuclear_g sets one)"
+                    cycle
+                end if
+                ! g_K mu_N alpha^2 in kHz
+                fac = gnuc(k)/(2.d0*PROTON_MASS_AU)*ALPHA_FS**2*HARTREE_KHZ
+                ! sigma - sigma_dia(R_K) in ppm per unit of the integrand
+                escale = 0.5d0*ALPHA_FS**2*1.d6
+                dcur = 0.d0
+                dden = 0.d0
+                call clear_contributions()
+                do i=1, npts
+                    t = reshape(jtens(:,i), (/3,3/))
+                    jb = -t
+                    r = grd(i,:) - coord(k,:)
+                    r2 = sum(r*r)
+                    r3 = r2*sqrt(r2)
+                    do b=1, 3
+                        d(:,b) = -2.d0*cross3(r, jb(:,b))/r3
+                    end do
+                    dn = -this%rho(i)*second_moment(r)/r3
+                    dcur = dcur + wg(i)*d
+                    dden = dden + wg(i)*dn
+                    d = matmul(transpose(u), matmul(d + dn, u))
+                    do a=1, 3
+                        vdata(i,a+1) = fac*d(a,a)*winv(a)
+                    end do
+                    vdata(i,1) = sum(vdata(i,2:4))/3.d0
+                    call add_point(i)
+                    if (electronic) call add_electronic(i, d, escale)
+                end do
+                tnuc = 0.d0
+                do i=1, natoms
+                    if (i == k) cycle
+                    rl = coord(i,:) - coord(k,:)
+                    x = sqrt(sum(rl*rl))**3
+                    tnuc = tnuc + this%zcharge(i)*second_moment(rl)/x
+                end do
+                tnuc = fac*matmul(tnuc, iinv)
+                tcur = fac*matmul(dcur, iinv)
+                tden = fac*matmul(dden, iinv)
+                ttot = tnuc + tcur + tden
+
+                call print_tensor('M', 'F16.6')
+                call print_electronic('sigma - sigma_dia(nucleus), ppm', &
+                    'sigma_p', escale, 'F16.6')
+                write (filename,'(a,i0,a)') "nsr_", k, ".vtu"
+                if (elements_exists .and. electronic) then
+                    call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                        this%grid%xdata, sigma_names, edata, cells)
+                    write(*,*) 'written ', trim(filename), &
+                        ' (sigma - sigma_dia densities)'
+                else if (elements_exists) then
+                    call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                        this%grid%xdata, m_names, vdata, cells)
+                    write(*,*) 'written ', trim(filename)
+                end if
+                write(*,*) "****************************************************"
+            end do
+        end if
+
+        deallocate(mass, gnuc, znum, nmr_default, owner, acont, apos, aneg, &
+            vdata, edata)
+    contains
+        ! ttot, tnuc, tcur, tden in the input frame and in the principal
+        ! axes, and the atomic contributions to the electronic part
+        subroutine print_tensor(name, fmt)
+            character(*), intent(in) :: name, fmt
+
+            real(DP), dimension(3,3) :: p, pn, pc, pd
+            integer :: l, k
+            character(len=4), dimension(4), parameter :: comp = &
+                (/ 'mean', 'AA  ', 'BB  ', 'CC  ' /)
+
+            do l=1, 3
+                write(*,"(X,A,A,I1,3"//fmt//")") name, " row ", l, ttot(l,:)
+            end do
+            p = matmul(transpose(u), matmul(ttot, u))
+            pn = matmul(transpose(u), matmul(tnuc, u))
+            pc = matmul(transpose(u), matmul(tcur, u))
+            pd = matmul(transpose(u), matmul(tden, u))
+            write(*,*) "in the principal axes of inertia"
+            do l=1, 3
+                write(*,"(X,A,A,A1,3"//fmt//")") name, " principal row ", &
+                    axis(l), p(l,:)
+            end do
+            write(*,*) "diagonal: total, nuclei, current, density"
+            do l=1, 3
+                write(*,"(X,A,A1,A1,4"//fmt//")") name, axis(l), axis(l), &
+                    p(l,l), pn(l,l), pc(l,l), pd(l,l)
+            end do
+            write(*,"(X,A,A,"//fmt//")") name, " one third of the trace = ", &
+                (p(1,1) + p(2,2) + p(3,3))/3.d0
+            write(*,*) "electronic part of the diagonal in the principal axes"
+            write(*,*) "and of one third of its trace (mean):"
+            write(*,*) "total, positive and negative contributions"
+            do l=1, 4
+                write(*,"(X,A8,3"//fmt//")") name//'_'//trim(comp(l)), &
+                    sum(acont(:,l)), sum(apos(:,l)), sum(aneg(:,l))
+            end do
+            write(*,*) "atom contributions to the electronic part:"
+            write(*,"(X,A9,4A16)") "atom", (name//'_'//trim(comp(l)), l=1, 4)
+            do l=1, natoms
+                write(*,"(A5,I5,4"//fmt//")") "atom ", l, acont(l,:)
+            end do
+            write(*,"(A10,4"//fmt//")") "sum ", (sum(acont(:,k)), k=1, 4)
+            write(*,*) "atom contributions to the mean: total, positive, negative"
+            do l=1, natoms
+                write(*,"(A5,I5,3"//fmt//")") "atom ", l, acont(l,1), &
+                    apos(l,1), aneg(l,1)
+            end do
+            write(*,"(A10,3"//fmt//")") "sum ", sum(acont(:,1)), &
+                sum(apos(:,1)), sum(aneg(:,1))
+        end subroutine
+
+        ! dcur + dden without I^-1 and the nuclear factors, times scale, in
+        ! the principal axes: the integral of what electronic mode writes
+        subroutine print_electronic(title, label, scale, fmt)
+            character(*), intent(in) :: title, label, fmt
+            real(DP), intent(in) :: scale
+
+            real(DP), dimension(3,3) :: p
+            integer :: l
+
+            p = scale*matmul(transpose(u), matmul(dcur + dden, u))
+            write(*,*) "electronic part without I^-1 and nuclear factors:"
+            write(*,*) title, ", diagonal in the principal axes and mean"
+            write(*,"(X,A10,4"//fmt//")") label, (p(l,l), l=1, 3), &
+                (p(1,1) + p(2,2) + p(3,3))/3.d0
+        end subroutine
+
+        ! integrand of print_electronic at grid point i, from the matrix dm
+        ! already in the principal axes
+        subroutine add_electronic(i, dm, scale)
+            integer, intent(in) :: i
+            real(DP), dimension(3,3), intent(in) :: dm
+            real(DP), intent(in) :: scale
+            integer :: c
+
+            do c=1, 3
+                edata(i,c+1) = scale*dm(c,c)
+            end do
+            edata(i,1) = sum(edata(i,2:4))/3.d0
+        end subroutine
+
+        subroutine clear_contributions()
+            acont = 0.d0
+            apos = 0.d0
+            aneg = 0.d0
+        end subroutine
+
+        ! add grid point i of vdata (mean, AA, BB, CC) to the atom
+        ! contributions, split by sign
+        subroutine add_point(i)
+            integer, intent(in) :: i
+            integer :: c
+            real(DP) :: v
+
+            do c=1, 4
+                v = wg(i)*vdata(i,c)
+                acont(owner(i),c) = acont(owner(i),c) + v
+                if (v > 0.d0) then
+                    apos(owner(i),c) = apos(owner(i),c) + v
+                else
+                    aneg(owner(i),c) = aneg(owner(i),c) + v
+                end if
+            end do
+        end subroutine
+
+        ! v^2 1 - v v^T
+        pure function second_moment(v) result(m)
+            real(DP), dimension(3), intent(in) :: v
+            real(DP), dimension(3,3) :: m
+            integer :: p, q
+
+            do p=1, 3
+                do q=1, 3
+                    m(p,q) = -v(p)*v(q)
+                end do
+                m(p,p) = m(p,p) + sum(v*v)
+            end do
+        end function
+
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
+    end subroutine
+
+    ! eigenvalues (ascending) and eigenvectors (columns of v) of a symmetric
+    ! 3x3 matrix by Jacobi rotations
+    subroutine jacobi3(m, w, v)
+        real(DP), dimension(3,3), intent(in) :: m
+        real(DP), dimension(3), intent(out) :: w
+        real(DP), dimension(3,3), intent(out) :: v
+
+        real(DP), dimension(3,3) :: a, g
+        real(DP) :: theta, c, s, off, x
+        integer :: sweep, p, q, i, j
+
+        a = m
+        v = 0.d0
+        do i=1, 3
+            v(i,i) = 1.d0
+        end do
+        do sweep=1, 100
+            off = abs(a(1,2)) + abs(a(1,3)) + abs(a(2,3))
+            if (off <= 1.d-15*(abs(a(1,1)) + abs(a(2,2)) + abs(a(3,3)))) exit
+            do p=1, 2
+                do q=p+1, 3
+                    if (a(p,q) == 0.d0) cycle
+                    theta = 0.5d0*atan2(2.d0*a(p,q), a(q,q) - a(p,p))
+                    c = cos(theta)
+                    s = sin(theta)
+                    g = 0.d0
+                    do i=1, 3
+                        g(i,i) = 1.d0
+                    end do
+                    g(p,p) = c
+                    g(q,q) = c
+                    g(p,q) = s
+                    g(q,p) = -s
+                    a = matmul(transpose(g), matmul(a, g))
+                    v = matmul(v, g)
+                end do
+            end do
+        end do
+        do i=1, 3
+            w(i) = a(i,i)
+        end do
+        ! sort
+        do i=1, 2
+            do j=i+1, 3
+                if (w(j) < w(i)) then
+                    x = w(i); w(i) = w(j); w(j) = x
+                    a(:,1) = v(:,i); v(:,i) = v(:,j); v(:,j) = a(:,1)
+                end if
+            end do
+        end do
+        ! a right-handed set, each axis pointing along its largest component
+        do i=1, 2
+            j = maxloc(abs(v(:,i)), 1)
+            if (v(j,i) < 0.d0) v(:,i) = -v(:,i)
+        end do
+        v(1,3) = v(2,1)*v(3,2) - v(3,1)*v(2,2)
+        v(2,3) = v(3,1)*v(1,2) - v(1,1)*v(3,2)
+        v(3,3) = v(1,1)*v(2,2) - v(2,1)*v(1,2)
+    end subroutine
 end module
+
 
 ! vim:et:sw=4:ts=4

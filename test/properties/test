@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""
+The keywords of the property calculation (prop=on) and the .vtu files,
+without reference files.
+
+Uses the small grid and mesh of c4h4/read-grid (4110 points) with made-up
+weights and point counts: the integrals mean nothing, but every code path
+of the property routine and of the .vtu writers runs in a second. The
+numbers themselves are checked by benzene/magnetizability. Requires:
+  * prop=on alone: every nucleus and the magnetizability, one sigma_<N>.vtu
+    per nucleus with the arrays sigma_xx, sigma_yy, sigma_zz, intchi.vtu
+    with intchi_xx, intchi_yy, intchi_zz, jvec.vtu, and none of the old
+    sigma_xx<N>.vtu files;
+  * the .vtu files binary by default, and the same numbers as with
+    vtu_format=ascii to the digits the text holds;
+  * Properties.nuclei=[1, 7]: those two only, with the values of the full
+    run;
+  * shielding=off and magnetizability=off to drop their part and its files;
+  * rotational_g=on and spin_rotation=on: rotg.vtu and nsr_<N>.vtu with their
+    four arrays (the numbers are checked by test/rotational), and with
+    rotational_density=electronic the xi_p and sigma_p arrays instead;
+  * a message naming the cause, a non-zero exit and no calculation for:
+    both parts off, a nucleus that is not there, a missing nelpts.info,
+    files with different numbers of points, an unknown vtu_format.
+
+Usage: test --binary-dir=DIR --work-dir=DIR --case=DIR
+"""
+import argparse
+import glob
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+NATOMS = 8
+NPTS = 4110
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def setup(case, work, properties='', advanced='', essential='prop=on'):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for name in ('MOL', 'XDENS', 'gridfile.grd', 'grid.1.ele'):
+        shutil.copy(os.path.realpath(os.path.join(case, name)), os.path.join(work, name))
+    # the nuclei, as gimic-prepare writes them
+    with open(os.path.join(work, 'MOL')) as f, open(os.path.join(work, 'coord.au'), 'w') as out:
+        n = 0
+        for line in f:
+            w = line.split()
+            if len(w) == 5 and re.match(r'^[A-Z][a-z]?$', w[0]) and w[1].isdigit():
+                out.write(' '.join(w[2:5]) + '\n')
+                n += 1
+    if n != NATOMS:
+        fail('expected {0} atoms in MOL, found {1}'.format(NATOMS, n))
+    # made-up weights and a split of the points over the atoms
+    with open(os.path.join(work, 'grid_w.grd'), 'w') as out:
+        for i in range(NPTS):
+            out.write('{0!r}\n'.format(1.0e-3*(1 + i % 7)))
+    per = NPTS//NATOMS
+    with open(os.path.join(work, 'nelpts.info'), 'w') as out:
+        for i in range(NATOMS):
+            out.write('{0} {1}\n'.format(i + 1, per if i < NATOMS - 1 else NPTS - per*(NATOMS - 1)))
+    with open(os.path.join(case, 'gimic.inp')) as f:
+        text = ''.join(l for l in f if not re.match(r'\s*vtu_format\s*=', l))
+    text = text.replace('Advanced {', 'Advanced {\n    ' + advanced, 1) if advanced else text
+    text += '\nEssential {\n    ' + essential + '\n}\n'
+    if properties:
+        text += '\nProperties {\n    ' + properties + '\n}\n'
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(text)
+
+
+def gimic(binary_dir, work):
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out, \
+            open(os.path.join(work, 'stderr'), 'w') as err:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'],
+                             cwd=work, env=env, stdout=out, stderr=err)
+    text = ''
+    for name in ('stdout', 'stderr'):
+        with open(os.path.join(work, name), errors='replace') as f:
+            text += f.read()
+    return rc, text
+
+
+def vtus(work):
+    return sorted(os.path.basename(f) for f in glob.glob(os.path.join(work, '*.vtu')))
+
+
+def results(text):
+    """per nucleus the three sigma and the constant; the three chi"""
+    sig, chi, atom = {}, [], None
+    for line in text.splitlines():
+        w = line.split()
+        if len(w) == 2 and w[0] == 'atom' and w[1].isdigit() and line.startswith(' '):
+            atom = int(w[1])
+            sig[atom] = []
+        elif len(w) == 2 and w[0] in ('sigma_xx', 'sigma_yy', 'sigma_zz'):
+            sig[atom].append(float(w[1]))
+        elif line.strip().startswith('shielding constant'):
+            sig[atom].append(float(w[-1]))
+        elif len(w) == 2 and w[0] in ('chi_xx', 'chi_yy', 'chi_zz'):
+            chi.append(float(w[1]))
+    return sig, chi
+
+
+def read_binary(path):
+    """arrays of a binary .vtu: {name: (components, values)}"""
+    with open(path, 'rb') as f:
+        data = f.read()
+    mark = data.index(b'<AppendedData encoding="raw">')
+    head = data[:mark].decode()
+    if 'header_type="UInt64"' not in head or 'byte_order="LittleEndian"' not in head:
+        fail('{0}: unexpected header'.format(path))
+    base = data.index(b'_', mark) + 1
+    npoints = int(re.search(r'NumberOfPoints="(\d+)"', head).group(1))
+    ncells = int(re.search(r'NumberOfCells="(\d+)"', head).group(1))
+    arrays, end = {}, 0
+    for m in re.finditer(r'<DataArray (?:Name="(\w+)" )?type="(\w+)" NumberOfComponents="(\d+)" '
+                         r'format="appended" offset="(\d+)"/>', head):
+        name, typ, ncomp, offset = m.group(1) or 'points', m.group(2), int(m.group(3)), int(m.group(4))
+        code, size = {'Float32': ('f', 4), 'Int32': ('i', 4), 'UInt8': ('B', 1)}[typ]
+        nbytes = struct.unpack_from('<Q', data, base + offset)[0]
+        count = {'connectivity': 4*ncells, 'offsets': ncells, 'types': ncells}.get(name, ncomp*npoints)
+        if nbytes != count*size:
+            fail('{0}: array {1} holds {2} bytes, expected {3}'.format(path, name, nbytes, count*size))
+        arrays[name] = (ncomp, struct.unpack_from('<{0}{1}'.format(count, code), data, base + offset + 8))
+        end = max(end, base + offset + 8 + nbytes)
+    if data[end:].split() != [b'</AppendedData>', b'</VTKFile>']:
+        fail('{0}: the file does not end after the last array'.format(path))
+    return npoints, ncells, arrays
+
+
+def read_ascii(path):
+    with open(path) as f:
+        text = f.read()
+    if 'ormat="ascii"' not in text or 'appended' in text:
+        fail('{0} is not a text file with vtu_format=ascii'.format(path))
+    npoints = int(re.search(r'NumberOfPoints="\s*(\d+)"', text).group(1))
+    ncells = int(re.search(r'NumberOfCells="\s*(\d+)"', text).group(1))
+    arrays = {}
+    for m in re.finditer(r'<DataArray (.*?)>(.*?)</DataArray>', text, re.S):
+        attr = dict(re.findall(r'(\w+)="(.*?)"', m.group(1)))
+        conv = int if attr['type'] == 'Int32' else float
+        arrays[attr.get('Name', 'points')] = (int(attr.get('NumberOfComponents', 1)),
+                                              tuple(conv(x) for x in m.group(2).split()))
+    return npoints, ncells, arrays
+
+
+def compare(name, wb, wa, expected):
+    nb, cb, ab = read_binary(os.path.join(wb, name))
+    na, ca, aa = read_ascii(os.path.join(wa, name))
+    if (nb, cb) != (na, ca) or nb != NPTS:
+        fail('{0}: {1} points and {2} cells (binary), {3} and {4} (ascii)'.format(name, nb, cb, na, ca))
+    if sorted(ab) != sorted(aa) or sorted(ab) != sorted(expected + ['points', 'connectivity', 'offsets', 'types']):
+        fail('{0}: arrays {1} (binary), {2} (ascii)'.format(name, sorted(ab), sorted(aa)))
+    if os.path.getsize(os.path.join(wb, name)) >= os.path.getsize(os.path.join(wa, name)):
+        fail('binary {0} is not smaller than the text file'.format(name))
+    worst = 0.0
+    for key in ab:
+        (compb, b), (compa, a) = ab[key], aa[key]
+        if len(a) != len(b) or (key in expected + ['points'] and compa != compb):
+            fail('{0}: array {1} has {2} values (binary), {3} (ascii)'.format(name, key, len(b), len(a)))
+        if key in ('connectivity', 'offsets', 'types'):
+            if a != b:
+                fail('{0}: {1} differs'.format(name, key))
+            continue
+        for x, y in zip(b, a):
+            # eleven digits in the text, seven in the binary single precision
+            d = abs(x - y)
+            if d > 2.0e-7*abs(y) + 1.0e-30:
+                fail('{0}: {1}: {2!r} (binary) vs {3!r} (ascii)'.format(name, key, x, y))
+            if y != 0.0:
+                worst = max(worst, d/abs(y))
+    if set(ab['types'][1]) != {10} or ab['offsets'][1][-1] != 4*cb or max(ab['connectivity'][1]) >= nb:
+        fail('{0}: the cells are not tetrahedra over the points'.format(name))
+    return worst
+
+
+def must_stop(binary_dir, work, word, what):
+    rc, text = gimic(binary_dir, work)
+    if rc == 0 or word not in text:
+        fail('{0}: exit status {1}, "{2}" not in the message'.format(what, rc, word))
+    if vtus(work) or 'shielding constant' in text or 'chi_xx' in text:
+        fail('{0}: the calculation ran all the same'.format(what))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--binary-dir', required=True)
+    p.add_argument('--work-dir', required=True)
+    p.add_argument('--case', required=True)
+    args = p.parse_args()
+    for k in ('binary_dir', 'work_dir', 'case'):
+        setattr(args, k, os.path.abspath(getattr(args, k)))
+    work = lambda name: os.path.join(args.work_dir, name)
+
+    # prop=on and nothing else: everything, binary
+    setup(args.case, work('all'))
+    rc, text = gimic(args.binary_dir, work('all'))
+    if rc != 0:
+        fail('gimic failed in ' + work('all'))
+    sig, chi = results(text)
+    if sorted(sig) != list(range(1, NATOMS + 1)) or any(len(v) != 4 for v in sig.values()) or len(chi) != 3:
+        fail('prop=on: nuclei {0}, {1} chi values'.format(sorted(sig), len(chi)))
+    names = ['intchi.vtu', 'jvec.vtu'] + ['sigma_{0}.vtu'.format(k) for k in range(1, NATOMS + 1)]
+    if vtus(work('all')) != sorted(names):
+        fail('prop=on: .vtu files {0}'.format(vtus(work('all'))))
+
+    # Feed the same closed shell as two equal spin populations. The
+    # spin-density current vanishes, but total properties must survive.
+    d = work('two-spins')
+    setup(args.case, d)
+    path = os.path.join(d, 'gimic.inp')
+    with open(path) as f:
+        inp = f.read().replace('openshell=false', 'openshell=true')
+    with open(path, 'w') as f:
+        f.write(inp)
+    path = os.path.join(d, 'XDENS')
+    with open(path) as f:
+        values = [float(x) for x in f.read().split()]
+    # read_dens halves the perturbed blocks for open-shell inputs.
+    n = len(values)//4
+    channel = [x/2 for x in values[:n]] + values[n:]
+    with open(path, 'w') as f:
+        for x in channel * 2:
+            f.write('{0:.16E}\n'.format(x))
+    rc, text = gimic(args.binary_dir, d)
+    spins = ['jvecalpha.vtu', 'jvecbeta.vtu', 'jvecspindens.vtu']
+    if rc != 0 or vtus(d) != sorted(names + spins):
+        fail('open-shell output: status {0}, files {1}'.format(rc, vtus(d)))
+    if text.count('shielding constant') != NATOMS:
+        fail('the total shielding must be computed once per nucleus')
+    for name, key in [('jvec.vtu', 'vectors'), ('sigma_1.vtu', 'sigma_xx'), ('intchi.vtu', 'intchi_xx')]:
+        ref = read_binary(os.path.join(work('all'), name))[2][key][1]
+        got = read_binary(os.path.join(d, name))[2][key][1]
+        if max(abs(x-y) for x, y in zip(got, ref)) > 1e-5 * max(map(abs, ref)):
+            fail('spin plots changed the total array in ' + name)
+
+    # the same as text
+    setup(args.case, work('ascii'), advanced='vtu_format=Ascii')
+    rc, text = gimic(args.binary_dir, work('ascii'))
+    if rc != 0 or vtus(work('ascii')) != sorted(names):
+        fail('vtu_format=Ascii: exit status {0}, files {1}'.format(rc, vtus(work('ascii'))))
+    if results(text) != (sig, chi):
+        fail('vtu_format changed the printed numbers')
+    for name, arrays in (('sigma_1.vtu', ['sigma_xx', 'sigma_yy', 'sigma_zz']),
+                         ('sigma_{0}.vtu'.format(NATOMS), ['sigma_xx', 'sigma_yy', 'sigma_zz']),
+                         ('intchi.vtu', ['intchi_xx', 'intchi_yy', 'intchi_zz']),
+                         ('jvec.vtu', ['vectors'])):
+        worst = compare(name, work('all'), work('ascii'), arrays)
+        print('{0}: binary and ascii agree, largest relative difference {1:.1e}'.format(name, worst))
+    # an explicit vtu_format=binary is the default
+    setup(args.case, work('binary'), advanced='vtu_format=binary')
+    rc, text = gimic(args.binary_dir, work('binary'))
+    for name in names:
+        with open(os.path.join(work('binary'), name), 'rb') as f, open(os.path.join(work('all'), name), 'rb') as g:
+            if rc != 0 or f.read() != g.read():
+                fail('vtu_format=binary: {0} differs from the default'.format(name))
+
+    # chosen nuclei
+    setup(args.case, work('nuclei'), properties='nuclei=[1, 7]')
+    rc, text = gimic(args.binary_dir, work('nuclei'))
+    s2, c2 = results(text)
+    if rc != 0 or sorted(s2) != [1, 7] or s2[1] != sig[1] or s2[7] != sig[7] or c2 != chi:
+        fail('nuclei=[1, 7]: exit status {0}, nuclei {1}, or other values than the full run'.format(rc, sorted(s2)))
+    if vtus(work('nuclei')) != ['intchi.vtu', 'jvec.vtu', 'sigma_1.vtu', 'sigma_7.vtu']:
+        fail('nuclei=[1, 7]: .vtu files {0}'.format(vtus(work('nuclei'))))
+    for name in ('sigma_1.vtu', 'sigma_7.vtu'):
+        with open(os.path.join(work('nuclei'), name), 'rb') as f, open(os.path.join(work('all'), name), 'rb') as g:
+            if f.read() != g.read():
+                fail('nuclei=[1, 7]: {0} differs from the full run'.format(name))
+
+    # one part switched off
+    setup(args.case, work('no-shielding'), properties='shielding=off')
+    rc, text = gimic(args.binary_dir, work('no-shielding'))
+    s2, c2 = results(text)
+    if rc != 0 or s2 or c2 != chi or vtus(work('no-shielding')) != ['intchi.vtu', 'jvec.vtu']:
+        fail('shielding=off: exit status {0}, nuclei {1}, files {2}'.format(rc, sorted(s2), vtus(work('no-shielding'))))
+    setup(args.case, work('no-magnetizability'), properties='magnetizability=off\n    nuclei=[2]')
+    rc, text = gimic(args.binary_dir, work('no-magnetizability'))
+    s2, c2 = results(text)
+    if rc != 0 or s2 != {2: sig[2]} or c2 or vtus(work('no-magnetizability')) != ['jvec.vtu', 'sigma_2.vtu']:
+        fail('magnetizability=off: exit status {0}, nuclei {1}, chi {2}, files {3}'.format(
+            rc, sorted(s2), c2, vtus(work('no-magnetizability'))))
+
+    # the rotational g tensor and the spin-rotation tensor of one nucleus
+    setup(args.case, work('rotational'),
+          properties='shielding=off\n    magnetizability=off\n    rotational_g=on\n    spin_rotation=on\n    nuclei=[5]')
+    rc, text = gimic(args.binary_dir, work('rotational'))
+    if rc != 0 or vtus(work('rotational')) != ['jvec.vtu', 'nsr_5.vtu', 'rotg.vtu']:
+        fail('rotational_g and spin_rotation: exit status {0}, files {1}'.format(rc, vtus(work('rotational'))))
+    if 'g row 3' not in text or 'spin-rotation tensor of atom 5' not in text or 'shielding constant' in text:
+        fail('rotational_g and spin_rotation: the tensors are not in the output')
+    for name, arrays in (('rotg.vtu', ['rotg', 'rotg_aa', 'rotg_bb', 'rotg_cc']),
+                         ('nsr_5.vtu', ['nsr', 'nsr_aa', 'nsr_bb', 'nsr_cc'])):
+        n, c, a = read_binary(os.path.join(work('rotational'), name))
+        if n != NPTS or sorted(a) != sorted(arrays + ['points', 'connectivity', 'offsets', 'types']):
+            fail('{0}: {1} points, arrays {2}'.format(name, n, sorted(a)))
+    # rotational_density=electronic: xi - xi_dia and sigma - sigma_dia instead
+    setup(args.case, work('rotational-electronic'),
+          properties='shielding=off\n    magnetizability=off\n    rotational_g=on\n    spin_rotation=on\n    nuclei=[5]\n    rotational_density=Electronic')
+    rc, text = gimic(args.binary_dir, work('rotational-electronic'))
+    if rc != 0 or vtus(work('rotational-electronic')) != ['jvec.vtu', 'nsr_5.vtu', 'rotg.vtu']:
+        fail('rotational_density=electronic: exit status {0}, files {1}'.format(rc, vtus(work('rotational-electronic'))))
+    for name, arrays in (('rotg.vtu', ['xi_p', 'xi_p_aa', 'xi_p_bb', 'xi_p_cc']),
+                         ('nsr_5.vtu', ['sigma_p', 'sigma_p_aa', 'sigma_p_bb', 'sigma_p_cc'])):
+        n, c, a = read_binary(os.path.join(work('rotational-electronic'), name))
+        if n != NPTS or sorted(a) != sorted(arrays + ['points', 'connectivity', 'offsets', 'types']):
+            fail('{0} (electronic): {1} points, arrays {2}'.format(name, n, sorted(a)))
+    setup(args.case, work('rotational-density'), properties='rotational_g=on\n    rotational_density=foo')
+    must_stop(args.binary_dir, work('rotational-density'), 'rotational_density', 'rotational_density=foo')
+    setup(args.case, work('masses'), properties='rotational_g=on\n    isotope_masses=[12.0, 1.0]')
+    must_stop(args.binary_dir, work('masses'), 'isotope_masses', 'isotope_masses with two numbers')
+
+    # what must stop the run before anything is computed
+    setup(args.case, work('nothing'), properties='shielding=off\n    magnetizability=off')
+    must_stop(args.binary_dir, work('nothing'), 'nothing to compute', 'both parts off')
+    setup(args.case, work('no-such-nucleus'), properties='nuclei=[1, 9]')
+    must_stop(args.binary_dir, work('no-such-nucleus'), 'Properties.nuclei', 'nuclei=[1, 9]')
+    setup(args.case, work('nucleus-zero'), properties='nuclei=[0]')
+    must_stop(args.binary_dir, work('nucleus-zero'), 'Properties.nuclei', 'nuclei=[0]')
+    setup(args.case, work('missing'))
+    os.remove(os.path.join(work('missing'), 'nelpts.info'))
+    must_stop(args.binary_dir, work('missing'), 'nelpts.info', 'missing nelpts.info')
+    setup(args.case, work('short'))
+    with open(os.path.join(work('short'), 'grid_w.grd')) as f:
+        lines = f.readlines()
+    with open(os.path.join(work('short'), 'grid_w.grd'), 'w') as f:
+        f.writelines(lines[:-1])
+    must_stop(args.binary_dir, work('short'), 'numbers of points differ', 'grid_w.grd one point short')
+    # Matching counts do not guarantee that the current and quadrature
+    # refer to the same points or the same molecule.
+    setup(args.case, work('permuted'))
+    d = work('permuted')
+    with open(os.path.join(d, 'gridfile.grd')) as f:
+        lines = f.readlines()
+    with open(os.path.join(d, 'other.grd'), 'w') as f:
+        f.writelines(lines[::-1])
+    path = os.path.join(d, 'gimic.inp')
+    with open(path) as f:
+        inp = f.read().replace('file=gridfile.grd', 'file=other.grd')
+    with open(path, 'w') as f:
+        f.write(inp)
+    must_stop(args.binary_dir, d, 'differ at point', 'permuted grid of equal size')
+    setup(args.case, work('atoms'))
+    path = os.path.join(work('atoms'), 'coord.au')
+    with open(path) as f:
+        lines = f.readlines()
+    with open(path, 'w') as f:
+        f.writelines(lines[::-1])
+    must_stop(args.binary_dir, work('atoms'), 'differ at atom', 'permuted coord.au')
+    setup(args.case, work('format'), advanced='vtu_format=foo')
+    must_stop(args.binary_dir, work('format'), 'vtu_format', 'vtu_format=foo')
+
+    # without prop=on the Properties section changes nothing
+    setup(args.case, work('off'), properties='nuclei=[1]', essential='prop=off')
+    rc, text = gimic(args.binary_dir, work('off'))
+    if rc != 0 or vtus(work('off')) != ['jvec.vtu'] or 'shielding constant' in text:
+        fail('prop=off: exit status {0}, files {1}'.format(rc, vtus(work('off'))))
+
+    print('PASSED')
+
+
+if __name__ == '__main__':
+    main()

@@ -90,9 +90,57 @@ list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake/downloaded)
 # use the first suitable Python on PATH (e.g. an activated environment)
 # rather than the newest one installed on the system
 set(Python3_FIND_STRATEGY LOCATION)
-find_package(Python3 COMPONENTS Interpreter Development NumPy)
-include_directories(${Python3_INCLUDE_DIRS})
-include_directories(${Python3_NumPy_INCLUDE_DIRS})
+find_package(Python3 COMPONENTS Interpreter)
+
+# Interpreter written into the first line of the gimic launcher and the
+# Python tools. Defaults to the Python found above; override it when that
+# path is not valid where GIMIC is run, e.g. when building inside a
+# container (CSC Tykky: point it to the wrapper in <install dir>/bin), or
+# use "/usr/bin/env python3" to take python3 from PATH at run time.
+set(PYTHON_SHEBANG "${Python3_EXECUTABLE}" CACHE STRING
+    "Interpreter for the first line of the installed Python scripts")
+
+# The gimic launcher parses the input with pyparsing >= 3.0. Nothing in the
+# build imports it, so without this check a missing or older pyparsing only
+# shows when gimic is first run, as a Python traceback. It is checked with
+# the interpreter of the launcher. If that one cannot be started here (a
+# wrapper that only exists where GIMIC is run), the check is skipped.
+separate_arguments(_python_cmd UNIX_COMMAND "${PYTHON_SHEBANG}")
+execute_process(
+    COMMAND ${_python_cmd} -c "print('python runs')"
+    RESULT_VARIABLE _python_rc OUTPUT_QUIET ERROR_QUIET
+    )
+if(NOT _python_rc EQUAL 0)
+    message(WARNING "Cannot start \"${PYTHON_SHEBANG}\" here: not checked whether it has pyparsing >= 3.0, which gimic needs to run.")
+else()
+    execute_process(
+        COMMAND ${_python_cmd} -c "import pyparsing; print(pyparsing.__version__ + ';' + pyparsing.__file__)"
+        RESULT_VARIABLE _pyparsing_rc
+        OUTPUT_VARIABLE _pyparsing_out
+        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+        )
+    if(NOT _pyparsing_rc EQUAL 0)
+        message(FATAL_ERROR
+            "The Python module pyparsing was not found for ${PYTHON_SHEBANG}.\n"
+            "gimic needs pyparsing >= 3.0 to read its input. Install it with\n"
+            "    ${PYTHON_SHEBANG} -m pip install \"pyparsing>=3.0\"\n"
+            "(or with conda), or choose another Python with ./setup --python-shebang=<interpreter>, "
+            "then run setup again.")
+    endif()
+    list(GET _pyparsing_out 0 _pyparsing_version)
+    list(GET _pyparsing_out 1 _pyparsing_file)
+    if(_pyparsing_version VERSION_LESS 3.0)
+        message(FATAL_ERROR
+            "pyparsing ${_pyparsing_version} is too old: gimic needs pyparsing >= 3.0 to read its input.\n"
+            "Found for ${PYTHON_SHEBANG} at ${_pyparsing_file}\n"
+            "Upgrade it with\n"
+            "    ${PYTHON_SHEBANG} -m pip install --upgrade \"pyparsing>=3.0\"\n"
+            "(or with conda), or choose another Python with ./setup --python-shebang=<interpreter>, "
+            "then run setup again. If the version stays the same after upgrading, the copy at the "
+            "path above is found first: remove it.")
+    endif()
+    message(STATUS "Found pyparsing ${_pyparsing_version} for ${PYTHON_SHEBANG}")
+endif()
 
 # included cmake modules
 include(rpath-workaround)
@@ -102,6 +150,46 @@ include(autocmake_cxx)
 include(autocmake_GNU.CXX)
 include(autocmake_Intel.CXX)
 include(autocmake_omp)
+
+# GPU offload of the current-tensor evaluation (OpenMP target regions in
+# src/libgimic/jtensor_offload.F90). Requires OpenMP; the flags are known
+# for GNU, other compilers need them in EXTRA_FCFLAGS.
+option(ENABLE_OFFLOAD "Compile the OpenMP target regions for a GPU" OFF)
+set(OFFLOAD_TARGET "nvptx-none" CACHE STRING "OpenMP offload target (nvptx-none or amdgcn-amdhsa)")
+if(ENABLE_OFFLOAD)
+    if(NOT ENABLE_OPENMP)
+        message(FATAL_ERROR "ENABLE_OFFLOAD requires OpenMP (do not pass --no-omp)")
+    endif()
+    if(CMAKE_Fortran_COMPILER_ID MATCHES GNU)
+        # -lm for the device: exp() in the kernels
+        set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -foffload=${OFFLOAD_TARGET} -foffload-options=-lm")
+    else()
+        message(WARNING "ENABLE_OFFLOAD: offload flags are only known for GNU compilers; pass them with --extra-fc-flags")
+    endif()
+elseif(ENABLE_OPENMP AND CMAKE_Fortran_COMPILER_ID MATCHES GNU)
+    # with an offload compiler installed, gfortran would otherwise compile the
+    # target regions for the accelerator by default
+    set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -foffload=disable")
+endif()
+
+# CUDA back end of the GPU code (src/libgimic/jtensor_cuda.cu, with
+# cuBLAS). Independent of ENABLE_OFFLOAD: it needs the CUDA toolkit (nvcc),
+# but no offload support in the Fortran compiler. Without it the same
+# source is compiled for the host, for testing.
+option(ENABLE_CUDA "Compile the CUDA back end of the GPU code" OFF)
+if(ENABLE_CUDA)
+    if(CMAKE_VERSION VERSION_LESS 3.17)
+        message(FATAL_ERROR "ENABLE_CUDA requires CMake 3.17 or newer")
+    endif()
+    # compile for the default architecture of nvcc unless
+    # CMAKE_CUDA_ARCHITECTURES is given (e.g. 90 for an H100)
+    if(POLICY CMP0104)
+        cmake_policy(SET CMP0104 NEW)
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+endif()
+
 include(autocmake_mpi)
 include(autocmake_code_coverage)
 include(autocmake_safeguards)

@@ -1,80 +1,210 @@
-
-
-Interactive bash scripts
-==========================
+Current profiles, the 3D current density and shielding densities: gimic-prepare
+===============================================================================
 
 Introduction
 ----------------------------
 
-GIMIC calculations can be started interactively using bash scripts. They are useful for adjusting the integration plane of choice, for starting current profile analysis, and submission of parallel tasks on a cluster with the SLURM schedulilng system (i.e. one where you submit jobs using ``sbatch``. There is a local version for the current profile analysis, which can run on a laptop, for example. Note that at the moment they are working with the ``coord`` file from TURBOMOLE. It will not be hard to make the input universal by using an XYZ file instead, so if you need it, let us know. The current density analyses employing GIMIC are most easily done if the magnetic field, pointing along the Z axis, is perpendicular to the molecular plane of a planar molecule. The orientation of the magnetic field can, of course, be modified accordingly. 
+The command ``gimic-prepare``, which is installed together with ``gimic``,
+prepares the common calculations: it writes the input, shows the dry run,
+runs GIMIC or submits the job, and plots the result. Current profiles (the
+current through an integration plane resolved into thin slices) are its
+default; ``--mode integral`` integrates over the plane without slices, and
+``--mode 3d`` computes the current density in a box around the molecule (see
+the section on the current density in 3D below), and ``--mode shielding``
+the nuclear magnetic shieldings and the magnetizability with their spatial
+contributions (see the section on shielding densities below). GIMIC computes all slices of a profile in
+one run (keyword ``slice_thickness``, see the grids section), in parallel with
+OpenMP over the columns of the integration grid, so a profile is one
+calculation on a laptop or one batch job on a cluster.
 
-**NOTE:**  The script assumes that the ``MOL`` and ``XDENS`` files exist. They can prepared using ``turbo2gimic.py`` or ``Gaussian2gimic.py`` once the nuclear shielding calculation has finished. Also the coordinates need to be prepared in XYZ format, too. This can be done with the Turbomole script for conversion of the ``coord`` file to XYZ format.
-
-::
-
-   t2x coord > coord.xyz 
-
-
-Setup 
------------------------------
-In the ``jobscripts`` directory there is a script called ``setup.sh``. It takes care of preparing the scripts for the specific machine. 
-
-**NOTE**:   When preparing the scripts for a cluster, first it is necessary to modify the ``jobscript-header`` file before running ``setup.sh``. You likely need to adjust the name of the partition, number of tasks per node according to the specific cluster, as well as load the necessary modules in order to start GIMIC. Do not add time limit, job task name, or number of cores as parameters because the GIMIC script will ask for that before submitting the calculation. 
-
-Remember, that the setup script hardcodes the paths to the directories, so if you want to use the scripts on another computer, you need to execute ``./setup`` there. Setup needs to be done only once - after you ``git pull``, so as to install the newly implemented features and bug fixes. The prepared scripts can then be called from the calculation directory. should be called. The workflow can be made easier by add the export ``$GIMIC_HOME=/your/own/path``, which is printed after setup. There are some bash aliases and functions in the file ``useful-aliases``, which you may want to add to your ``./bashrc``. 
-
-The scripts are still under development but the ones that are recommended for use at the moment are ``current-profile-cluster.sh``, ``current-profile-local.sh``, and ``gimic-run.sh``. The others are still in development phase, so if you are curious, you can try but functionality might be unclear or limited. 
-
-VMD is a highly-recommended tools for visualisation of molecules, in particular, the integration planes. 
-
+The command needs ``MOL`` and ``XDENS`` in the working directory (prepared with
+``turbo2gimic.py`` or ``Gaussian2gimic.py``). The geometry is taken from the
+Turbomole ``coord`` file (bohr) if present, otherwise from ``coord.xyz``
+(Ångström) or from the coordinates in ``MOL``, so nothing else has to be
+prepared.
 
 Quick summary
 -----------------------------
 
-1. Choose an integration plane
-2. If not obvious where to start integrating from, you can test its beginning and end points using the ``gimic-run.sh`` script and visualise the grid.xyz file. Adjust the gimic.inp file manually if necessary.
-3. Run the current profile for the integration plane (``current-profile-local.sh`` if running on your laptop, or ``current-profile-cluster.sh`` if submitting as batch job on a cluster). 
-4. Inspect the profile plot, check the sign of the currents, reverse the signs if necessary.
-5. Make a better-quality plot using the ``plot-current-profile.sh`` script.
-
-
-Detailed desctiption
------------------------------
-
-In the jobscripts directory you can find several bash scripts. They should be called as:
-
-**EXAMPLE:**  
-:: 
-   $ $GIMIC_HOME/jobscripts/current-profile-cluster.sh 
-
-   # OR if using the suggested aliases:
-
-   $ gcurrent
-
-
-The input for the scripts is based on selecting two atoms between which the integration plane lies. By default the integration plane is perpendicular to the bond between them. When you start the script, it asks for indices of the selected atoms according to the ``coord`` file. The atomic indices should be given in counter-clockwise manner. We have a sign problem, so for now we have to live with the fact that sometimes the diatropic current and the paratropic current can have the wrong sign but the magnitude is obtained correctly. Meaning that *it is not necessary to restart the calculation if the signs are inverted*. It can be post-processed. In planar molecules the choice of the two atoms is straight-forward but in non-planar ones, you need to choose the two atoms to be with very similar Z coordinates when placing the magnetic field in the Z direction. It is a known issue, which will hopefully be resolved in the future. 
-
-**TIP:**   Check the indices of the atoms from the xyz file, for example with *xmakemol*. 
-
-**NOTE:**   Atom indices start from 0 in VMD, whereas in GIMIC and xmakemol, they start from 1. 
-
-A directory with a name include the atomic indices of the bond is created, for example ``current_profile_39.119``. This means that several current profiles can be analysed at the same time, each written to a directory of its own. If a directory with the same calculation already exists, it will ask for confirmation to overwrite it.
-
-Next, you need to define the dimensions of the integration plane. It crosses the bond at the midpoint between the two attoms by default, however if needed, one can shift it to be closer to the one or the other atom. Usually we are interested in starting the integration from the centre of a ring to infinity, or maybe from the centre of the ring to another. Two parameters take care of that: the **start** value and the **out** value. These parameters can be defined either by manually entering a distance in atomic units, or using the atomic indices as defined in the ``coord`` file. By default, the script offers integration to infinity, which for practical purposes means 10 bohr. When entering these atomic indices, please type them on the same row and then press enter, for example,
-
 ::
 
-   1 2 3 4 5 [ENTER]
-   
-**TIP:**   The integration can be defined to start or end at the centre of any number of atoms, including single atoms. 
+   gimic-prepare                                   # asks for everything, defaults in brackets
+   gimic-prepare --bond 4 5 --ring 1 2 3 4 5 6     # asks only what is missing
+   gimic-prepare --bond 4 5 --ring 1 2 3 4 5 6 --in 2.9 --slice 0.02 --threads 8 --yes
+   gimic-prepare --mode squares --bond 4 5 --ring 1 2 3 4 5 6 --slice 0.25 --slurm --time 4 --submit
+   gimic-prepare --rerun current_profile_4.5/profile.json --slice 0.01 --suffix fine
+   gimic-prepare --plot current_profile_4.5 --zero origin --mark "7 8 9 10 11 12"
+   gimic-prepare --help
 
-The script will calculate the distance between the bond and the geometric centre of the selected atoms. It is recommended to add extra 0.5 bohr because the origin of the vortex lies in the geometrical centre of the ring only for symmetric molecules. Adding the additional distance from the bond allows the origin of the vortex to be distinguished easily on the current profile. Note that the **start** value can be negative, meaning that integration occurs on the other side of the midpoint of the bond. The height of the integration plane is usually defined to be 10 bohr above and below the molecular plane (the keywords for that are **up** and **down**). 
+The old script names (``current-profile-local.sh``, ``current-profile-cluster.sh``,
+``vertical-profile-*.sh``, ``squares-profile-*.sh``, ``gimic-run.sh``,
+``plot-current-profile.sh``, ``crit_pts.sh``) remain as thin wrappers around
+``gimic-prepare`` with the corresponding options, and so does ``3D-run.sh``
+(``gimic-prepare --mode 3d``, see below). ``make install`` configures
+them and installs them next to ``gimic``, so no
+separate setup step is needed: with the ``bin`` directory of the installation
+on the ``PATH`` they can be called by name, and they find ``gimic-prepare``
+and ``gimic`` of their own installation even without it.
+``jobscripts/setup.sh`` still prepares the same scripts inside the
+``jobscripts`` directory for those who prefer to run them from there.
 
-The current profile analysis is based on making thin slices of the defined integration plane, and executing a separate GIMIC calculation for each slice. The default width of the slice is 0.02 bohr but it can be modified if necessary for some reason. The number of grid points for the Gaussian quadrature used for the numerical integration is defined using the **spacing** keywords for X, Y and Z directions. The default values have been tested and are recommended. 
+The questions
+-----------------------------
 
-The magnetic field direction needs to be specified either as manually entered Cartesian coordinates, where the default is the Z direction (0; 0; -1), or using the program maximise-projection by Lukas Wirz. The program will be added to the GIMIC repository when it is finalized. More manipulation of the integration plane is done using the **fixed coordinate** and the **rotation** of the plane. The fixed coordinate is the third coordinate, which defines the integration plane. Its exact usage can be found in the source code at ``src/fgimic/grid.f90``. The script calculates an estimate, however, it is not always satisfactory. Alternatively, three Cartesian coordinates for the fixed point can be entered. This parameter is among the most difficult concepts in GIMIC, so one needs to get a feeling for it.  
+Every parameter is an option; whatever is not given is asked for, with the
+default shown in brackets, and Enter accepts it. With ``--yes`` nothing is
+asked and all defaults are taken. Lengths are in bohr, or in Ångström with
+``--angstrom`` (a typed value may also carry a unit: ``2.5 A``, ``1.3 bohr``).
 
-After these parameters are specified, a summary will be printed again, and their values will also be written to the file ``current_profile_#.#/calculation.dat``. A dry run is performed to check if there are enough grid points for the Gaussian quadrature. If there are at least 27x9x1, then the result will be reliable. If that part succeeds, the input files for each of the slices of the integration plane are created. After that the script asks if a visualisation of the integration plane should be done. Selecting this option calls calculations of the grid at the first and last slices and writes a ``grid.check.xyz`` file. The current profile script can be put to background using ``CTRL+Z`` and the grid file opened, for example, in VMD. A useful representation of the plane can be done using the procedure below, which has to be placed in the ``~/.vmdrc`` file. It actually draws the integration planes for all the opened molecule in VMD.  
+1. **The bond**: the two atoms perpendicular to whose connection line the
+   plane lies (``--bond``). The atoms are echoed with their symbols and
+   coordinates, so a wrong index is caught at once. Two atoms farther apart
+   than 1.25 times the sum of their covalent radii are treated as reference
+   points rather than a bond (the plane still passes through the point
+   ``--distance`` from the first along their connection line, the midpoint
+   by default) and are labelled so. The atoms within 0.6 bohr of the plane
+   are listed with their position along the profile and marked in the
+   plots: that is what the profile cuts through.
+2. **The position of the plane along the bond** (``--distance``), by default
+   the midpoint.
+3. **The start of the integration**: either the indices of the atoms of the
+   ring (``--ring``), whose centroid then is the reference centre, or a
+   distance from the bond (``--in``). With a ring, the centroid distance is
+   proposed as the start; for a non-symmetric ring increase it a little, so
+   that the profile reaches past the vortex origin, which then shows up as the
+   first zero crossing of the net current (reported in ``profile_points.dat``
+   and usable as the zero of the plot with ``--zero origin``). The reference
+   centre fixes the side of the bond on which the integration starts and the
+   sign convention (diatropic currents positive), whatever the order of the
+   two bond atoms; it does not set where the plane starts or ends.
+4. **out, up, down** (``--out``, ``--up``, ``--down``): the end of the
+   integration beyond the bond and the extent of the plane along and against
+   the field; 8 bohr by default, which is "infinity" for practical purposes.
+5. **The slice thickness** (``--slice``): 0.02 bohr by default (0.25 for the
+   squares profile). The slices have exactly this thickness; when the width
+   (or height) of the plane is not a multiple of it, GIMIC extends ``out``
+   (or ``up``) to the next whole slice, and the command says so before
+   anything runs, because it moves the edge of the plane.
+6. **The grid spacing** along the height (``--spacing``), with a tested
+   default derived from the slice thickness.
+7. **The magnetic field** (``--field``): ``0 0 -1`` by default, ``ring`` for
+   the normal of the plane through the ring atoms, three components, or ``X``
+   for ``magnet_axis=X``.
+
+``--mode vertical`` slices the plane along its height instead, ``--mode
+squares`` along both axes (a map of the current through rectangles),
+``--mode integral`` computes the plane without slices. ``--rotation`` and
+``--rotation-origin`` rotate the plane; ``--fixpoint`` or ``--fixcoord``
+replace the ring centroid as reference centre.
+
+What happens then
+-----------------------------
+
+A directory ``current_profile_4.5`` (``vertical_profile_``,
+``squares_profile_``, ``bond_int_``; ``--suffix`` adds a suffix) is created
+with ``gimic.inp`` for the whole plane. A dry run prints the number of grid
+points and slices, the warnings, the estimated run time on one core and on
+the available threads, and the corners of the plane; ``grid.xyz`` in the
+directory holds the molecule, the four corners (X) and the field direction
+(Be) for inspection, e.g. in VMD (see below). All settings, including the
+derived ones, are recorded in ``profile.json``; ``--rerun profile.json``
+repeats a run with any option changed, ``--dry-run`` stops after the dry run.
+
+Locally, GIMIC then runs with ``--threads`` OpenMP threads (all cores by
+default), the progress is printed, and the results are plotted. With
+``--slurm`` a job script ``job.sh`` is written instead, from the ``#SBATCH``
+header in ``~/.gimic/jobscript-header`` (copy and edit
+``share/gimic/jobscript-header`` of the installation, or give
+``--slurm-header``), and submitted with ``--submit``; the job asks for one
+task with ``--threads`` cores and ``--time`` hours.
+
+Results
+-----------------------------
+
+* ``current_profile.dat``: one line per slice from the start of the
+  integration: distance, net, positive and negative current (nA/T). A plane
+  cannot tell the tropicity of a current; by the sign convention a diatropic
+  ring current comes out positive.
+* ``tropicity_profile.dat``, with ``--tropicity`` (``tropicity=on`` in the
+  ``Essential`` section of the input): one line per slice with the distance,
+  the net current and its diatropic, paratropic and undefined parts (nA/T),
+  which add up to the net current. Here the tropicity is assigned by
+  following the streamline through every grid point until it has made one
+  turn around the field, see the ``tropicity`` keyword in the input
+  chapter. A current that circulates locally, around a bond or an atom,
+  crosses the plane twice and cancels in these columns, whereas it is
+  counted once as positive and once as negative in
+  ``current_profile.dat``. The vertical and the squares profile write
+  ``tropicity_vertical_profile.dat`` and ``tropicity_squares_profile.dat``.
+  ``tropicity_profile.png`` and ``.pdf`` are the plot. The run takes much
+  longer, since every grid point costs some hundreds of evaluations of the
+  current density, and it is available for closed-shell molecules only.
+  The functions ``antropicity`` and ``revtropicity`` in
+  ``jobscripts/useful-aliases`` sum the columns between two distances and
+  reverse their sign.
+* ``profile_points.dat``: maxima and minima of the current per bohr, the
+  zero crossings of the net current with the current integrated between
+  them, and the blobs of the positive and the negative contribution with
+  their boundaries, peaks and integrated currents, i.e. the strength of
+  each feature. Also printed at the end of the run.
+* ``profile.dat``, ``vertical_profile.dat``, ``squares_profile.dat``: see
+  the description of the output files.
+* ``profile_plane_1.2.vtp`` and ``profile_line_1.2.vtp`` (named after the
+  bond atoms): the plane and the profile for ParaView, to be laid over the current density of a separate 3D
+  calculation (``jvec.vti``, see the visualisation chapter). The plane is
+  made of one quad per slice (per rectangle for the squares profile) with
+  the current through it as cell data (``net``, ``positive``, ``negative``,
+  also per area); the line runs along the middle of the plane with the
+  current per unit length as point data and carries the sign changes of the
+  net current as vertices (``marker`` 1 is the first one, the vortex
+  origin). Coordinates in bohr, like ``jvec.vti``. ``paraview_profile_1.2.py``
+  assembles them in ParaView (``paraview --script=...``), together with the
+  molecule (``mol-bohr.cml``, written into the profile directory) and a
+  slice of the current density of a 3D calculation in the plane of the
+  profile. The current density is taken from ``3D/jvec.vti`` next to the
+  profile directory, where ``gimic-prepare --mode 3d`` writes it, or from
+  the file given with ``--jvec FILE``. The script looks for the file when
+  it runs, so the 3D calculation can also be done after the profile.
+* ``current_profile.png`` and ``.pdf`` (``vertical_profile.*``,
+  ``squares_profile.*``): the plots, made with matplotlib if it is
+  installed. ``current_profile_annotated.*`` adds the strengths of the
+  features: for every positive and every negative blob (a range where the
+  contribution is above 1% of its largest value) its boundaries are marked
+  by short lines at the axis and its integrated current is written at the
+  peak; the net current between consecutive zero crossings is written
+  along the bottom. With ``--compare``, ``compare_net.*`` shows the net
+  currents of the profiles and ``compare_contributions.*`` their positive
+  and negative contributions. ``gimic-prepare --plot DIR`` plots again: ``--zero origin``
+  puts x = 0 at the vortex origin, ``--zero bond`` at the bond,
+  ``--mark 7 "9 10 11"`` marks atom 7 and the centroid of atoms 9, 10 and
+  11 along the profile (also at run time; the marks are kept in
+  ``profile.json``), ``--no-atom-marks`` drops the automatic marks of the
+  atoms the plane passes through, ``--compare DIR2 DIR3`` adds the
+  comparison figures, ``--yrange`` sets the y range, ``--angstrom`` labels
+  in Ångström.
+
+Examples: benzene, bond 1-2, start 0.4 bohr past the ring centre, 0.02 bohr
+slices (``--zero origin``); the squares profile with 0.25 bohr squares; and
+the vertical profile with 0.1 bohr slices.
+
+.. image:: current-profile-benzene.png
+   :width: 600px
+
+.. image:: current-profile-benzene-annotated.png
+   :width: 600px
+
+.. image:: squares-profile-benzene.png
+   :width: 360px
+
+.. image:: vertical-profile-benzene.png
+   :width: 600px
+
+Inspecting the plane
+-----------------------------
+
+VMD is a highly recommended tool for visualisation of molecules, in
+particular the integration planes: open ``grid.xyz`` of the profile
+directory. A useful representation of the plane can be done using the procedure below, which has to be placed in the ``~/.vmdrc`` file. It actually draws the integration planes for all the opened molecule in VMD.  
 
 ::
 
@@ -136,34 +266,242 @@ The magnetic field vector can be drawn using the following VMD procedure:
        draw cone $middle $end radius [ expr 0.15*$scaling ]
    }
 
-After closing VMD, the current profile script should be brought back using ``fg`` and pressing enter again. On a cluster it will ask how many of the slices should be calculated in parallel, and what is the batch job limit. With that done, the ``sbatch`` command will be executed and one needs to wait for it to finish. When the job finishes, in the current profile directory there will be the ``current_profile.dat`` file. It lists four columns: the first one is the distance along the integration plane, and the next are net current, diatropic contribution and paratropic contribution respectively. These data are plotted as EPS files in the current profile directory. 
-
-**NOTE:** One should make sure that the net current far from the molecule is diatropic (positive by convention). If not, the sign should be reversed using is wrong. The following alias can be used:
-
-::
-
-    alias revcurrent="mv current_profile.dat current_profile.dat.1 && awk '{printf \"%.6f\t%.6f\t%.6f\t%.6f\n\", \$1, -\$2, -\$4, -\$3}' current_profile.dat.1 > current_profile.dat"
 
 
-The current strength of different peaks on the current profile can be obtained using the function below. It takes two numbers as arguments - distance along the integration plane. It sums the values of the current in the slices between these distances and returns the net, diatropic and paratropic currents. The distances can be obtained from the output in the file ``profile-points.out``. In the first column of the three sections there is distance along the integration plane, at which the diatropic, paratropic or net current vanish. One can estimate from the current profile plot which points are interesting and then take their actual values from the file. The data about the points can also be obtained by calling the script ``crit_pts.sh`` from the directory of the current profile. 
+The current density in 3D
+-----------------------------
 
-::
+``gimic-prepare --mode 3d`` (or ``3D-run.sh``, which is the same command)
+computes the current density on a grid in a box around the whole molecule,
+for ParaView::
 
-   function anprofile() { awk -v lower= -v upper= '{ if (( >= lower) && ( <= upper)) { total+=; dia+=; para+=; } } END { printf(nTotal current: %fnDiatropic: %fnParatropic: %fnn, total, dia, para); } ' current_profile.dat ;  };
+   gimic-prepare --mode 3d
+   gimic-prepare --mode 3d --spacing 0.5 --threads 8 --yes
+   gimic-prepare --mode 3d --field molecule --margin 10 10 5 --slurm --time 2 --submit
+   gimic-prepare --rerun 3D/settings.json --spacing 0.25 --suffix fine
 
-   # used as:
+With ``--tropicity`` the current density is also split into its diatropic,
+paratropic and undefined parts (``jvec_dia.vti``, ``jvec_para.vti``,
+``jvec_undef.vti``, ``tropicity.vti``; closed-shell molecules only). See the
+``tropicity`` keyword in the input chapter.
 
-   $ anprofile 0.22 1.5
+Like a profile it needs ``MOL`` and ``XDENS`` in the working directory and
+takes the geometry from ``coord``, ``coord.xyz`` or ``MOL``. It needs no
+bond. What is not given as an option is asked for:
 
-   Net current: 0.066627
-   Diatropic: 0.134426
-   Paratropic: -0.067799
+1. **The field** (``--field``): three components (default ``0 0 -1``),
+   ``molecule`` for the normal of the mean plane of all atoms, or ``ring``
+   for the normal of the plane of the atoms given with ``--ring``. The
+   vector is used as a direction and normalised, since the currents are per
+   unit field strength.
+2. **The margin** (``--margin``): how far the box extends beyond the
+   outermost atoms, one value for all sides or three for x, y and z. The
+   default is 8 bohr, and 4 bohr along the field when the field is along
+   x, y or z (for a planar molecule with the field along its normal the
+   current density has died off sooner in that direction).
+3. **The spacing** (``--spacing``): the distance between the grid points,
+   0.5 bohr by default and 1 bohr for molecules of more than 100 atoms.
+   Less than 0.5 bohr is rarely needed, unless for close-up views. The
+   lengths of the box are rounded up to a whole number of spacings, the
+   extra shared between the two sides.
 
+The box generated by ``gimic-prepare`` always runs along the Cartesian
+axes x, y and z, including for oblique fields. To orient the box yourself,
+set the origin, lengths and basis vectors in ``Grid(base)``. See the note
+about ``Direction`` in :doc:`visualization`.
 
-Finally, the current profile plot can them be done anew with ``plot-current-profile.sh``. It is still under development and it might not be very user-friendly at the moment, so feel free to ask questions about it. Please let us know if you have any further questions, bugs and ambiguous parts.
+For a grid along x, y and z GIMIC reverses a field that has a positive z
+component (it reports "Left handed coordinate system, reversing magnetic
+field"), so that the current density is that of the opposite field. The
+command says so when the field given is affected; the normal of the
+molecule or the ring is chosen with a negative z component for that reason.
 
+Before anything is calculated the command shows the dry run: the box, the
+number of grid points, the estimated run time for the chosen number of
+threads, and the size of ``jvec.vti`` (16 bytes per grid point). With
+``--dry-run`` it stops there. The calculation runs in parallel with OpenMP
+(``--threads``, all cores by default), or as a SLURM job with ``--slurm``,
+as for the profiles. An open-shell density is given with ``--openshell``;
+the alpha, beta and spin-density files are then written as well.
 
+The directory ``3D`` (``3D_suffix`` with ``--suffix``) then holds:
 
+* ``jvec.vti``: the current density, in bohr.
+* ``mol-bohr.cml``: the molecule in CML format with the coordinates in
+  bohr, for ParaView, which cannot read XYZ files. It is written directly;
+  Open Babel or Avogadro are not needed. The bonds are the pairs of atoms
+  within 1.25 times the sum of their covalent radii, all written as single
+  bonds.
+* ``gimic.inp``, ``gimic.out``, ``grid.xyz`` (the corners of the box and the
+  molecule, in Ångström) and ``settings.json``, the record of the settings
+  that ``--rerun`` takes.
+
+In ParaView, load ``jvec.vti`` and ``mol-bohr.cml``. The provided state
+file ``tools/Visualization/3D-LIC.pvsm`` asks for the location of the two files and presents
+the line integral convolution (LIC) representation. In the *Slice* filter
+changing the z component of the origin permits exploring the current
+densities vertically. The number of arrows illustrating the current
+direction is adjusted from the *Glyph* filter. In the *Masking* group the
+selected Glyph Mode is *Every Nth Point*. Change the stride according to
+your preference. The length of the arrows is adjusted from the Scaling
+group, the *Scaling Factor* value.
+
+The ParaView script of a profile made in the same working directory lays
+the plane and the profile over this current density (see above).
+
+Shielding densities and magnetizability
+---------------------------------------
+
+``gimic-prepare --mode shielding`` computes the nuclear magnetic shielding
+constants and the magnetizability by integrating the current density, and
+writes the integrands, the shielding densities, as ``.vtu`` files for
+ParaView::
+
+   gimic-prepare --mode shielding
+   gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
+   gimic-prepare --mode shielding --no-magnetizability --no-vtu --slurm --time 2 --submit
+   gimic-prepare --rerun shielding/settings.json --nuclei 3 --suffix C3
+
+The shielding of a nucleus is the integral over space of the current
+density induced by the field, weighted with the Biot-Savart factor
+:math:`(\mathbf{r}-\mathbf{R}_K)/|\mathbf{r}-\mathbf{R}_K|^3` of that nucleus;
+the magnetizability is the corresponding integral with
+:math:`\frac{1}{2}\mathbf{r}` in place of the Biot-Savart factor. The
+integrand shows where in the molecule the shielding comes from; see
+R. K. Jinger, H. Fliegl, R. Bast, M. Dimitrova, S. Lehtola and D. Sundholm,
+*J. Phys. Chem. A* **125**, 1778 (2021) for the shieldings and S. Lehtola,
+M. Dimitrova, H. Fliegl and D. Sundholm, *J. Chem. Theory Comput.* **17**,
+1457 (2021) for the magnetizabilities. GIMIC computes the diagonal elements
+xx, yy and zz, and from them the isotropic values.
+
+The mode needs ``MOL`` and ``XDENS`` in the working directory and two Python
+packages that the rest of GIMIC does not use, ``numgrid`` (version 2 or
+later) for the integration grid and ``scipy`` for the mesh of the ``.vtu``
+files: ``pip install numgrid scipy``. Everything about the molecule is read
+from ``MOL``, so that the atom numbers are those of GIMIC, and nothing is
+written outside the run directory. Open-shell molecules are not supported
+in this mode yet.
+
+Options, each with its default:
+
+``--nuclei N [N ...]``
+    The nuclei whose shieldings are computed, as atom numbers in the order
+    of ``MOL``. Default: all. This is asked for when not given.
+``--no-shielding``, ``--no-magnetizability``
+    Leave out one of the two parts. Both are computed by default.
+``--anapole``, ``--anapole-origin X Y Z``
+    Also compute the anapole magnetizability and write its density to
+    ``anapole.vtu`` (see :doc:`anapole`). The origin is given in bohr and
+    defaults to the centre of the nuclei; giving it implies ``--anapole``.
+``--rotational-g``, ``--spin-rotation``
+    Also compute the rotational g tensor and the nuclear spin-rotation
+    tensors of the chosen nuclei, and write their densities to ``rotg.vtu``
+    and ``nsr_<N>.vtu`` (see :doc:`rotational`).
+``--isotope-masses M [M ...]``, ``--nuclear-g G [G ...]``
+    For these two: the isotope mass (u) and the nuclear g factor of each
+    atom in the order of ``MOL``, 0 for the default.
+``--rotational-density tensor|electronic``
+    What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain: the densities of g and of
+    the spin-rotation tensors (``tensor``, the default), or those of
+    :math:`\xi - \xi_\mathrm{dia}` and :math:`\sigma - \sigma_\mathrm{dia}`
+    without the inertia tensor and the nuclear factors (``electronic``),
+    which compare between molecules and isotopologues.
+
+``--no-vtu``
+    Do not build the mesh. GIMIC then writes no ``.vtu`` files, only the
+    numbers. Asked for when not given.
+``--vtu-format binary|ascii``
+    Format of the ``.vtu`` files, binary by default.
+``--field B``
+    The magnetic field, as in ``--mode 3d``; default ``0 0 -1``. Only
+    ``jvec.vtu`` depends on it: the shieldings and the magnetizability use
+    the whole current density tensor.
+``--angular MIN MAX``, ``--radial-precision X``
+    The numgrid grid: the fewest and the most angular points per radial
+    shell (default 86 and 302) and the radial precision (default 1e-12).
+``--grid-from DIR``
+    Take the grid, and its mesh if there, from the run directory of an
+    earlier ``--mode shielding`` run of the same molecule instead of making
+    it. This reuses one grid for several runs, and it helps where numgrid
+    cannot be installed: ``pip`` has ready-made numgrid packages for recent
+    Linux systems only (glibc 2.34 or later), and compiles it elsewhere,
+    for example on RHEL 8 or Rocky 8 clusters, which needs a Rust
+    toolchain. Make the grid on another machine (``--dry-run`` stops after
+    the grid and the input are written), copy the directory, and give it
+    with ``--grid-from``.
+
+``--threads``, ``--slurm``, ``--submit``, ``--time``, ``--slurm-header``,
+``--suffix``, ``--overwrite``, ``--yes``, ``--dry-run`` and ``--rerun`` work
+as in the other modes. The grid and the mesh are always made by
+``gimic-prepare`` itself, before the job; the job only runs GIMIC.
+
+**The choice of nuclei saves disk space, not time.** The run time goes into
+the current density tensor on the grid, which all nuclei share; the
+integral for one more nucleus costs next to nothing. Choosing fewer nuclei
+shortens the output and saves one ``.vtu`` file per nucleus. For benzene
+with the default grid (202 692 points, about 1.4 million tetrahedra) each
+binary file is 34 MB; the command prints the estimate for the run at hand
+before it starts.
+
+The directory ``shielding`` (``shielding_suffix`` with ``--suffix``) then
+holds:
+
+* ``shieldings.txt``: the table that is also printed: for each nucleus
+  ``sigma_xx``, ``sigma_yy``, ``sigma_zz``, the shielding constant (their
+  mean) and its positive and negative contributions in ppm, then the
+  magnetizability in atomic units and in J/T². The contributions of the
+  grid points of each atom are in ``gimic.out``.
+* ``sigma_<N>.vtu``, one per chosen nucleus *N*: the integrands of
+  ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` of that nucleus as three
+  arrays of those names, in ppm per bohr³. The shielding density, whose
+  integral is the shielding constant, is their sum divided by 3.
+* ``intchi.vtu``: the integrands of the magnetizability, arrays
+  ``intchi_xx``, ``intchi_yy`` and ``intchi_zz``, in atomic units.
+* ``jvec.vtu``: the current density for the field of ``--field`` on the
+  same mesh, array ``vectors``.
+* ``mol-bohr.cml``: the molecule in bohr for ParaView.
+* ``gridfile.grd``, ``grid_w.grd``, ``nelpts.info``, ``coord.au``: the grid
+  points, their integration weights, the number of points of each atom,
+  and the nuclei; ``grid.1.ele``: the mesh.
+* ``gimic.inp``, ``gimic.out`` and ``settings.json``, the record of the
+  settings that ``--rerun`` takes.
+
+In ParaView, open ``sigma_<N>.vtu`` and ``mol-bohr.cml``; both are in bohr.
+The *Calculator* filter with ``(sigma_xx + sigma_yy + sigma_zz)/3`` gives
+the shielding density, the *Contour* filter its isosurfaces and the *Slice*
+filter a cut through the molecule. The integrand grows as the inverse
+square of the distance from the nucleus, so set the range of the colour map
+by hand (for example -10 to 10) instead of taking the range of the data.
+
+**The grid points left out of the mesh.** ParaView draws contours and
+slices of values given at scattered points only on a mesh, here the
+Delaunay triangulation of the grid points by SciPy (Qhull). The numgrid
+grid has radial shells down to about 1e-6 bohr from each nucleus, on a grid
+tens of bohr across. Such points are closer together than the rounding
+error of the triangulation can tell apart, and it leaves them out of the
+mesh: for benzene about 3100 of the 202 692 points, all within 2e-5 bohr of
+a nucleus. This affects the pictures only, and there only a region far
+smaller than a contour or a slice can show:
+
+* The integration uses the grid points and their weights and never the
+  mesh. Every point is computed and integrated; the shieldings and the
+  magnetizability are the same with and without the mesh.
+* The values at the points left out are still in the ``.vtu`` files. Those
+  points are just not the corner of any tetrahedron, and the shells further
+  out close the mesh around the nucleus.
+
+``gimic-prepare`` reports the number of points left out and the largest
+distance of any of them from the nearest nucleus, and records both in
+``settings.json`` (``mesh_points_left_out`` and
+``mesh_left_out_max_distance``, in bohr). The exact number depends on the
+version of SciPy. If a point further than 0.001 bohr from every nucleus
+were left out, the command would warn that the pictures may show a gap
+there.
+
+The grid can be used without ``gimic-prepare`` too: the keywords are
+described in the Properties section of :doc:`input`. The script
+``tools/NumGrid/mk_grid.py`` is the earlier way to make the same grid
+files by hand.
 
 Some tips and advice
 -----------------------------
@@ -175,25 +513,7 @@ Some tips and advice
    function dryrun() { gimic --dryrun "$@" > /dev/null ; xmakemol -f grid.xyz;  };
 
 
-Choosing integration planes can be tricky. One way to get a better feeling for the current densities in a molecule is to start with the 3D calculation of the current density and exploring it in Paraview. You can use the new ``3D-run.sh`` script. It is rather basic at the moment, and the input file needs to be inspected and the grid checked before starting the calculation. Its aim is to create a decently large box around the molecule. For molecules larger than 100 atoms it is reasonable to use spacing of 1 bohr, otherwise the calculation takes too long. In small systems 0.5 bohr is a good choice; less than that might be an overkill, unless one needs close-up views of currents. The calculation can only run in serial. Once the calculation starts, GIMIC gives a good estimate of how long it will take. If it is unreasonable, size of the box or the spacing should be adjusted. The 3D calculation will give the ``jvec.vti`` file. It also prints the ``mol.xyz`` file. Paraview cannot handle XYZ files at the moment, so they need to be converted to CML format first. The bash function below can be used. It employs openbabel. In case openbabel is missing, the ``mol.xyz`` file can be saved as ``mol.cml`` in Avogadro and the first line of the function commented out. 
-
-::
-
-   function molecule() {
-   babel -ixyz mol.xyz -ocml mol.cml
-   awk '{ {FS="\""}; {OFS="\""};
-        if ($1 ~ "<atom id") {
-            if ($5 ~ "spinMultiplicity")
-                { print $1, $2, $3, $4, $5, $6, $7, $8/0.526, $9, $10/0.526, $11, $12/0.526, $13 }
-            else  { print $1, $2, $3, $4, $5, $6/0.526, $7, $8/0.526, $9, $10/0.526, $11 }
-            }
-        else print $0; }' mol.cml > mol-bohr.cml
-
-   # It takes an XYZ file as an argument:
-
-   $ molecule mol.xyz
-
-The provided Paraview state file ``3D-LIC.pvsm``, it will ask about the location of the ``jvec.vti`` and ``mol-bohr.cml`` files. After they are loaded, it should present the line integral convolution (LIC) representation. In the *Slice* filter changing the z component of the origin permits exploring the current densities vertically. The number of arrows illustrating the current direction is adjusted from the *Glyph* filter. In the *Masking* group the selected Glyph Mode is *Every Nth Point*. Change the stride according to your preference. The length of the arrows is adjusted from the Scaling group, the *Scaling Factor* value. 
+Choosing integration planes can be tricky. One way to get a better feeling for the current densities in a molecule is to start with the 3D calculation of the current density and to explore it in ParaView, see the section on the current density in 3D above.
 
 The 3D visual inspection help identifying which current vortices are interesting and where the integration plane would cross as few other vortices as possible. 
 

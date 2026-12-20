@@ -13,6 +13,8 @@ jobs:
       matrix:
         python-version: ["3.10"]
         os: [ubuntu-latest]
+        # the suite must give the same results with one thread and several
+        omp-threads: [1, 4]
 
     steps:
     - name: Checkout
@@ -25,6 +27,8 @@ jobs:
         python-version: ${{ matrix.python-version }}
     - name: Install Python dependencies
       run: pip install -r requirements.txt
+    - name: Install OpenBLAS
+      run: sudo apt-get install --yes libopenblas-dev
 
     - name: Build
       run: |
@@ -32,4 +36,12 @@ jobs:
         cd build
         make
         make install
-        ctest --output-on-failure -E valgrind
+        OMP_NUM_THREADS=${{ matrix.omp-threads }} ctest --output-on-failure
+    - name: Test the GPU offload code path on the host
+      run: |
+        cd build
+        GIMIC_OFFLOAD=host OMP_NUM_THREADS=${{ matrix.omp-threads }} ctest --output-on-failure
+    - name: Test the CUDA code path on the host
+      run: |
+        cd build
+        GIMIC_OFFLOAD=cuda OMP_NUM_THREADS=${{ matrix.omp-threads }} ctest --output-on-failure

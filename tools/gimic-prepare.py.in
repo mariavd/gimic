@@ -1,0 +1,2229 @@
+#!@PYTHON_SHEBANG@
+# -*- coding: utf-8 -*-
+"""
+gimic-prepare: prepare and run the common GIMIC calculations: current
+profiles (set up, run and plotted), the current through a plane without
+slices (--mode integral), the current density in a box around the
+molecule (--mode 3d), and the nuclear magnetic shieldings and the
+magnetizability with their densities (--mode shielding).
+
+A current profile is the current through an integration plane, perpendicular
+to a bond, resolved into slices from the start of the integration (typically
+the centre of a ring) outwards. GIMIC computes all slices in one run.
+
+Every parameter can be given as an option; whatever is missing is asked for,
+with the default in brackets (Enter accepts it). With --yes nothing is asked.
+
+    gimic-prepare --bond 1 2 --ring 1 2 3 4 5 6
+    gimic-prepare --bond 1 2 --ring 1 2 3 4 5 6 --in 2.9 --out 8 --slice 0.02 --threads 8 --yes
+    gimic-prepare --mode squares --bond 1 2 --ring 1 2 3 4 5 6 --slice 0.25 --slurm --time 4 --submit
+    gimic-prepare --rerun current_profile_1.2/profile.json --slice 0.01
+    gimic-prepare --plot current_profile_1.2 --zero origin --mark 7 "9 10 11"
+    gimic-prepare --mode 3d --spacing 0.5 --threads 8 --yes
+
+--mode 3d computes the current density on a grid in a box around the whole
+molecule (directory 3D: jvec.vti and the molecule as mol-bohr.cml, both in
+bohr, for ParaView). It needs no bond: the options are --field, --margin and
+--spacing.
+
+--mode shielding computes the shielding constants of the chosen nuclei
+(--nuclei, default all) and the magnetizability on a numgrid grid, and writes
+the shielding densities as one .vtu file per nucleus for ParaView (directory
+shielding). It needs the Python packages numgrid and scipy, takes the
+molecule from MOL, and has the options --no-shielding, --no-magnetizability,
+--no-vtu, --vtu-format, --field, --angular, --radial-precision, --grid-from.
+--anapole adds the anapole magnetizability and its density (anapole.vtu);
+--anapole-origin X Y Z sets its origin (bohr). --rotational-g and
+--spin-rotation add the rotational g tensor and the nuclear spin-rotation
+tensors of the chosen nuclei with their densities (rotg.vtu, nsr_<N>.vtu);
+--isotope-masses and --nuclear-g take one number per atom (0: the default);
+--rotational-density electronic writes xi - xi_dia and sigma - sigma_dia
+densities (without the inertia tensor and the nuclear factors) instead.
+
+    gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
+
+Needs MOL and XDENS in the working directory. The geometry is taken from
+coord (Turbomole, bohr), coord.xyz (Angstrom) or, failing both, from MOL.
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+VERSION = '@PROJECT_VERSION@'
+BOHR = 0.52917721          # Angstrom per bohr
+
+# the gimic launcher of this installation, so that the profile scripts work
+# without gimic on the PATH; fall back to the PATH (e.g. an uninstalled copy)
+GIMIC = '@CMAKE_INSTALL_FULL_BINDIR@/gimic'
+if not os.path.isfile(GIMIC):
+    GIMIC = shutil.which('gimic') or 'gimic'
+HOME = os.path.expanduser('~')
+
+# -------------------------------------------------------------- geometry
+
+def read_coord(fname='coord'):
+    atoms = []
+    with open(fname) as f:
+        inside = False
+        for line in f:
+            if line.startswith('$coord'):
+                inside = True
+                continue
+            if line.startswith('$'):
+                inside = False
+            if inside:
+                w = line.split()
+                if len(w) >= 4:
+                    atoms.append((w[3].capitalize(), float(w[0]), float(w[1]), float(w[2])))
+    return atoms
+
+
+def read_xyz(fname='coord.xyz'):
+    atoms = []
+    with open(fname) as f:
+        lines = f.readlines()
+    for line in lines[2:]:
+        w = line.split()
+        if len(w) >= 4:
+            atoms.append((w[0].capitalize(), float(w[1]) / BOHR, float(w[2]) / BOHR, float(w[3]) / BOHR))
+    return atoms
+
+
+def read_mol(fname='MOL'):
+    """atom lines of a MOL file: a label and three coordinates in bohr
+
+    The label is an element symbol with an optional index, written with or
+    without blanks between them (" C 1", "FE 1", "Fe12", "C #1", " Fe 10"):
+    the coordinates are the last three fields, the symbol the leading letters
+    of the first one, as in the reader of GIMIC itself."""
+    atoms = []
+    num = re.compile(r'^-?\d+\.\d*(?:[eEdD][-+]?\d+)?$')
+    with open(fname) as f:
+        for line in f:
+            w = line.split()
+            if len(w) not in (4, 5) or not all(num.match(x) for x in w[-3:]):
+                continue
+            label = ''.join(w[:-3])
+            m = re.match(r'^([A-Za-z]{1,2})#?\d*$', label)
+            if m:
+                x, y, z = (float(v.replace('d', 'e').replace('D', 'e')) for v in w[-3:])
+                atoms.append((m.group(1).capitalize(), x, y, z))
+    return atoms
+
+
+def write_coord(atoms, fname='coord'):
+    with open(fname, 'w') as f:
+        f.write('$coord\n')
+        for sym, x, y, z in atoms:
+            f.write('%20.14f %20.14f %20.14f  %s\n' % (x, y, z, sym.lower()))
+        f.write('$end\n')
+
+
+def write_xyz(atoms, fname='coord.xyz'):
+    with open(fname, 'w') as f:
+        f.write('%d\nconverted by gimic-prepare\n' % len(atoms))
+        for sym, x, y, z in atoms:
+            f.write('%s %14.8f %14.8f %14.8f\n' % (sym, x * BOHR, y * BOHR, z * BOHR))
+
+
+def nucleus_setting(args, rec, natoms):
+    """--nucleus K: the current induced by the magnetic moment of nucleus K
+    instead of by a uniform field, from the densities in XDENS_NUC
+    (pyscf2gimic.py --nuclei). None without the option."""
+    k = args.nucleus if args.nucleus is not None else (rec and rec.get('nucleus'))
+    if not k:
+        return None
+    if not 1 <= k <= natoms:
+        sys.exit('--nucleus: atom numbers between 1 and %d' % natoms)
+    if not os.path.exists('XDENS_NUC'):
+        sys.exit('--nucleus needs XDENS_NUC, the densities induced by nuclear magnetic moments '
+                 '(pyscf2gimic.py --nuclei)')
+    try:
+        with open('XDENS_NUC') as f:
+            n = int(f.readline().split()[0])
+            have = [int(x) for x in f.readline().split()]
+        if n != len(have):
+            raise ValueError
+    except (ValueError, IndexError):
+        sys.exit('XDENS_NUC does not start with the number of nuclei and their numbers')
+    if k not in have:
+        sys.exit('--nucleus %d: XDENS_NUC has the densities of the nuclei %s only'
+                 % (k, ' '.join(str(i) for i in have)))
+    # PySCF separates matrices by blank lines. Catch mixed exports from
+    # older runs, but continue to support MOL + XDENS_NUC alone.
+    if os.path.isfile('XDENS'):
+        with open('XDENS') as uniform, open('XDENS_NUC') as nuclear:
+            nuclear.readline()
+            nuclear.readline()
+            for line in nuclear:
+                if not line.strip():
+                    break
+                try:
+                    same = math.isclose(float(line), float(uniform.readline()),
+                                        rel_tol=1e-10, abs_tol=1e-12)
+                except ValueError:
+                    same = False
+                if not same:
+                    sys.exit('XDENS and XDENS_NUC have different ground-state densities. '
+                             'Regenerate both files from the same calculation.')
+    return k
+
+
+def nucleus_input(text, k):
+    """the input with the keywords for the moment of nucleus k"""
+    return text.replace('xdens="../XDENS"\n', 'xdens="../XDENS"\nnucleus=%d\nxdens_nuc="../XDENS_NUC"\n' % k, 1)
+
+
+def load_geometry(need_xdens=True):
+    for name in ('MOL', 'XDENS') if need_xdens else ('MOL',):
+        if not os.path.exists(name):
+            sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
+    if os.path.exists('coord'):
+        atoms = read_coord()
+    elif os.path.exists('coord.xyz'):
+        atoms = read_xyz()
+        write_coord(atoms)
+        print('coord (bohr) created from coord.xyz')
+    else:
+        atoms = read_mol()
+        if not atoms:
+            sys.exit('no coord or coord.xyz, and no coordinates found in MOL')
+        write_coord(atoms)
+        print('coord (bohr) created from the coordinates in MOL (%d atoms)' % len(atoms))
+    if not os.path.exists('coord.xyz'):
+        write_xyz(atoms)
+    if not atoms:
+        sys.exit('no atoms found in coord')
+    return atoms
+
+
+def vec(a, b):
+    return [b[i] - a[i] for i in range(3)]
+
+
+def norm(v):
+    return math.sqrt(sum(x * x for x in v))
+
+
+def unit(v):
+    n = norm(v)
+    return [x / n for x in v]
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def dot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+def centroid(atoms, idx):
+    pts = [atoms[i - 1][1:] for i in idx]
+    return [sum(p[k] for p in pts) / len(pts) for k in range(3)]
+
+
+def plane_normal(atoms, idx):
+    """unit normal of the mean plane through the atoms; z component negative
+    like the default field (0, 0, -1)"""
+    pts = [atoms[i - 1][1:] for i in idx]
+    c = centroid(atoms, idx)
+    n = [0.0, 0.0, 0.0]
+    for i in range(len(pts)):
+        a = vec(c, pts[i])
+        b = vec(c, pts[(i + 1) % len(pts)])
+        x = cross(a, b)
+        n = [n[k] + x[k] for k in range(3)]
+    if norm(n) < 1e-8:
+        return None
+    n = unit(n)
+    big = max(n, key=abs)
+    if (abs(n[2]) > 1e-6 and n[2] > 0) or (abs(n[2]) <= 1e-6 and big > 0):
+        n = [-x for x in n]
+    return n
+
+
+# covalent radii in Angstrom (Cordero et al. 2008), for telling a bond from
+# two reference points; anything missing counts as 1.5
+COVALENT = {'H': 0.31, 'He': 0.28, 'Li': 1.28, 'Be': 0.96, 'B': 0.84, 'C': 0.76, 'N': 0.71, 'O': 0.66,
+            'F': 0.57, 'Ne': 0.58, 'Na': 1.66, 'Mg': 1.41, 'Al': 1.21, 'Si': 1.11, 'P': 1.07, 'S': 1.05,
+            'Cl': 1.02, 'Ar': 1.06, 'K': 2.03, 'Ca': 1.76, 'Ti': 1.60, 'Fe': 1.32, 'Co': 1.26, 'Ni': 1.24,
+            'Cu': 1.32, 'Zn': 1.22, 'Ga': 1.22, 'Ge': 1.20, 'As': 1.19, 'Se': 1.20, 'Br': 1.20, 'Kr': 1.16,
+            'Sn': 1.39, 'Sb': 1.39, 'Te': 1.38, 'I': 1.39, 'Xe': 1.40, 'Pt': 1.36, 'Au': 1.36, 'Hg': 1.32,
+            'Pb': 1.46, 'Bi': 1.48}
+
+
+def is_bond(atoms, a1, a2):
+    """True when the two atoms are within 1.25 times the sum of their covalent radii"""
+    s1, s2 = atoms[a1 - 1][0], atoms[a2 - 1][0]
+    d = norm(vec(atoms[a1 - 1][1:], atoms[a2 - 1][1:]))
+    rsum = (COVALENT.get(s1, 1.5) + COVALENT.get(s2, 1.5)) / BOHR
+    return d <= 1.25 * rsum, d, rsum
+
+
+def atom_label(atoms, i):
+    sym, x, y, z = atoms[i - 1]
+    return '%s%d (%.3f, %.3f, %.3f)' % (sym, i, x, y, z)
+
+
+def write_cml(atoms, fname):
+    """the molecule as CML with the coordinates in bohr, the unit of the vti
+    and vtp files, for the CML reader of ParaView. The bonds are the pairs of
+    atoms within 1.25 times the sum of their covalent radii, all written as
+    single bonds."""
+    n = len(atoms)
+    with open(fname, 'w') as f:
+        f.write('<?xml version="1.0"?>\n<molecule xmlns="http://www.xml-cml.org/schema">\n <atomArray>\n')
+        for i, (sym, x, y, z) in enumerate(atoms, 1):
+            f.write('  <atom id="a%d" elementType="%s" x3="%.6f" y3="%.6f" z3="%.6f"/>\n' % (i, sym, x, y, z))
+        f.write(' </atomArray>\n <bondArray>\n')
+        for i in range(1, n + 1):
+            for j in range(i + 1, n + 1):
+                if is_bond(atoms, i, j)[0]:
+                    f.write('  <bond atomRefs2="a%d a%d" order="1"/>\n' % (i, j))
+        f.write(' </bondArray>\n</molecule>\n')
+
+# -------------------------------------------------------------- questions
+
+class Asker:
+    def __init__(self, yes, angstrom):
+        self.yes = yes
+        self.angstrom = angstrom
+        self.unit = 'A' if angstrom else 'bohr'
+
+    def to_bohr(self, value):
+        return value / BOHR if self.angstrom else value
+
+    def show(self, bohr):
+        return bohr * BOHR if self.angstrom else bohr
+
+    def ask(self, prompt, default, convert=str):
+        """ask until the answer converts; Enter gives the default. The default
+        is shown as typed (display units) and goes through the same conversion
+        as an answer, so a length default is converted to bohr too."""
+        if self.yes:
+            return convert(str(default))
+        while True:
+            try:
+                ans = input('%s [%s]: ' % (prompt, default)).strip()
+            except EOFError:
+                ans = ''
+            if ans == '':
+                ans = str(default)
+            try:
+                return convert(ans)
+            except ValueError as e:
+                print('  %s' % e)
+
+    def length(self, text):
+        """a length with an optional unit: '2.5', '2.5 A', '1.3 bohr'"""
+        w = text.replace(',', ' ').split()
+        if len(w) == 1:
+            return self.to_bohr(float(w[0]))
+        if len(w) == 2 and w[1].lower() in ('a', 'ang', 'angstrom', 'å'):
+            return float(w[0]) / BOHR
+        if len(w) == 2 and w[1].lower() in ('bohr', 'au', 'b'):
+            return float(w[0])
+        raise ValueError('a number, optionally followed by a unit (A or bohr)')
+
+    def atoms_or_length(self, text):
+        """integers are atom indices, a decimal number is a length"""
+        w = text.replace(',', ' ').split()
+        if w and all(re.match(r'^\d+$', x) for x in w):
+            return ('atoms', [int(x) for x in w])
+        return ('length', self.length(text))
+
+# -------------------------------------------------------------- input file
+
+INPUT = """# GIMIC input written by gimic-prepare {version} on {date}
+# {comment}
+
+calc=integral
+title="{title}"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell={openshell}
+{magnet_line}
+
+Grid(bond) {{
+    type=gauss
+    bond=[{a1},{a2}]
+    towards_coord=[{tx:.6f}, {ty:.6f}, {tz:.6f}]   # reference centre: fixed point and sign convention (diatropic positive)
+    distance={distance:.6f}                       # along the bond from atom {a1}
+    gauss_order=9
+    spacing=[{spacing_h:.4f}, {spacing_w:.4f}, 1.0]     # along the height, along the width (ignored on sliced axes)
+    height=[{down:.4f}, {up:.4f}]
+    width=[{inn:.4f}, {out:.4f}]
+    slice_thickness=[{dw:.4f}, {dh:.4f}]{rotation}
+}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+
+Essential {{
+    jmod=off
+    tropicity={tropicity}
+}}
+"""
+
+
+def write_input(p, dirname):
+    if p['field'] == 'X':
+        magnet_line = 'magnet_axis=X'
+    else:
+        magnet_line = 'magnet=[%.6f, %.6f, %.6f]' % tuple(p['field'])
+    rotation = ''
+    if any(abs(a) > 0 for a in p['rotation']):
+        rotation = '\n    rotation=[%.4f, %.4f, %.4f]' % tuple(p['rotation'])
+        if p.get('rotation_origin'):
+            rotation += '\n    rotation_origin=[%.6f, %.6f, %.6f]' % tuple(p['rotation_origin'])
+    dw, dh = {'current': (p['slice'], 0.0), 'vertical': (0.0, p['slice']),
+              'squares': (p['slice'], p['slice']), 'integral': (0.0, 0.0)}[p['mode']]
+    text = INPUT.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                        comment='%s profile across bond %d-%d' % (p['mode'], p['bond'][0], p['bond'][1]),
+                        title='%s profile %d-%d' % (p['mode'], p['bond'][0], p['bond'][1]),
+                        openshell='true' if p['openshell'] else 'false',
+                        tropicity='on' if p.get('tropicity') else 'off',
+                        magnet_line=magnet_line, a1=p['bond'][0], a2=p['bond'][1],
+                        tx=p['towards'][0], ty=p['towards'][1], tz=p['towards'][2],
+                        distance=p['distance'], spacing_h=p['spacing'], spacing_w=p['spacing_w'],
+                        down=-p['down'], up=p['up'], inn=-p['in'], out=p['out'],
+                        dw=dw, dh=dh, rotation=rotation)
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+
+
+def gimic_dryrun(dirname, threads=None):
+    env = dict(os.environ)
+    if threads:
+        env['OMP_NUM_THREADS'] = str(threads)     # the estimate is for this many threads
+    r = subprocess.run([GIMIC, '--dryrun', 'gimic.inp'], cwd=dirname, env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    keep = re.compile(r'slices|grid points|Reference centre|Estimated|WARN|ERROR|No fixed point|extended|changed from|reversing', re.I)
+    lines = [l.rstrip() for l in r.stdout.splitlines() if keep.search(l)]
+    return r.returncode, lines, r.stdout
+
+
+def plane_corners(dirname):
+    """the four X points of grid.xyz, in bohr"""
+    corners = []
+    try:
+        with open(os.path.join(dirname, 'grid.xyz')) as f:
+            for line in f:
+                w = line.split()
+                if len(w) == 4 and w[0] == 'X':
+                    corners.append([float(x) / BOHR for x in w[1:4]])
+    except IOError:
+        pass
+    return corners
+
+# -------------------------------------------------------------- SLURM
+
+SLURM_HEADER_DEFAULT = """#!/bin/bash -l
+##SBATCH -p partition         # the partition of your cluster
+##SBATCH --account=project    # your account
+#SBATCH -e jobfile.err%J
+#SBATCH -o jobfile.out%J
+## LIST ANY MODULES NEEDED TO RUN GIMIC, e.g.
+## module load gimic
+"""
+
+
+def slurm_header(path):
+    for cand in [path, os.environ.get('GIMIC_SLURM_HEADER'),
+                 os.path.join(HOME, '.gimic', 'jobscript-header'),
+                 os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'share', 'gimic', 'jobscript-header')]:
+        if cand and os.path.isfile(cand):
+            with open(cand) as f:
+                return f.read(), cand
+    return SLURM_HEADER_DEFAULT, None
+
+
+def write_job(dirname, threads, hours, header_path, result='grep "Induced current (nA/T)" gimic.out'):
+    header, used = slurm_header(header_path)
+    job = header.rstrip('\n') + """
+
+# written by gimic-prepare; GIMIC runs in parallel with OpenMP over the grid
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+cd "%s"
+date
+"%s" gimic.inp > gimic.out
+date
+%s
+sacct -j $SLURM_JOB_ID --format=jobid,jobname,AllocCPUs,CPUTime,MaxRSS 2>/dev/null
+""" % (os.path.abspath(dirname), GIMIC, result)
+    jobfile = os.path.join(dirname, 'job.sh')
+    with open(jobfile, 'w') as f:
+        f.write(job)
+    cmd = ['sbatch', '--ntasks=1', '--cpus-per-task=%d' % threads, '--job-name=%s' % os.path.basename(dirname),
+           '--time=%d:00:00' % hours, jobfile]
+    return jobfile, cmd, used
+
+# -------------------------------------------------------------- analysis and plots
+
+def read_profile(dirname, name='current_profile.dat'):
+    xs, net, dia, para = [], [], [], []
+    with open(os.path.join(dirname, name)) as f:
+        for line in f:
+            w = line.split()
+            if len(w) >= 4 and not line.startswith('#'):
+                xs.append(float(w[0])); net.append(float(w[1])); dia.append(float(w[2])); para.append(float(w[3]))
+    return xs, net, dia, para
+
+
+def read_points(dirname):
+    """from profile_points.dat: the zero crossings (x) of the net current, the
+    ranges between them with their integrated net, positive and negative
+    current, and the blobs (quantity, x_from, x_to, x_peak, peak, current)"""
+    zeros, ranges, blobs = [], [], []
+    fname = os.path.join(dirname, 'profile_points.dat')
+    if not os.path.exists(fname):
+        return zeros, ranges, blobs
+    with open(fname) as f:
+        section = None
+        for line in f:
+            if line.startswith('# zero crossings'):
+                section = 'zeros'
+                continue
+            if line.startswith('# blobs'):
+                section = 'blobs'
+                continue
+            if line.startswith('#') or not line.strip():
+                continue
+            w = line.split()
+            if section == 'zeros':
+                if len(w) >= 5:
+                    ranges.append((float(w[0]), float(w[1]), float(w[2]), float(w[3]), float(w[4])))
+                if len(w) >= 8:
+                    zeros.append(float(w[1]))
+            elif section == 'blobs' and len(w) >= 6:
+                blobs.append((w[0], float(w[1]), float(w[2]), float(w[3]), float(w[4]), float(w[5])))
+    return zeros, ranges, blobs
+
+
+def read_matrix(dirname):
+    rows = []
+    with open(os.path.join(dirname, 'squares_profile.dat')) as f:
+        for line in f:
+            if line.startswith('#'):
+                continue
+            if not line.strip():
+                if rows:
+                    break
+                continue
+            rows.append([float(x) for x in line.split()])
+    return rows
+
+
+def plot(dirname, record, zero='start', lines=None, yrange=None, angstrom=False, overlay=None):
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print('matplotlib is not available: no plot (the data are in %s/current_profile.dat)' % dirname)
+        return []
+    out = []
+    mode = record.get('mode', 'current')
+    unit = 'Å' if angstrom else '$a_0$'
+    f = BOHR if angstrom else 1.0
+    POS, NEG, NET = '#C00000', '#1E46FF', '#333333'   # positive, negative, net
+    delta = record['slice']
+    bond = record['bond']
+    ylab = r'd$\mathcal{J}$/d$x$ [nA/T / %s]' % unit
+    if mode in ('current', 'squares'):
+        xs, net, dia, para = read_profile(dirname)
+        xs = [x + 0.5 * delta for x in xs]            # slice centres
+        zeros, ranges, blobs = read_points(dirname)
+        x0 = 0.0
+        if zero == 'origin' and zeros:
+            x0 = zeros[0]
+        elif zero == 'bond':
+            x0 = record['in']
+        X = [(x - x0) * f for x in xs]
+
+        bondname = ('bond %d-%d' if record.get('is_bond', True) else 'atoms %d-%d') % tuple(bond)
+        midname = ('bond %d-%d' if record.get('is_bond', True) else 'midpoint %d-%d') % tuple(bond)
+
+        def frame(ax, title):
+            ax.axhline(0, color='k', lw=0.8)
+            ax.axvline((record['in'] - x0) * f, color='#999999', lw=1.5, ls=':', label=midname)
+            # atoms the plane passes through: a mark at the axis with the label
+            if not record.get('no_atom_marks'):
+                for k, (lab, along, off) in enumerate(record.get('atoms_in_plane', [])):
+                    ax.plot([(along - x0) * f], [0], marker='o', ms=7, color='#666666', mfc='white', zorder=5,
+                            label='atoms in the plane' if k == 0 else None)
+                    ax.annotate(lab, xy=((along - x0) * f, 0), xytext=(4, 4), textcoords='offset points',
+                                fontsize=8, color='#666666')
+            if zero == 'origin' and zeros:
+                ax.axvline(0, color='#00DCFF', lw=1.0, label='vortex origin')
+            for lab, pos in (lines or []):
+                ax.axvline((pos - x0) * f, color='#AA00AA', lw=1.2, ls='-.')
+                ax.annotate(lab, xy=((pos - x0) * f, 1), xycoords=('data', 'axes fraction'), xytext=(3, -12),
+                            textcoords='offset points', fontsize=8, color='#AA00AA')
+            ax.set_xlim(min(X), max(X))
+            if yrange:
+                ax.set_ylim(*yrange)
+            ax.set_xlabel('distance [%s]' % unit)
+            ax.set_ylabel(ylab)
+            ax.set_title(title)
+
+        def save(fig, stem):
+            fig.tight_layout()
+            for ext in ('png', 'pdf'):
+                name = os.path.join(dirname, stem + '.' + ext)
+                fig.savefig(name, dpi=150)
+                out.append(name)
+            plt.close(fig)
+
+        title = '%s profile, %s: net %.2f nA/T' % (mode, bondname, sum(net))
+        # two figures: a plain one, and one with the strengths of the features:
+        # the current integrated between the zero crossings of the net current
+        # along the top, and for every positive and negative blob its
+        # boundaries (lines from the axis to the peak) and integrated current
+        for annotated in (False, True):
+            fig, ax = plt.subplots(figsize=(9.8, 5.4))
+            ax.plot(X, [v / delta for v in dia], color=POS, lw=2.5, label='positive')
+            ax.plot(X, [v / delta for v in para], color=NEG, lw=2.5, label='negative')
+            ax.plot(X, [v / delta for v in net], color=NET, lw=1.2, ls='--', label='net')
+            frame(ax, title)
+            if annotated:
+                # the other sign changes of the net current; the first one is the
+                # vortex origin (already drawn when it is the zero of the axis)
+                for k, z in enumerate(zeros):
+                    if zero == 'origin' and k == 0:
+                        continue
+                    ax.axvline((z - x0) * f, color='#00DCFF', lw=0.8, ls='--',
+                               label='sign change of the net current' if k == (1 if zero == 'origin' else 0) else None)
+                if not yrange:
+                    # room for the labels above the peaks and along the bottom
+                    ymin, ymax = ax.get_ylim()
+                    ax.set_ylim(ymin - 0.12 * (ymax - ymin), ymax + 0.10 * (ymax - ymin))
+                ymin, ymax = ax.get_ylim()
+                xlo, xhi = ax.get_xlim()
+                tick = 0.08 * (ymax - ymin)
+
+                def clamp(xt):
+                    """keep a label inside the frame"""
+                    if xt - xlo < 0.06 * (xhi - xlo):
+                        return 'left', xlo + 0.005 * (xhi - xlo)
+                    if xhi - xt < 0.06 * (xhi - xlo):
+                        return 'right', xhi - 0.005 * (xhi - xlo)
+                    return 'center', xt
+
+                # the net current between consecutive zero crossings, along the bottom
+                for (xa, xb, vnet, vpos, vneg) in ranges:
+                    if abs(vnet) < 0.05 or (xb - xa) * f < 0.08 * (xhi - xlo):
+                        continue
+                    if zero == 'origin' and xb <= x0 + 1e-6:
+                        continue                      # before the vortex origin: only there to locate it
+                    ha, xt = clamp((0.5 * (xa + xb) - x0) * f)
+                    ax.annotate('net %+.2f' % vnet, xy=(xt, ymin), xytext=(0, 4), textcoords='offset points',
+                                ha=ha, va='bottom', fontsize=9, color='#444444')
+                # every blob: short marks at its boundaries, from the axis up or
+                # down, and its integrated current at the peak
+                for (q, xa, xb, xpk, peak, cur) in blobs:
+                    if abs(cur) < 0.05:
+                        continue
+                    if zero == 'origin' and xpk < x0:
+                        continue                      # before the vortex origin
+                    col = POS if q == 'positive' else NEG
+                    sign = 1.0 if q == 'positive' else -1.0
+                    for xe in (xa, xb):
+                        ax.plot([(xe - x0) * f] * 2, [0, sign * tick], color=col, lw=1.2)
+                    ha, xt = clamp((xpk - x0) * f)
+                    ax.annotate('%+.2f nA/T' % cur, xy=(xt, peak),
+                                xytext=(0, 6 if peak > 0 else -6), textcoords='offset points',
+                                ha=ha, va='bottom' if peak > 0 else 'top', fontsize=9, color=col)
+            ax.legend(loc='upper right')
+            save(fig, 'current_profile_annotated' if annotated else 'current_profile')
+
+        # the split by streamline tracing (Essential.tropicity=on)
+        if os.path.exists(os.path.join(dirname, 'tropicity_profile.dat')):
+            DIA, PARA, UNDEF = '#007F00', '#7A1FA2', '#999999'
+            tnet, tdia, tpara, tundef = [], [], [], []
+            with open(os.path.join(dirname, 'tropicity_profile.dat')) as ft:
+                for line in ft:
+                    w = line.split()
+                    if len(w) >= 5 and not line.startswith('#'):
+                        tnet.append(float(w[1])); tdia.append(float(w[2]))
+                        tpara.append(float(w[3])); tundef.append(float(w[4]))
+            if len(tnet) == len(X):
+                fig, ax = plt.subplots(figsize=(9.8, 5.4))
+                ax.plot(X, [v / delta for v in tdia], color=DIA, lw=2.5, label='diatropic, %.2f nA/T' % sum(tdia))
+                ax.plot(X, [v / delta for v in tpara], color=PARA, lw=2.5, label='paratropic, %.2f nA/T' % sum(tpara))
+                ax.plot(X, [v / delta for v in tundef], color=UNDEF, lw=1.5, label='undefined, %.2f nA/T' % sum(tundef))
+                ax.plot(X, [v / delta for v in tnet], color=NET, lw=1.2, ls='--', label='net')
+                frame(ax, 'tropicity by streamline tracing, %s: net %.2f nA/T' % (bondname, sum(tnet)))
+                ax.legend(loc='upper right')
+                save(fig, 'tropicity_profile')
+
+        # comparison with other profiles: one figure with the net currents, one
+        # with the positive and negative contributions
+        if overlay:
+            others = []
+            for other in overlay:
+                try:
+                    with open(os.path.join(other, 'profile.json')) as fo:
+                        orec = json.load(fo)
+                    oxs, onet, odia, opara = read_profile(other)
+                    od = orec['slice']
+                    oxs = [x + 0.5 * od for x in oxs]
+                    ox0 = 0.0
+                    if zero == 'origin':
+                        oz, _, _ = read_points(other)
+                        ox0 = oz[0] if oz else 0.0
+                    elif zero == 'bond':
+                        ox0 = orec['in']
+                    others.append((('bond %d-%d' if orec.get('is_bond', True) else 'atoms %d-%d') % tuple(orec['bond']),
+                                   [(x - ox0) * f for x in oxs],
+                                   [v / od for v in onet], [v / od for v in odia], [v / od for v in opara]))
+                except (IOError, KeyError, IndexError) as e:
+                    print('cannot compare with %s: %s' % (other, e))
+            this = bondname
+            styles = ['-', '--', '-.', ':']
+            fig, ax = plt.subplots(figsize=(9.8, 5.4))
+            ax.plot(X, [v / delta for v in net], color=NET, lw=2.0, label='net, ' + this)
+            for k, (lab, ox, onet, odia, opara) in enumerate(others):
+                ax.plot(ox, onet, lw=2.0, ls=styles[(k + 1) % 4], label='net, ' + lab)
+            frame(ax, 'net current: ' + ', '.join([this] + [o[0] for o in others]))
+            ax.legend(loc='upper right')
+            save(fig, 'compare_net')
+            fig, ax = plt.subplots(figsize=(9.8, 5.4))
+            ax.plot(X, [v / delta for v in dia], color=POS, lw=2.5, label='positive, ' + this)
+            ax.plot(X, [v / delta for v in para], color=NEG, lw=2.5, label='negative, ' + this)
+            for k, (lab, ox, onet, odia, opara) in enumerate(others):
+                ls = styles[(k + 1) % 4]
+                ax.plot(ox, odia, color=POS, lw=1.5, ls=ls, label='positive, ' + lab)
+                ax.plot(ox, opara, color=NEG, lw=1.5, ls=ls, label='negative, ' + lab)
+            frame(ax, 'positive and negative contributions: ' + ', '.join([this] + [o[0] for o in others]))
+            ax.legend(loc='upper right')
+            save(fig, 'compare_contributions')
+    if mode == 'vertical':
+        xs, net, dia, para = read_profile(dirname, 'vertical_profile.dat')
+        s0 = record['down']                           # the molecular plane (the bond) is 'down' above the lower edge
+        xs = [x + 0.5 * delta - s0 for x in xs]
+        fig, ax = plt.subplots(figsize=(9.8, 5.4))
+        ax.axhline(0, color='k', lw=0.8)
+        ax.axvline(0, color='#999999', lw=1.5, ls=':', label='plane of the bond')
+        ax.plot([x * f for x in xs], [v / delta for v in dia], color=POS, lw=2.5, label='positive')
+        ax.plot([x * f for x in xs], [v / delta for v in para], color=NEG, lw=2.5, label='negative')
+        ax.plot([x * f for x in xs], [v / delta for v in net], color=NET, lw=1.2, ls='--', label='net')
+        ax.set_xlim(min(xs) * f, max(xs) * f)
+        ax.set_xlabel('height above the plane of the bond [%s]' % unit)
+        ax.set_ylabel(r'd$\mathcal{J}$/d$s$ [nA/T / %s]' % unit)
+        ax.set_title('vertical profile, bond %d-%d: net %.2f nA/T' % (bond[0], bond[1], sum(net)))
+        if yrange:
+            ax.set_ylim(*yrange)
+        ax.legend()
+        fig.tight_layout()
+        for ext in ('png', 'pdf'):
+            name = os.path.join(dirname, 'vertical_profile.' + ext)
+            fig.savefig(name, dpi=150)
+            out.append(name)
+        plt.close(fig)
+    if mode == 'squares':
+        rows = read_matrix(dirname)
+        fig, ax = plt.subplots(figsize=(8, 8 * len(rows) / max(1, len(rows[0]))))
+        vmax = max(abs(v) for r in rows for v in r) or 1.0
+        im = ax.imshow(rows, origin='lower', cmap='RdBu_r', vmin=-vmax, vmax=vmax, aspect='equal',
+                       extent=[0, len(rows[0]) * delta * f, 0, len(rows) * delta * f])
+        ax.axvline(record['in'] * f, color='#444444', lw=1.0, ls=':')
+        ax.axhline(record['down'] * f, color='#444444', lw=1.0, ls=':')
+        ax.set_xlabel('distance [%s]  (dotted: bond)' % unit)
+        ax.set_ylabel('height [%s]  (dotted: plane of the bond)' % unit)
+        fig.colorbar(im, ax=ax, label='net current through the square [nA/T]')
+        ax.set_title('squares profile, bond %d-%d: net %.2f nA/T' % (bond[0], bond[1], sum(sum(r) for r in rows)))
+        fig.tight_layout()
+        for ext in ('png', 'pdf'):
+            name = os.path.join(dirname, 'squares_profile.' + ext)
+            fig.savefig(name, dpi=150)
+            out.append(name)
+        plt.close(fig)
+    return out
+
+
+def show_analysis(dirname):
+    fname = os.path.join(dirname, 'profile_points.dat')
+    if os.path.exists(fname):
+        print()
+        with open(fname) as f:
+            sys.stdout.write(f.read())
+
+# -------------------------------------------------------------- ParaView
+
+PARAVIEW_SCRIPT = r"""# ParaView pipeline for the current profile {tag}, written by gimic-prepare.
+# Run it with  paraview --script=THIS_FILE  or load it in ParaView's Python
+# shell (View > Python Shell > Run Script), then save a state file from there.
+# The plane is coloured by the current through each slice, the profile runs
+# along the middle of the plane as a tube coloured by the current per bohr,
+# and the sign changes of the net current are spheres (the first one is the
+# vortex origin). With a jvec.vti of a 3D calculation of the same molecule,
+# a slice of the current density in the plane of the profile is added, as
+# arrows (and as Surface LIC if that plugin is available). The file is the
+# one given to gimic-prepare with --jvec, or else 3D/jvec.vti next to the
+# directory of this profile, where "gimic-prepare --mode 3d" writes it; it
+# is looked for when this script runs, so the 3D calculation can be done
+# after the profile. The molecule is read from mol-bohr.cml.
+from paraview.simple import *
+import os
+
+here = os.path.dirname(os.path.abspath(__file__))
+view = GetActiveViewOrCreate('RenderView')
+
+# the plane, translucent, coloured by the net current through each slice
+plane = XMLPolyDataReader(registrationName='plane {tag}', FileName=[os.path.join(here, '{plane}')])
+pd = Show(plane, view)
+pd.SetRepresentationType('Surface')
+ColorBy(pd, ('CELLS', 'net'))
+pd.Opacity = 0.6
+lut = GetColorTransferFunction('net')
+lut.ApplyPreset('Cool to Warm', True)
+pd.SetScalarBarVisibility(view, True)
+
+# the profile: one continuous polyline, drawn as a tube
+line = XMLPolyDataReader(registrationName='profile {tag}', FileName=[os.path.join(here, '{line}')])
+tube = Tube(registrationName='profile tube {tag}', Input=line)
+tube.Radius = {tube_radius}
+tube.NumberOfSides = 16
+td = Show(tube, view)
+ColorBy(td, ('POINTS', 'net per bohr'))
+GetColorTransferFunction('net per bohr').ApplyPreset('Cool to Warm', True)
+
+# the sign changes of the net current (marker 1: vortex origin, 2: others)
+marks = Threshold(registrationName='sign changes {tag}', Input=line)
+marks.Scalars = ['POINTS', 'marker']
+try:
+    marks.LowerThreshold = 0.5
+    marks.UpperThreshold = 2.5
+    marks.ThresholdMethod = 'Between'
+except AttributeError:          # ParaView before 5.10
+    marks.ThresholdRange = [0.5, 2.5]
+spheres = Glyph(registrationName='sign change spheres {tag}', Input=marks, GlyphType='Sphere')
+spheres.ScaleArray = ['POINTS', 'No scale array']
+spheres.ScaleFactor = {sphere_radius}
+spheres.GlyphMode = 'All Points'
+sd = Show(spheres, view)
+ColorBy(sd, ('POINTS', 'marker'))
+
+# the molecule (bohr), written by gimic-prepare
+for mol in (os.path.join(here, 'mol-bohr.cml'), os.path.normpath(os.path.join(here, os.pardir, '3D', 'mol-bohr.cml'))):
+    if os.path.exists(mol):
+        try:
+            molecule = CMLMoleculeReader(registrationName='molecule', FileName=mol)
+            Show(molecule, view)
+        except Exception as e:
+            print('could not load %s: %s' % (mol, e))
+        break
+
+jvec = {jvec!r} or os.path.normpath(os.path.join(here, os.pardir, '3D', 'jvec.vti'))
+if os.path.exists(jvec):
+    # the current density of the 3D calculation in the plane of the profile
+    field = XMLImageDataReader(registrationName='jvec', FileName=[jvec])
+    cut = Slice(registrationName='current density in the plane {tag}', Input=field)
+    cut.SliceType = 'Plane'
+    cut.SliceType.Origin = {origin}
+    cut.SliceType.Normal = {normal}
+    arrows = Glyph(registrationName='arrows {tag}', Input=cut, GlyphType='Arrow')
+    arrows.OrientationArray = ['POINTS', field.PointData.keys()[0]]
+    arrows.ScaleArray = ['POINTS', 'No scale array']
+    arrows.ScaleFactor = 0.4
+    arrows.GlyphMode = 'Every Nth Point'
+    arrows.Stride = 3
+    Show(arrows, view)
+    try:
+        LoadDistributedPlugin('SurfaceLIC', remote=False, ns=globals())
+        cd = Show(cut, view)
+        cd.SetRepresentationType('Surface LIC')
+        cd.SelectInputVectors = ['POINTS', field.PointData.keys()[0]]
+    except Exception:
+        pass
+
+view.ResetCamera()
+Render()
+"""
+
+
+def write_paraview_script(dirname, record, jvec=None):
+    """write a paraview.simple script that assembles the profile files"""
+    bond = record['bond']
+    tag = '%d.%d' % tuple(bond)
+    plane = 'profile_plane_%s.vtp' % tag
+    line = 'profile_line_%s.vtp' % tag
+    if not os.path.exists(os.path.join(dirname, plane)):
+        return None
+    # plane origin and normal from profile.dat (bohr)
+    origin, normal, lengths, basv1, basv2 = None, None, None, None, None
+    with open(os.path.join(dirname, 'profile.dat')) as f:
+        for l in f:
+            if l.startswith('# grid origin'):
+                origin = [float(x) for x in l.split(':')[1].split()]
+            elif l.startswith('# basv1'):
+                basv1 = [float(x) for x in l.split(':')[1].split()]
+            elif l.startswith('# basv2'):
+                basv2 = [float(x) for x in l.split(':')[1].split()]
+            elif l.startswith('# basv3'):
+                normal = [float(x) for x in l.split(':')[1].split()]
+            elif l.startswith('# lengths'):
+                lengths = [float(x) for x in l.split(':')[1].split()]
+            if origin and normal and lengths and basv1 and basv2:
+                break
+    centre = [origin[k] + 0.5 * lengths[0] * basv1[k] + 0.5 * lengths[1] * basv2[k] for k in range(3)]
+    text = PARAVIEW_SCRIPT.format(tag=tag, plane=plane, line=line, jvec=os.path.abspath(jvec) if jvec else '',
+                                  origin=[round(x, 6) for x in centre], normal=[round(x, 6) for x in normal],
+                                  tube_radius=0.05, sphere_radius=0.25)
+    name = os.path.join(dirname, 'paraview_profile_%s.py' % tag)
+    with open(name, 'w') as f:
+        f.write(text)
+    return name
+
+def run_gimic(args, ask, p, dirname, result='grep "Induced current (nA/T)" gimic.out'):
+    """write and submit a SLURM job, or run GIMIC here with p['threads']
+    OpenMP threads. True when GIMIC has run here."""
+    if args.slurm:
+        hours = args.time
+        if not args.yes and not args.time:
+            hours = ask.ask('Time limit (hours)', 12, int)
+        jobfile, cmd, used = write_job(dirname, p['threads'], hours, args.slurm_header, result)
+        print('SLURM script written to %s (header from %s)' % (jobfile, used or 'the built-in template: edit the #SBATCH lines'))
+        print(' '.join(cmd))
+        if args.submit or (not args.yes and ask.ask('Submit now?', 'y', str).lower() == 'y'):
+            subprocess.call(cmd)
+        return False
+
+    if not args.yes:
+        p['threads'] = ask.ask('OpenMP threads', p['threads'], int)
+        if ask.ask('Run now?', 'y', str).lower() != 'y':
+            print('Not running. Later: cd %s && OMP_NUM_THREADS=%d gimic gimic.inp > gimic.out' % (dirname, p['threads']))
+            return False
+    env = dict(os.environ, OMP_NUM_THREADS=str(p['threads']))
+    print('\nRunning GIMIC with %d threads (progress below)...' % p['threads'])
+    t0 = time.time()
+    with open(os.path.join(dirname, 'gimic.out'), 'w') as out:
+        rc = subprocess.call([GIMIC, 'gimic.inp'], cwd=dirname, env=env, stdout=out)
+    print('GIMIC finished in %.0f s (exit code %d)' % (time.time() - t0, rc))
+    return True
+
+# -------------------------------------------------------------- 3D current density
+
+INPUT_3D = """# GIMIC input written by gimic-prepare {version} on {date}
+# current density in a box around the molecule, for ParaView (jvec.vti)
+
+calc=cdens
+title="3D current density"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell={openshell}
+magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]
+
+# gimic-prepare builds the box along the Cartesian axes.
+Grid(base) {{
+    type=even
+    origin=[{ox:.6f}, {oy:.6f}, {oz:.6f}]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[{lx:.6f}, {ly:.6f}, {lz:.6f}]
+    spacing=[{s:.6f}, {s:.6f}, {s:.6f}]
+}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+
+Essential {{
+    acid=off
+    tropicity={tropicity}
+}}
+"""
+
+
+def unit_field(B):
+    """the field as a unit vector. GIMIC multiplies the current density tensor
+    with the field vector as given, so a longer vector would scale all
+    currents, which are per unit field strength (nA/T)."""
+    n = norm(B)
+    if n < 1e-12:
+        sys.exit('the magnetic field is zero')
+    if abs(n - 1.0) > 1e-9:
+        print('Field (%g, %g, %g) is used as a direction: normalised to (%.6f, %.6f, %.6f), the currents are per unit field'
+              % (B[0], B[1], B[2], B[0] / n, B[1] / n, B[2] / n))
+    return [x / n for x in B]
+
+
+def field_axis(B):
+    """index of the Cartesian axis the field points along, None when it is along none"""
+    n = norm(B)
+    for k in range(3):
+        if abs(B[k]) > 0.9999 * n:
+            return k
+    return None
+
+
+def box_3d(atoms, margin, spacing):
+    """origin, lengths and points per axis of the box around all atoms. Each
+    length is a whole number of spacings: what is added to reach that is
+    shared between the two sides, so the box stays centred on the molecule."""
+    origin, lengths, points = [], [], []
+    for k in range(3):
+        lo = min(a[k + 1] for a in atoms) - margin[k]
+        hi = max(a[k + 1] for a in atoms) + margin[k]
+        n = max(1, int(math.ceil((hi - lo) / spacing - 1e-9)))
+        origin.append(lo - 0.5 * (n * spacing - (hi - lo)))
+        lengths.append(n * spacing)
+        points.append(n + 1)
+    return origin, lengths, points
+
+
+def size_string(nbytes):
+    for unit, f in (('GB', 1e9), ('MB', 1e6), ('kB', 1e3)):
+        if nbytes >= f:
+            return '%.1f %s' % (nbytes / f, unit)
+    return '%d bytes' % nbytes
+
+
+def choose_field(args, ask, atoms, rec, p):
+    """the magnetic field of the 3D and the shielding mode: three components,
+    or the normal of the mean plane of the molecule or of the ring. Records
+    the choice in p and returns the unit vector."""
+    natoms = len(atoms)
+    # the field
+    ring = args.ring or (rec and rec.get('ring'))
+    field = args.field or (rec and rec.get('field_spec'))
+    if not field:
+        field = ask.ask('Magnetic field: three components, or "molecule" for the normal of the mean plane of all atoms',
+                        '0 0 -1', str).split()
+    p['field_spec'] = field
+    p['ring'] = ring
+    word = field[0].lower() if len(field) == 1 else ''
+    if word in ('molecule', 'ring'):
+        if word == 'ring' and not ring:
+            sys.exit('--field ring needs the ring atoms (--ring)')
+        B = plane_normal(atoms, ring if word == 'ring' else list(range(1, natoms + 1)))
+        if B is None:
+            sys.exit('the atoms do not define a plane: give the field as three components')
+        if B[2] > 0:                    # of the two normals, the one GIMIC does not reverse (see below)
+            B = [-x for x in B]
+        print('Field: normal of the %s (%.4f, %.4f, %.4f)'
+              % ('ring plane' if word == 'ring' else 'mean plane of the molecule', B[0], B[1], B[2]))
+    elif len(field) == 3:
+        try:
+            B = unit_field([float(x) for x in field])
+        except ValueError:
+            sys.exit('--field: three numbers, "molecule" or "ring"')
+    else:
+        sys.exit('--field needs three components, "molecule" or "ring"')
+    return B
+
+
+def main_3d(args, ask, atoms, rec):
+    """the current density on a grid in a box around the molecule"""
+    natoms = len(atoms)
+    p = {'mode': '3d', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+    p['tropicity'] = args.tropicity or bool(rec and rec.get('tropicity'))
+    if p['tropicity'] and p['openshell']:
+        sys.exit('--tropicity is not available for open-shell molecules')
+    p['nucleus'] = nucleus_setting(args, rec, natoms)
+    if p['nucleus']:
+        if p['openshell']:
+            sys.exit('--nucleus is not available for open-shell molecules')
+        print('Current induced by the magnetic moment of nucleus %d (%s): the "field" is the direction of the moment'
+              % (p['nucleus'], atoms[p['nucleus'] - 1][0]))
+
+    B = choose_field(args, ask, atoms, rec, p)
+    p['field'] = B
+    if B[2] > 1e-12:
+        # magnet.f90, check_field: a field with a positive component along
+        # the third grid vector (here z) is reversed
+        print('NOTE: for a grid along x, y, z GIMIC reverses a field that has a positive z component:')
+        print('  the current density will be that of the field (%.4f, %.4f, %.4f), every vector opposite to'
+              % (0.0 - B[0], 0.0 - B[1], 0.0 - B[2]))
+        print('  what the field given would induce. GIMIC says so too ("reversing magnetic field").')
+
+    # the box: along the Cartesian axes, the molecule plus a margin
+    axis = field_axis(B)
+    if axis is None:
+        print('The field is oblique. The generated box still runs along x, y and z.')
+    def margins(text):
+        w = text.replace(',', ' ').split()
+        if len(w) == 1:
+            w = w * 3
+        if len(w) != 3:
+            raise ValueError('one margin for all sides, or three (x y z)')
+        m = [ask.to_bohr(float(x)) for x in w]
+        if min(m) < 0:
+            raise ValueError('a margin cannot be negative')
+        return m
+    if args.margin:
+        try:
+            p['margin'] = margins(' '.join(args.margin))
+        except ValueError as e:
+            sys.exit('--margin: %s' % e)
+    elif rec and rec.get('margin'):
+        p['margin'] = rec['margin']
+    else:
+        default = [8.0, 8.0, 8.0]
+        if axis is not None:
+            default[axis] = 4.0
+            print('The field is along %s: by default the box ends 4 bohr beyond the atoms along %s and 8 bohr along the other axes'
+                  % ('xyz'[axis], 'xyz'[axis]))
+        p['margin'] = ask.ask('Margin around the atoms along x, y, z (%s; one value for all three)' % ask.unit,
+                              ' '.join('%g' % round(ask.show(x), 4) for x in default), margins)
+
+    # the spacing
+    def positive(text):
+        x = ask.length(text)
+        if x <= 0:
+            raise ValueError('the spacing must be positive')
+        return x
+    default = 1.0 if natoms > 100 else 0.5
+    try:
+        if args.spacing:
+            p['spacing'] = positive(args.spacing)
+        elif rec and rec.get('spacing'):
+            p['spacing'] = rec['spacing']
+        else:
+            o, l, n = box_3d(atoms, p['margin'], default)
+            print('Box of %.1f x %.1f x %.1f %s: %d grid points with a spacing of %g %s'
+                  % (ask.show(l[0]), ask.show(l[1]), ask.show(l[2]), ask.unit, n[0] * n[1] * n[2], round(ask.show(default), 4), ask.unit))
+            p['spacing'] = ask.ask('Distance between the grid points (%s)' % ask.unit, round(ask.show(default), 4), positive)
+    except ValueError as e:
+        sys.exit('--spacing: %s' % e)
+    p['origin'], p['lengths'], p['points'] = box_3d(atoms, p['margin'], p['spacing'])
+    npts = p['points'][0] * p['points'][1] * p['points'][2]
+
+    # directory
+    dirname = '3D' + (('_nucleus%d' % p['nucleus']) if p['nucleus'] else '') + (('_' + args.suffix) if args.suffix else '')
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+
+    text = INPUT_3D.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                           openshell='true' if p['openshell'] else 'false',
+                           tropicity='on' if p['tropicity'] else 'off',
+                           bx=B[0], by=B[1], bz=B[2], s=p['spacing'],
+                           ox=p['origin'][0], oy=p['origin'][1], oz=p['origin'][2],
+                           lx=p['lengths'][0], ly=p['lengths'][1], lz=p['lengths'][2])
+    if p['nucleus']:
+        text = nucleus_input(text, p['nucleus'])
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    print('  Box (bohr): x %.3f to %.3f, y %.3f to %.3f, z %.3f to %.3f'
+          % tuple(v for k in range(3) for v in (p['origin'][k], p['origin'][k] + p['lengths'][k])))
+    for l in info:
+        print('  ' + l)
+    # GIMIC's own count, should it differ from the one worked out here
+    for l in info:
+        m = re.search(r'Total number of grid points\s*:\s*(\d+)', l)
+        if m:
+            npts = int(m.group(1))
+    p['grid_points'] = npts
+    # per grid point the three components of the vector and its length, 4 bytes each
+    nfiles = 4 if p['openshell'] else 1
+    print('  jvec.vti will be about %s%s' % (size_string(16.0 * npts),
+                                             ' (and as much for each of the alpha, beta and spin-density files)' if nfiles > 1 else ''))
+    if p['tropicity']:
+        print('  --tropicity: also jvec_dia.vti, jvec_para.vti and jvec_undef.vti (as large as jvec.vti) and tropicity.vti.')
+        print('  Following the streamlines takes much longer than the estimate above, which is for jvec.vti alone')
+    print('  The box and the molecule are in %s/grid.xyz, the molecule for ParaView in %s/mol-bohr.cml (bohr)' % (dirname, dirname))
+
+    p['dirname'] = dirname
+    p['angstrom'] = args.angstrom
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    if args.dry_run:
+        print('Input and settings.json written; not running (--dry-run)')
+        return
+    if not run_gimic(args, ask, p, dirname, result='ls -l *.vti'):
+        return
+    made = sorted(n for n in os.listdir(dirname) if n.endswith('.vti'))
+    if not made:
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC wrote no vti file: see %s/gimic.out' % dirname)
+    for n in made:
+        print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
+    print('In ParaView open %s/jvec.vti and %s/mol-bohr.cml; both are in bohr.' % (dirname, dirname))
+    if p['nucleus']:
+        print('The vectors are the current per unit of alpha^2 m in a.u.; times 96.0468 gives pA per nuclear magneton')
+        print('and bohr^2. The current diverges as 1/r^2 at the nucleus: set the colour range by hand.')
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
+# -------------------------------------------------------------- shielding densities
+
+INPUT_SHIELDING = """# GIMIC input written by gimic-prepare {version} on {date}
+# shielding constants and magnetizability by integration over a molecular
+# grid (numgrid); the integrands as .vtu files for ParaView
+
+calc=cdens
+title="shielding densities"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell=false
+magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]   # only jvec.vtu depends on the field
+
+# the grid of gimic-prepare: gridfile.grd with its weights (grid_w.grd), the
+# number of points of each atom (nelpts.info) and the nuclei (coord.au)
+Grid(file) {{
+    file=gridfile.grd
+}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+    vtu_format={vtu_format}
+}}
+
+Essential {{
+    prop=on
+    acid=off
+    jmod=off
+}}
+
+Properties {{
+    shielding={shielding}
+    magnetizability={magnetizability}{nuclei}{anapole}{rotational}
+}}
+"""
+
+GRID_FILES = ('gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info')
+
+
+def read_mol_basis(fname='MOL'):
+    """the atoms of a MOL file in its order, each a dict with the element,
+    the nuclear charge, the coordinates in bohr, the largest exponent
+    (alpha_max) and the smallest exponent of each angular momentum
+    (alpha_min: {l: exponent}): what numgrid needs for the grid of the atom.
+    A '#' starts a comment, also when it touches the number before it."""
+    def fail(what):
+        sys.exit('%s, line %d: %s' % (fname, n[0], what))
+    with open(fname) as f:
+        lines = f.read().splitlines()
+    n = [0]
+    def line():
+        if n[0] >= len(lines):
+            fail('the file ends in the middle of the basis set')
+        n[0] += 1
+        return lines[n[0] - 1].split('#')[0].split()
+    atoms = []
+    try:
+        for _ in range(3):
+            line()
+        ntypes = int(line()[0])
+        line()
+        for _ in range(ntypes):
+            w = line()
+            charge, nat, nl = int(float(w[0])), int(w[1]), int(w[2])
+            blocks = [int(x) for x in w[3:3 + nl]]
+            if len(blocks) != nl:
+                fail('%d angular momenta announced, %d block counts given' % (nl, len(blocks)))
+            centres = []
+            for _ in range(nat):
+                # "C 1 x y z" or "C1 x y z": the coordinates are the last three fields
+                w = line()
+                centres.append((re.sub(r'\d+$', '', w[0]), float(w[-3]), float(w[-2]), float(w[-1])))
+            alpha_min, alpha_max = {}, 0.0
+            for l, nblocks in enumerate(blocks):
+                for _ in range(nblocks):
+                    w = line()
+                    nprim, ncontr = int(w[0]), int(w[1])
+                    # each primitive: the exponent and ncontr coefficients, which may continue on the next lines
+                    values = []
+                    while len(values) < nprim * (1 + ncontr):
+                        values += [float(x.replace('D', 'E').replace('d', 'e')) for x in line()]
+                    for alpha in values[::1 + ncontr]:
+                        alpha_max = max(alpha_max, alpha)
+                        alpha_min[l] = min(alpha_min.get(l, alpha), alpha)
+            for sym, x, y, z in centres:
+                atoms.append({'element': sym, 'charge': charge, 'xyz': (x, y, z),
+                              'alpha_max': alpha_max, 'alpha_min': dict(alpha_min)})
+    except (ValueError, IndexError):
+        fail('not what a MOL file has here')
+    if not atoms:
+        sys.exit('no atoms found in %s' % fname)
+    return atoms
+
+
+def build_numgrid(batoms, dirname, angular, precision):
+    """the molecular integration grid of numgrid, atom by atom in the order
+    of MOL, in the files GIMIC reads: the points (gridfile.grd), their
+    weights (grid_w.grd), the number of points of each atom (nelpts.info)
+    and the nuclei (coord.au). Returns the number of points of each atom."""
+    try:
+        import numgrid
+    except ImportError:
+        sys.exit('--mode shielding needs numgrid: pip install numgrid\n'
+                 '(where pip finds no ready-made package it compiles numgrid, which needs Rust; the grid can\n'
+                 'then be made on another machine and taken from that run directory with --grid-from DIR)')
+    if not hasattr(numgrid, 'atom_grid'):
+        sys.exit('--mode shielding needs numgrid 2 or later: pip install --upgrade numgrid')
+    hardness = 3
+    charges = [a['charge'] for a in batoms]
+    centres = [a['xyz'] for a in batoms]
+    with open(os.path.join(dirname, 'coord.au'), 'w') as f:
+        for c in centres:
+            f.write(' '.join(map(str, c)) + '\n')
+    counts = []
+    with open(os.path.join(dirname, 'gridfile.grd'), 'w') as fg, \
+            open(os.path.join(dirname, 'grid_w.grd'), 'w') as fw, \
+            open(os.path.join(dirname, 'nelpts.info'), 'w') as fn:
+        for i, a in enumerate(batoms):
+            coordinates, weights = numgrid.atom_grid(a['alpha_min'], a['alpha_max'], precision,
+                                                     angular[0], angular[1], charges, i, centres, hardness)
+            counts.append(len(coordinates))
+            fn.write('%d %d\n' % (i + 1, len(coordinates)))
+            for c, w in zip(coordinates, weights):
+                fg.write(' '.join(map(str, c)) + '\n')
+                fw.write(str(w) + '\n')
+    return counts
+
+
+def copy_grid(src, dirname, batoms, with_mesh):
+    """the grid files of another run directory (--grid-from), after checking
+    that they belong to this molecule. Returns the number of points of each
+    atom and whether the mesh grid.1.ele came along."""
+    for name in GRID_FILES:
+        if not os.path.isfile(os.path.join(src, name)):
+            sys.exit('--grid-from: %s has no %s' % (src, name))
+    with open(os.path.join(src, 'coord.au')) as f:
+        centres = [[float(x) for x in l.split()] for l in f if l.strip()]
+    if len(centres) != len(batoms):
+        sys.exit('--grid-from: the grid in %s is for %d atoms, MOL has %d' % (src, len(centres), len(batoms)))
+    for i, (c, a) in enumerate(zip(centres, batoms), 1):
+        if max(abs(x - y) for x, y in zip(c, a['xyz'])) > 1e-6:
+            sys.exit('--grid-from: atom %d of the grid in %s is not where atom %d of MOL is' % (i, src, i))
+    with open(os.path.join(src, 'nelpts.info')) as f:
+        counts = [int(l.split()[1]) for l in f if l.strip()]
+    if len(counts) != len(batoms):
+        sys.exit('--grid-from: %s/nelpts.info has %d lines for %d atoms' % (src, len(counts), len(batoms)))
+    for name in ('gridfile.grd', 'grid_w.grd'):
+        with open(os.path.join(src, name)) as f:
+            nlines = sum(1 for l in f if l.strip())
+        if nlines != sum(counts):
+            sys.exit('--grid-from: %s/%s has %d points, nelpts.info counts %d' % (src, name, nlines, sum(counts)))
+    for name in GRID_FILES:
+        shutil.copy(os.path.join(src, name), os.path.join(dirname, name))
+    mesh = with_mesh and os.path.isfile(os.path.join(src, 'grid.1.ele'))
+    if mesh:
+        shutil.copy(os.path.join(src, 'grid.1.ele'), os.path.join(dirname, 'grid.1.ele'))
+    return counts, mesh
+
+
+def mesh_report(points, cells, centres, seconds=None):
+    """print what the mesh holds and which grid points it leaves out;
+    cells holds the point numbers from 0. Returns the number of tetrahedra,
+    the number of points left out and their largest distance from the
+    nearest nucleus (bohr)."""
+    import numpy
+    used = numpy.zeros(len(points), dtype=bool)
+    used[cells.ravel()] = True
+    out = points[~used]
+    far = 0.0
+    if len(out):
+        nuclei = numpy.array(centres)
+        d = numpy.full(len(out), numpy.inf)
+        for c in nuclei:
+            d = numpy.minimum(d, numpy.sqrt(((out - c) ** 2).sum(axis=1)))
+        far = float(d.max())
+    print('Mesh: %d tetrahedra from %d points%s' % (len(cells), len(points), ' in %.0f s' % seconds if seconds is not None else ''))
+    if len(out) and far > 1e-3:
+        print('  WARNING: %d points are not part of the mesh, up to %.2g bohr from the nearest nucleus.' % (len(out), far))
+        print('  The pictures may show a gap there. The numbers are not affected: GIMIC integrates all points.')
+    elif len(out):
+        print('  %d points are not part of the mesh (all within %.2g bohr of a nucleus).' % (len(out), far))
+        print('  They are too close together for the triangulation; GIMIC still integrates')
+        print('  them, only the pictures do without them.')
+    else:
+        print('  All points are part of the mesh.')
+    return len(cells), int(len(out)), far
+
+
+def triangulate(dirname, centres):
+    """the tetrahedral mesh of the grid points for the .vtu files, as
+    grid.1.ele: the number of tetrahedra, then for each its number and its
+    four points, counted from 1"""
+    try:
+        import numpy
+        from scipy.spatial import Delaunay
+    except ImportError:
+        sys.exit('the mesh of the .vtu files needs SciPy: pip install scipy\n'
+                 '(or --no-vtu for the shielding constants and the magnetizability alone)')
+    points = numpy.loadtxt(os.path.join(dirname, 'gridfile.grd'), ndmin=2)
+    t0 = time.time()
+    cells = Delaunay(points).simplices
+    seconds = time.time() - t0
+    table = numpy.column_stack((numpy.arange(1, len(cells) + 1), cells + 1))
+    numpy.savetxt(os.path.join(dirname, 'grid.1.ele'), table, fmt='%d', header='%d 4 0' % len(cells), comments='')
+    return mesh_report(points, cells, centres, seconds)
+
+
+def read_mesh(dirname, centres):
+    """the report on a mesh that was copied (--grid-from); None without numpy"""
+    try:
+        import numpy
+    except ImportError:
+        return None
+    points = numpy.loadtxt(os.path.join(dirname, 'gridfile.grd'), ndmin=2)
+    cells = numpy.loadtxt(os.path.join(dirname, 'grid.1.ele'), dtype=int, skiprows=1, ndmin=2)[:, 1:5] - 1
+    if cells.min() < 0 or cells.max() >= len(points):
+        sys.exit('--grid-from: grid.1.ele refers to points the grid does not have')
+    return mesh_report(points, cells, centres)
+
+
+def vtu_size(npoints, ncells, narrays, ncomp, ascii):
+    """size in bytes of a .vtu file with narrays arrays of ncomp components"""
+    if ascii:
+        return npoints * (69 + narrays * (9 + 20 * ncomp)) + ncells * 68 + 1200
+    return narrays * (8 + 4 * ncomp * npoints) + 12 * npoints + 21 * ncells + 1200
+
+
+def read_shieldings(path):
+    """the shieldings (ppm) of each nucleus and the magnetizability from the
+    GIMIC output"""
+    sig, chi, ana, atom, block = {}, {}, {}, None, None
+    with open(path) as f:
+        for l in f:
+            w = l.split()
+            if l.strip() == 'anapole magnetizability in au':
+                block, atom = ana, None
+                ana['tensor'] = []
+            elif block is ana:
+                t = l.strip()
+                if t.startswith('origin (bohr):'):
+                    ana['origin'] = [float(x) for x in w[-3:]]
+                elif t.startswith('a row'):
+                    ana['tensor'].append([float(x) for x in w[-3:]])
+                elif t.startswith('isotropic anapole magnetizability'):
+                    ana['si' if 'au' in ana else 'au'] = float(w[-1])
+                elif t.startswith('positive contribution'):
+                    ana['positive'] = float(w[-1])
+                elif t.startswith('negative contribution'):
+                    ana['negative'] = float(w[-1])
+                elif t.startswith('change with the origin'):
+                    ana['origin_change'] = float(w[-1])
+            elif len(w) == 2 and w[0] == 'atom' and w[1].isdigit() and not l.startswith('atom'):
+                atom = int(w[1])
+                sig[atom] = {}
+                block = sig[atom]
+            elif w and w[0] in ('chi_xx', 'chi_yy', 'chi_zz') and len(w) == 2:
+                chi[w[0]] = float(w[1])
+                block, atom = chi, None
+            elif block is None:
+                continue
+            elif w and w[0] in ('sigma_xx', 'sigma_yy', 'sigma_zz') and len(w) == 2:
+                block[w[0]] = float(w[1])
+            elif l.strip().startswith('shielding constant'):
+                block['constant'] = float(w[-1])
+            elif l.strip().startswith('isotropic magnetizability'):
+                block['si' if 'au' in block else 'au'] = float(w[-1])
+            elif l.strip().startswith('positive contribution'):
+                block['si_positive' if 'si' in block else 'positive'] = float(w[-1])
+            elif l.strip().startswith('negative contribution'):
+                block['si_negative' if 'si' in block else 'negative'] = float(w[-1])
+    return sig, chi, ana
+
+
+def read_couplings(path):
+    """the shielding by reciprocity and the coupling tensors that GIMIC
+    prints for the current induced by a nuclear moment, without the
+    contributions of the atoms"""
+    out, inside, skip = [], False, False
+    with open(path) as f:
+        for l in f:
+            t = l.strip()
+            if t.startswith('Current induced by the magnetic moment of nucleus') and not t.startswith('INFO'):
+                inside = True
+            if not inside:
+                continue
+            if t.startswith('****'):
+                skip = False
+                continue
+            if t.startswith('K atom contributions'):
+                skip = True
+            if t.startswith('***'):
+                break
+            if t.startswith('written ') or t.startswith('not writing'):
+                continue
+            if not skip:
+                out.append(t)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def read_rotational(path):
+    """the rotational g tensor and the spin-rotation tensors as GIMIC prints
+    them, without the contributions of the atoms"""
+    out, inside, skip = [], False, False
+    with open(path) as f:
+        for l in f:
+            t = l.strip()
+            if t == 'rotational properties':
+                inside = True
+            if not inside:
+                continue
+            if t.startswith('****'):
+                skip = False
+                continue
+            if t.startswith('atom contributions'):
+                skip = True
+            if t.startswith('electronic part without'):
+                skip = False
+            if t.startswith('written ') or t.startswith('not writing') or t.startswith('***'):
+                continue
+            if not skip:
+                out.append(t)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def shielding_table(batoms, sig, chi, ana=None):
+    out = []
+    if sig:
+        out.append('Shieldings (ppm)')
+        out.append('%5s %-3s %12s %12s %12s %12s %12s %12s' % ('atom', '', 'sigma_xx', 'sigma_yy', 'sigma_zz', 'constant', 'positive', 'negative'))
+        for k in sorted(sig):
+            s = sig[k]
+            out.append('%5d %-3s %12.4f %12.4f %12.4f %12.4f %12.4f %12.4f'
+                       % (k, batoms[k - 1]['element'], s['sigma_xx'], s['sigma_yy'], s['sigma_zz'],
+                          s['constant'], s['positive'], s['negative']))
+        out.append('  constant = (sigma_xx + sigma_yy + sigma_zz)/3 = positive + negative: the contributions of')
+        out.append('  the grid points where the shielding density is positive and where it is negative')
+    if chi:
+        if out:
+            out.append('')
+        out.append('Magnetizability')
+        out.append('%20s %14s %14s %14s' % ('', 'isotropic', 'positive', 'negative'))
+        out.append('%20s %14.6f %14.6f %14.6f' % ('a.u.', chi['au'], chi['positive'], chi['negative']))
+        out.append('%20s %14.6e %14.6e %14.6e' % ('SI (J/T^2)', chi['si'], chi['si_positive'], chi['si_negative']))
+        out.append('  diagonal (a.u.): chi_xx %.6f  chi_yy %.6f  chi_zz %.6f' % (chi['chi_xx'], chi['chi_yy'], chi['chi_zz']))
+    if ana:
+        if out:
+            out.append('')
+        out.append('Anapole magnetizability (a.u.), origin %.6f %.6f %.6f bohr' % tuple(ana['origin']))
+        out.append('  row: component of the anapole moment, column: direction of the magnetic field')
+        for row in ana['tensor']:
+            out.append('  %14.6f %14.6f %14.6f' % tuple(row))
+        out.append('%20s %14s %14s %14s' % ('', 'isotropic', 'positive', 'negative'))
+        out.append('%20s %14.6f %14.6f %14.6f' % ('a.u.', ana['au'], ana['positive'], ana['negative']))
+        out.append('%20s %14.6e' % ('SI (J T^-2 m)', ana['si']))
+        out.append('  the isotropic value changes by %.2e a.u. when the origin is moved by (1,1,1) bohr;' % ana['origin_change'])
+        out.append('  this should be small compared to the value itself (conservation of the current)')
+    return out
+
+
+def main_shielding(args, ask, rec):
+    """shielding constants, magnetizability and their integrands as .vtu
+    files, on a numgrid grid. Everything about the molecule comes from MOL,
+    so that the atom numbers are those of GIMIC, and nothing is written
+    outside the run directory."""
+    def setting(name, given, default):
+        return given if given is not None else (rec[name] if rec and rec.get(name) is not None else default)
+
+    nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
+    for name in ('MOL',) if nuc_wanted else ('MOL', 'XDENS'):
+        if not os.path.exists(name):
+            sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
+    if args.openshell or (rec and rec.get('openshell')):
+        sys.exit('--mode shielding is not available for open-shell molecules yet')
+    batoms = read_mol_basis()
+    natoms = len(batoms)
+    atoms = [(a['element'],) + a['xyz'] for a in batoms]
+    print('%d atoms from MOL (coordinates in bohr)' % natoms)
+    p = {'mode': 'shielding', 'openshell': False}
+    # the moment of a nucleus instead of the field: the integrals are the
+    # orbital part of the spin-spin couplings with that nucleus
+    p['nucleus'] = nucleus_setting(args, rec, natoms)
+    if p['nucleus']:
+        for opt, given in (('--anapole', args.anapole or args.anapole_origin), ('--rotational-g', args.rotational_g),
+                           ('--spin-rotation', args.spin_rotation), ('--isotope-masses', args.isotope_masses),
+                           ('--no-shielding', args.no_shielding), ('--no-magnetizability', args.no_magnetizability)):
+            if given:
+                sys.exit('%s does not go with --nucleus' % opt)
+        print('Current induced by the magnetic moment of nucleus %d (%s): orbital part of its spin-spin couplings'
+              % (p['nucleus'], batoms[p['nucleus'] - 1]['element']))
+
+    p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
+    p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
+    p['anapole'] = True if args.anapole or args.anapole_origin else setting('anapole', None, False)
+    p['anapole_origin'] = setting('anapole_origin', args.anapole_origin, None)
+    p['rotational_g'] = True if args.rotational_g else setting('rotational_g', None, False)
+    p['spin_rotation'] = True if args.spin_rotation else setting('spin_rotation', None, False)
+    p['isotope_masses'] = setting('isotope_masses', args.isotope_masses, None)
+    p['nuclear_g'] = setting('nuclear_g', args.nuclear_g, None)
+    p['rotational_density'] = setting('rotational_density', args.rotational_density, 'tensor')
+    rotational = p['rotational_g'] or p['spin_rotation']
+    if args.rotational_density and not rotational:
+        sys.exit('--rotational-density needs --rotational-g or --spin-rotation')
+    for name in ('isotope_masses', 'nuclear_g'):
+        if p[name] and not rotational and not (p['nucleus'] and name == 'nuclear_g'):
+            sys.exit('--%s needs --rotational-g or --spin-rotation' % name.replace('_', '-'))
+        if p[name] and len(p[name]) != natoms:
+            sys.exit('--%s: %d numbers for %d atoms (one per atom, 0 for the default)'
+                     % (name.replace('_', '-'), len(p[name]), natoms))
+    if not p['shielding'] and not p['magnetizability'] and not p['anapole'] and not rotational:
+        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute '
+                 '(add --anapole, --rotational-g or --spin-rotation?)')
+
+    # the nuclei
+    def nuclei(text):
+        w = text.replace(',', ' ').split()
+        if len(w) == 1 and w[0].lower() == 'all':
+            return None
+        idx = [int(x) for x in w]
+        if not idx:
+            raise ValueError('atom numbers, or "all"')
+        for i in idx:
+            if not 1 <= i <= natoms:
+                raise ValueError('atom numbers between 1 and %d' % natoms)
+        return sorted(set(idx))
+    p['nuclei'] = None
+    if p['shielding'] or p['spin_rotation']:
+        try:
+            if args.nuclei:
+                p['nuclei'] = nuclei(' '.join(args.nuclei))
+            elif rec and 'nuclei' in rec:
+                p['nuclei'] = rec['nuclei'] and nuclei(' '.join(str(i) for i in rec['nuclei']))
+            else:
+                print('Atoms: ' + '  '.join('%d %s' % (i, a['element']) for i, a in enumerate(batoms, 1)))
+                p['nuclei'] = ask.ask('Nuclei whose %s are computed (atom numbers, or all)'
+                                      % ('couplings with nucleus %d' % p['nucleus'] if p['nucleus']
+                                         else 'shieldings or spin-rotation tensors'), 'all', nuclei)
+        except ValueError as e:
+            sys.exit('--nuclei: %s' % e)
+    chosen = (p['nuclei'] or list(range(1, natoms + 1))) if p['shielding'] else []
+    chosen_nsr = (p['nuclei'] or list(range(1, natoms + 1))) if p['spin_rotation'] else []
+
+    # the .vtu files
+    if args.no_vtu:
+        p['vtu'] = False
+    elif rec and 'vtu' in rec:
+        p['vtu'] = rec['vtu']
+    else:
+        p['vtu'] = ask.ask('Write the .vtu files for ParaView (shielding densities as contours or slices)?', 'y', str).lower() == 'y'
+    p['vtu_format'] = setting('vtu_format', args.vtu_format, 'binary')
+
+    B = choose_field(args, ask, atoms, rec, p) if (args.field or (rec and rec.get('field_spec'))) else None
+    if B is None:
+        p['field_spec'], p['ring'], B = ['0', '0', '-1'], None, [0.0, 0.0, -1.0]
+    p['field'] = B
+
+    # the grid: made here, or that of another run directory (also on a
+    # rerun, as long as that directory is still there)
+    grid_from = args.grid_from and os.path.abspath(args.grid_from)
+    if grid_from and not os.path.isdir(grid_from):
+        sys.exit('--grid-from: %s is not a directory' % args.grid_from)
+    if not grid_from and rec and rec.get('grid_from') and args.angular is None and args.radial_precision is None \
+            and os.path.isdir(rec['grid_from']):
+        grid_from = rec['grid_from']
+    if grid_from and (args.angular is not None or args.radial_precision is not None):
+        sys.exit('--grid-from takes the grid as it is: --angular and --radial-precision do not go with it')
+    p['grid_from'] = grid_from or None
+    if grid_from:
+        # what the grid was made with, as far as that run recorded it
+        made = {}
+        try:
+            with open(os.path.join(grid_from, 'settings.json')) as f:
+                made = json.load(f)
+        except (OSError, ValueError):
+            pass
+        p['angular'], p['radial_precision'] = made.get('angular'), made.get('radial_precision')
+    else:
+        p['angular'] = setting('angular', args.angular, [86, 302])
+        p['radial_precision'] = setting('radial_precision', args.radial_precision, 1.0e-12)
+        if p['angular'][0] > p['angular'][1] or p['angular'][0] < 1:
+            sys.exit('--angular: the fewest and the most angular points per shell, MIN not above MAX')
+        if p['radial_precision'] <= 0:
+            sys.exit('--radial-precision must be positive')
+
+    # directory
+    dirname = (('coupling_%d' % p['nucleus']) if p['nucleus'] else 'shielding') + (('_' + args.suffix) if args.suffix else '')
+    if grid_from and os.path.abspath(dirname) == grid_from:
+        sys.exit('--grid-from: %s is the directory of this run; give it another name with --suffix' % dirname)
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+
+    # the grid
+    mesh = None
+    if grid_from:
+        counts, copied = copy_grid(grid_from, dirname, batoms, p['vtu'])
+        print('Grid taken from %s%s' % (grid_from, ' with its mesh' if copied else ''))
+        if copied:
+            mesh = read_mesh(dirname, [a['xyz'] for a in batoms])
+    else:
+        t0 = time.time()
+        counts = build_numgrid(batoms, dirname, p['angular'], p['radial_precision'])
+        print('Grid (numgrid, %d to %d angular points per shell, radial precision %g) in %.0f s:'
+              % (p['angular'][0], p['angular'][1], p['radial_precision'], time.time() - t0))
+    for i, (a, c) in enumerate(zip(batoms, counts), 1):
+        print('  atom %3d %-2s %8d points' % (i, a['element'], c))
+    npts = sum(counts)
+    print('  %d points in total' % npts)
+    p['grid_points'] = npts
+    p['points_per_atom'] = counts
+    if p['vtu'] and not os.path.isfile(os.path.join(dirname, 'grid.1.ele')):
+        mesh = triangulate(dirname, [a['xyz'] for a in batoms])
+    if mesh:
+        p['mesh_tetrahedra'], p['mesh_points_left_out'], p['mesh_left_out_max_distance'] = mesh
+
+    text = INPUT_SHIELDING.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                                  bx=B[0], by=B[1], bz=B[2], vtu_format=p['vtu_format'],
+                                  shielding='on' if p['shielding'] else 'off',
+                                  magnetizability='on' if p['magnetizability'] else 'off',
+                                  nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '',
+                                  anapole=('\n    anapole=on' + ('\n    anapole_origin=[%s]' % ', '.join(repr(float(x)) for x in p['anapole_origin'])
+                                                                 if p['anapole_origin'] else '')) if p['anapole'] else '',
+                                  rotational=''.join(['\n    rotational_g=on' if p['rotational_g'] else '',
+                                                      '\n    spin_rotation=on' if p['spin_rotation'] else ''] +
+                                                     ['\n    %s=[%s]' % (name, ', '.join(repr(float(x)) for x in p[name]))
+                                                      for name in ('isotope_masses', 'nuclear_g') if p[name]] +
+                                                     ['\n    rotational_density=electronic'
+                                                      if rotational and p['rotational_density'] == 'electronic' else '']))
+    if p['nucleus']:
+        text = nucleus_input(text, p['nucleus'])
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    for l in info:
+        print('  ' + l)
+    print('  The run time depends on the number of grid points and hardly on the number of nuclei chosen:')
+    print('  it goes into the current density on the grid, which all nuclei share.')
+    if p['vtu'] and p['nucleus']:
+        ncells = p.get('mesh_tetrahedra')
+        if ncells is None:
+            with open(os.path.join(dirname, 'grid.1.ele')) as f:
+                ncells = int(f.readline().split()[0])
+        ascii = p['vtu_format'] == 'ascii'
+        partners = [k for k in chosen if k != p['nucleus']]
+        print('  .vtu files (%s): %d ssc_<N>_%d.vtu, about %s each, and jvec.vtu'
+              % (p['vtu_format'], len(partners), p['nucleus'], size_string(vtu_size(npts, ncells, 4, 1, ascii))))
+    elif p['vtu']:
+        ncells = p.get('mesh_tetrahedra')
+        if ncells is None:          # a copied mesh that could not be read without numpy
+            with open(os.path.join(dirname, 'grid.1.ele')) as f:
+                ncells = int(f.readline().split()[0])
+        ascii = p['vtu_format'] == 'ascii'
+        one = vtu_size(npts, ncells, 3, 1, ascii)
+        files = ['sigma_%d.vtu' % k for k in chosen] + (['intchi.vtu'] if p['magnetizability'] else [])
+        total = one * len(files) + vtu_size(npts, ncells, 1, 3, ascii)
+        if p['anapole']:
+            total += vtu_size(npts, ncells, 4, 1, ascii)
+        print('  .vtu files (%s): %s%s and jvec.vtu, about %s each, %s in all'
+              % (p['vtu_format'], '%d sigma_<N>.vtu' % len(chosen) if chosen else '',
+                 (', ' if chosen else '') + 'intchi.vtu' if p['magnetizability'] else '',
+                 size_string(one), size_string(total)))
+        if p['anapole']:
+            print('  and anapole.vtu, about %s' % size_string(vtu_size(npts, ncells, 4, 1, ascii)))
+        nrot = (1 if p['rotational_g'] else 0) + (len(chosen_nsr) if p['spin_rotation'] else 0)
+        if nrot:
+            print('  and %s%s, about %s each' % ('rotg.vtu' if p['rotational_g'] else '',
+                                                (', ' if p['rotational_g'] else '') + '%d nsr_<N>.vtu' % len(chosen_nsr)
+                                                if p['spin_rotation'] else '',
+                                                size_string(vtu_size(npts, ncells, 4, 1, ascii))))
+    else:
+        print('  No mesh (--no-vtu): GIMIC writes no .vtu files')
+
+    p['dirname'] = dirname
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    if args.dry_run:
+        print('Grid, input and settings.json written; not running (--dry-run)')
+        return
+    if p['nucleus']:
+        if not run_gimic(args, ask, p, dirname,
+                         result='grep -E "spin-spin coupling|isotropic|shielding constant" gimic.out; ls -l *.vtu 2>/dev/null'):
+            return
+        table = read_couplings(os.path.join(dirname, 'gimic.out'))
+        partners = [k for k in chosen if k != p['nucleus']]
+        if sum(1 for l in table if l.startswith('spin-spin coupling')) != len(partners) or \
+                not any(l.startswith('shielding constant') for l in table):
+            with open(os.path.join(dirname, 'gimic.out')) as f:
+                sys.stdout.write(''.join(f.readlines()[-15:]))
+            sys.exit('GIMIC did not print the couplings: see %s/gimic.out' % dirname)
+        print('\n' + '\n'.join(table))
+        with open(os.path.join(dirname, 'couplings.txt'), 'w') as f:
+            f.write('\n'.join(table) + '\n')
+        print('\nTable written to %s/couplings.txt; the contributions of each atom are in %s/gimic.out' % (dirname, dirname))
+        made = sorted(n for n in os.listdir(dirname) if n.endswith('.vtu'))
+        for n in made:
+            print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
+        if made:
+            print('In ParaView open %s/ssc_<N>_%d.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are ssc_xx,'
+                  % (dirname, p['nucleus'], dirname))
+            print('ssc_yy, ssc_zz and their mean ssc: the density of the reduced coupling, 10^19 T^2 J^-1 per bohr^3.')
+            print('It diverges at both nuclei: set the colour range by hand.')
+        elif p['vtu']:
+            sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
+        print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+        return
+    if not run_gimic(args, ask, p, dirname,
+                     result='grep -E "^ atom  |shielding constant|isotropic magnetizability|isotropic anapole" gimic.out; ls -l *.vtu 2>/dev/null'):
+        return
+    sig, chi, ana = read_shieldings(os.path.join(dirname, 'gimic.out'))
+    if (p['shielding'] and sorted(sig) != chosen) or (p['magnetizability'] and 'si' not in chi) \
+            or (p['anapole'] and ('si' not in ana or len(ana.get('tensor', [])) != 3)):
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC did not print the properties: see %s/gimic.out' % dirname)
+    table = shielding_table(batoms, sig, chi, ana)
+    if rotational:
+        rot = read_rotational(os.path.join(dirname, 'gimic.out'))
+        if (p['rotational_g'] and not any(l.startswith('g row') for l in rot)) or \
+                (p['spin_rotation'] and not any(l.startswith('spin-rotation tensor of atom') for l in rot)):
+            sys.exit('GIMIC did not print the rotational properties: see %s/gimic.out' % dirname)
+        table += ([''] if table else []) + rot
+    print('\n' + '\n'.join(table))
+    with open(os.path.join(dirname, 'shieldings.txt'), 'w') as f:
+        f.write('\n'.join(table) + '\n')
+    print('\nTable written to %s/shieldings.txt; the contributions of each atom are in %s/gimic.out' % (dirname, dirname))
+    made = sorted(n for n in os.listdir(dirname) if n.endswith('.vtu'))
+    for n in made:
+        print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
+    if made:
+        if chosen:
+            print('In ParaView open %s/sigma_<N>.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are sigma_xx,' % (dirname, dirname))
+            print('sigma_yy and sigma_zz (ppm per bohr^3); the shielding density is their sum divided by 3.')
+        else:
+            print('In ParaView open the .vtu files and %s/mol-bohr.cml; both are in bohr.' % dirname)
+        if p['anapole']:
+            print('%s/anapole.vtu has the arrays anapole (density of the isotropic anapole magnetizability) and' % dirname)
+            print('anapole_xx, anapole_yy, anapole_zz (densities of the diagonal elements), in a.u. per bohr^3.')
+        if rotational and p['rotational_density'] == 'electronic':
+            print('%s/rotg.vtu and nsr_<N>.vtu have the densities of xi - xi_dia(centre of mass) in a.u. and of' % dirname)
+            print('sigma - sigma_dia(nucleus) in ppm, per bohr^3: the diagonal elements in the principal axes of')
+            print('inertia (xi_p_aa, ..., sigma_p_aa, ...) and their mean (xi_p, sigma_p).')
+        elif rotational:
+            print('%s/rotg.vtu and nsr_<N>.vtu have the densities of the electronic part of the rotational g tensor' % dirname)
+            print('and of the spin-rotation tensors (kHz per bohr^3): the diagonal elements in the principal axes of')
+            print('inertia (rotg_aa, ..., nsr_aa, ...) and their mean (rotg, nsr).')
+    elif p['vtu']:
+        sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
+# -------------------------------------------------------------- main
+
+def parse_args():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'shielding'], default=None,
+                    help='slices along the width (current), the height (vertical), both (squares), or no slices (integral); '
+                         '3d: the current density in a box around the molecule (jvec.vti for ParaView)')
+    ap.add_argument('--bond', nargs=2, type=int, metavar=('A1', 'A2'), help='the two atoms of the bond (1-based)')
+    ap.add_argument('--ring', nargs='+', type=int, metavar='ATOM',
+                    help='atoms whose centroid is the start of the integration and the reference centre')
+    ap.add_argument('--in', dest='inn', type=str, metavar='X', help='start of the integration: distance from the bond towards the ring (default: the ring centroid)')
+    ap.add_argument('--out', type=str, metavar='X', help='end of the integration beyond the bond [8]')
+    ap.add_argument('--up', type=str, metavar='X', help='extent of the plane along the field [8]')
+    ap.add_argument('--down', type=str, metavar='X', help='extent of the plane against the field [8]')
+    ap.add_argument('--distance', type=str, metavar='X', help='position of the plane along the bond from atom A1 [midpoint]')
+    ap.add_argument('--slice', type=str, metavar='X', help='slice thickness [0.02; squares 0.25]')
+    ap.add_argument('--spacing', type=str, metavar='X', help='grid spacing along the height [from the slice thickness]; '
+                                                             '3d: distance between the grid points [0.5; 1 above 100 atoms]')
+    ap.add_argument('--field', nargs='+', metavar='B', help='magnetic field: three components, "ring" (normal of the ring plane) or "X" (magnet_axis=X) [0 0 -1]; '
+                                                            '3d: three components, "molecule" (normal of the mean plane of all atoms) or "ring"')
+    ap.add_argument('--margin', nargs='+', type=str, metavar='X',
+                    help='3d: space between the outermost atoms and the faces of the box, one value or three (x y z) '
+                         '[8, and 4 along the field when it is along x, y or z]')
+    ap.add_argument('--fixpoint', type=int, metavar='ATOM', help='use this atom as reference centre instead of the ring centroid')
+    ap.add_argument('--fixcoord', nargs=3, type=float, metavar='C', help='reference centre as coordinates (bohr, or Angstrom with --angstrom)')
+    ap.add_argument('--rotation', nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar='DEG', help='rotate the plane (Euler angles, degrees)')
+    ap.add_argument('--rotation-origin', nargs=3, type=float, metavar='C', help='origin of the rotation [bond midpoint]')
+    ap.add_argument('--nuclei', nargs='+', metavar='N', help='shielding: the nuclei whose shieldings are computed (atom numbers as in MOL) [all]')
+    ap.add_argument('--no-shielding', action='store_true', help='shielding: do not compute the shieldings')
+    ap.add_argument('--no-magnetizability', action='store_true', help='shielding: do not compute the magnetizability')
+    ap.add_argument('--rotational-g', action='store_true',
+                    help='shielding: also compute the rotational g tensor (rotg.vtu)')
+    ap.add_argument('--spin-rotation', action='store_true',
+                    help='shielding: also compute the nuclear spin-rotation tensors of the chosen nuclei (nsr_<N>.vtu)')
+    ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
+                    help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
+    ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',
+                    help='rotational properties, --nucleus: nuclear g factor of each atom, 0 for the default NMR isotope')
+    ap.add_argument('--rotational-density', choices=['tensor', 'electronic'],
+                    help='rotational properties: densities of g and M (tensor), or of xi - xi_dia and '
+                         'sigma - sigma_dia without the inertia tensor and nuclear factors (electronic) [tensor]')
+    ap.add_argument('--nucleus', type=int, metavar='K',
+                    help='3d, shielding: the current induced by the magnetic moment of nucleus K instead of by a field '
+                         '(needs XDENS_NUC from pyscf2gimic.py --nuclei); with --mode shielding the integrals are the '
+                         'orbital part (DSO + PSO) of the spin-spin couplings of K with the --nuclei')
+    ap.add_argument('--anapole', action='store_true', help='shielding: also compute the anapole magnetizability (anapole.vtu)')
+    ap.add_argument('--anapole-origin', nargs=3, type=float, metavar='C',
+                    help='shielding: origin for the anapole magnetizability in bohr [centre of the nuclei]; implies --anapole')
+    ap.add_argument('--no-vtu', action='store_true', help='shielding: no mesh, so that GIMIC writes no .vtu files')
+    ap.add_argument('--vtu-format', choices=['binary', 'ascii'], help='shielding: format of the .vtu files [binary]')
+    ap.add_argument('--angular', nargs=2, type=int, metavar=('MIN', 'MAX'), help='shielding: fewest and most angular grid points per shell [86 302]')
+    ap.add_argument('--radial-precision', type=float, metavar='X', help='shielding: radial precision of the grid [1e-12]')
+    ap.add_argument('--grid-from', metavar='DIR', help='shielding: take the grid (and its mesh, if there) from this run directory instead of making it')
+    ap.add_argument('--openshell', action='store_true', help='open-shell density')
+    ap.add_argument('--tropicity', action='store_true',
+                    help='also split the current into its diatropic and paratropic parts by following the streamline '
+                         'through every grid point (tropicity_profile.dat; 3d: jvec_dia.vti, jvec_para.vti, '
+                         'jvec_undef.vti and tropicity.vti); much slower, closed-shell only')
+    ap.add_argument('--suffix', default='', help='suffix for the directory name')
+    ap.add_argument('--threads', type=int, help='OpenMP threads [all cores]')
+    ap.add_argument('--slurm', action='store_true', help='write a SLURM job script instead of running')
+    ap.add_argument('--submit', action='store_true', help='with --slurm: submit it')
+    ap.add_argument('--time', type=int, default=12, metavar='H', help='SLURM time limit in hours [12]')
+    ap.add_argument('--slurm-header', metavar='FILE', help='file with the #SBATCH lines and module loads')
+    ap.add_argument('--angstrom', action='store_true', help='lengths are given and shown in Angstrom')
+    ap.add_argument('--yes', '-y', action='store_true', help='accept all defaults, ask nothing')
+    ap.add_argument('--dry-run', action='store_true', help='write the input and show the dry run, do not run')
+    ap.add_argument('--no-plot', action='store_true', help='do not plot')
+    ap.add_argument('--rerun', metavar='FILE', help='take all settings from the profile.json (3d: settings.json) of a previous run')
+    ap.add_argument('--plot', metavar='DIR', help='only plot the results in DIR')
+    ap.add_argument('--compare', nargs='+', metavar='DIR', help='with --plot: compare with these profiles (compare_net and compare_contributions figures)')
+    ap.add_argument('--zero', choices=['start', 'origin', 'bond'], default='start', help='x = 0 of the plot [start]')
+    ap.add_argument('--mark', '--lines', dest='mark', nargs='+', metavar='"ATOMS"',
+                    help='mark these atoms, or the centroid of a quoted group of atoms, along the profile (e.g. --mark 7 "9 10 11")')
+    ap.add_argument('--no-atom-marks', action='store_true', help='do not mark the atoms the plane passes through')
+    ap.add_argument('--yrange', nargs=2, type=float, metavar=('MIN', 'MAX'), help='y range of the plot')
+    ap.add_argument('--overwrite', action='store_true', help='overwrite an existing directory without asking')
+    ap.add_argument('--jvec', metavar='FILE', help='jvec.vti of a 3D calculation of the molecule, for the ParaView script [3D/jvec.vti, if there]')
+    return ap.parse_args()
+
+
+def marks_along(atoms, specs, record):
+    """(label, position along the profile from its start) for atoms or quoted groups"""
+    marks = []
+    M = record['bond_midpoint']
+    in_dir = record['in_direction']
+    for spec in specs or []:
+        idx = [int(x) for x in str(spec).replace(',', ' ').split()]
+        if not idx:
+            continue
+        c = centroid(atoms, idx)
+        along = record['in'] - dot(vec(M, c), in_dir)
+        label = '%s%d' % (atoms[idx[0] - 1][0], idx[0]) if len(idx) == 1 else 'atoms ' + ' '.join(str(i) for i in idx)
+        marks.append((label, along))
+    return marks
+
+
+def centroid_distance(atoms, idx, point):
+    c = centroid(atoms, idx)
+    return norm(vec(c, point)), c
+
+
+def main():
+    args = parse_args()
+
+    if args.plot:
+        with open(os.path.join(args.plot, 'profile.json')) as f:
+            record = json.load(f)
+        if args.mark:
+            atoms = load_geometry()
+            record['marks'] = marks_along(atoms, args.mark, record)
+        if args.no_atom_marks:
+            record['no_atom_marks'] = True
+        files = plot(args.plot, record, args.zero, record.get('marks'), args.yrange, args.angstrom, args.compare)
+        for f in files:
+            print('written %s' % f)
+        pv = write_paraview_script(args.plot, record, args.jvec)
+        if pv:
+            print('ParaView script: %s (paraview --script=%s)' % (pv, pv))
+        return
+
+    ask = Asker(args.yes, args.angstrom)
+    rec = None
+    if args.rerun:
+        with open(args.rerun) as f:
+            rec = json.load(f)
+    if (args.mode or (rec and rec['mode'])) == 'shielding':
+        return main_shielding(args, ask, rec)
+
+    mode = args.mode or (rec and rec['mode']) or 'current'
+    nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
+    if nuc_wanted and mode != '3d':
+        sys.exit('--nucleus goes with --mode 3d and --mode shielding only')
+    atoms = load_geometry(need_xdens=not nuc_wanted)
+    natoms = len(atoms)
+    print('%d atoms (coordinates in bohr)' % natoms)
+
+    def atom_index(text):
+        i = int(text)
+        if not 1 <= i <= natoms:
+            raise ValueError('atom index between 1 and %d' % natoms)
+        return i
+
+    mode = args.mode or (rec and rec['mode']) or 'current'
+    if mode == '3d':
+        return main_3d(args, ask, atoms, rec)
+    p = {'mode': mode, 'openshell': args.openshell or bool(rec and rec.get('openshell')),
+         'tropicity': args.tropicity or bool(rec and rec.get('tropicity'))}
+
+    # the bond
+    if args.bond:
+        a1, a2 = args.bond
+    elif rec:
+        a1, a2 = rec['bond']
+    else:
+        a1 = ask.ask('Atom 1 of the bond', 1, atom_index)
+        a2 = ask.ask('Atom 2 of the bond', 2, atom_index)
+    for a in (a1, a2):
+        if not 1 <= a <= natoms:
+            sys.exit('atom index %d out of range (1..%d)' % (a, natoms))
+    p['bond'] = [a1, a2]
+    bonded, blen, rsum = is_bond(atoms, a1, a2)
+    p['is_bond'] = bonded
+    if bonded:
+        print('Bond: %s -- %s (%.3f bohr)' % (atom_label(atoms, a1), atom_label(atoms, a2), blen))
+    else:
+        print('Reference points: %s -- %s, %.3f bohr apart, more than a bond (covalent radii sum %.2f bohr):'
+              % (atom_label(atoms, a1), atom_label(atoms, a2), blen, rsum))
+        print('  the plane is perpendicular to their connection line; check the dry run where it crosses the molecule')
+    A1 = list(atoms[a1 - 1][1:]); A2 = list(atoms[a2 - 1][1:])
+    d = vec(A1, A2)
+    length = norm(d)
+    dhat = unit(d)
+
+    # distance along the bond
+    if args.distance:
+        p['distance'] = ask.length(args.distance)
+    elif rec and not args.bond:
+        p['distance'] = rec['distance']
+    else:
+        p['distance'] = ask.ask('Position of the plane along the bond from atom %d (%s)' % (a1, ask.unit),
+                                round(ask.show(0.5 * length), 4), ask.length)
+    M = [A1[k] + p['distance'] * dhat[k] for k in range(3)]
+    p['bond_midpoint'] = M
+
+    # the start of the integration: the ring, or a value
+    ring = args.ring or (rec and rec.get('ring'))
+    inn = None
+    if args.inn:
+        inn = ask.length(args.inn)
+    elif rec and rec.get('in') is not None and not args.ring:
+        inn = rec['in']
+    if ring is None and inn is None:
+        kind, val = ask.ask('Start of the integration: atoms of the ring (indices) or a distance from the bond (%s)' % ask.unit,
+                            '1 2 3 4 5 6', ask.atoms_or_length)
+        if kind == 'atoms':
+            ring = val
+        else:
+            inn = val
+    if ring:
+        for a in ring:
+            if not 1 <= a <= natoms:
+                sys.exit('ring atom %d out of range' % a)
+        dist, C = centroid_distance(atoms, ring, M)
+        print('Ring: ' + ', '.join('%s%d' % (atoms[i - 1][0], i) for i in ring))
+        print('Centroid (%.3f, %.3f, %.3f), %.4f %s from the plane' % (C[0], C[1], C[2], ask.show(dist), ask.unit))
+        if inn is None:
+            inn = ask.ask('Start of the integration (%s), a little more than the centroid distance shows the vortex origin' % ask.unit,
+                          round(ask.show(dist), 4), ask.length)
+    p['ring'] = ring
+    p['in'] = inn
+
+    # the other extents
+    def extent(name, key, default):
+        if getattr(args, key):
+            return ask.length(getattr(args, key))
+        if rec and key in rec:
+            return rec[key]
+        return ask.ask('%s (%s)' % (name, ask.unit), round(ask.show(default), 4), ask.length)
+    p['out'] = extent('End of the integration beyond the bond', 'out', 8.0)
+    p['up'] = extent('Extent of the plane along the field', 'up', 8.0)
+    p['down'] = extent('Extent of the plane against the field', 'down', 8.0)
+
+    # slices
+    if mode != 'integral':
+        default_slice = 0.25 if mode == 'squares' else 0.02
+        if args.slice:
+            p['slice'] = ask.length(args.slice)
+        elif rec and rec.get('slice'):
+            p['slice'] = rec['slice']
+        else:
+            p['slice'] = ask.ask('Slice thickness (%s)' % ask.unit, round(ask.show(default_slice), 4), ask.length)
+    else:
+        p['slice'] = 0.0
+    # grid spacing along the axes that are not sliced (the old scripts' rule: 0.025 per 0.02 of slice)
+    f = (p['slice'] or 0.02) / 0.02
+    default_spacing = round(0.025 * f, 4)
+    if args.spacing:
+        p['spacing'] = ask.length(args.spacing)
+    elif rec and rec.get('spacing'):
+        p['spacing'] = rec['spacing']
+    else:
+        p['spacing'] = ask.ask('Grid spacing along the height (%s)' % ask.unit, round(ask.show(default_spacing), 4), ask.length) \
+            if mode in ('current', 'integral') else default_spacing
+    p['spacing_w'] = 0.01 * f if mode != 'integral' else 0.01
+
+    # whole slices: the far end is extended by GIMIC; say so now
+    if p['slice'] > 0:
+        for name, start, end, sliced in (('out', p['in'], p['out'], mode in ('current', 'squares')),
+                                        ('up', p['down'], p['up'], mode in ('vertical', 'squares'))):
+            if not sliced:
+                continue
+            n = int((start + end) / p['slice'] - 1e-9)
+            if n * p['slice'] < start + end - 1e-9:
+                n += 1
+            new_end = n * p['slice'] - start
+            if new_end - end > 1e-6:
+                print('NOTE: %s = %.4f %s is not a whole number of slices from the start; GIMIC will extend the plane to %s = %.4f %s (%d slices of %.4f %s)'
+                      % (name, ask.show(end), ask.unit, name, ask.show(new_end), ask.unit, n, ask.show(p['slice']), ask.unit))
+
+    # the field
+    field = args.field or (rec and rec.get('field_spec'))
+    if not field:
+        default = 'ring' if ring else '0 0 -1'
+        field = ask.ask('Magnetic field: three components, "ring" for the normal of the ring plane, or "X"', default, str).split()
+    p['field_spec'] = field
+    if len(field) == 1 and field[0].lower() == 'ring':
+        if not ring:
+            sys.exit('--field ring needs the ring atoms')
+        n = plane_normal(atoms, ring)
+        if n is None:
+            sys.exit('the ring atoms do not define a plane')
+        p['field'] = n
+        print('Field: normal of the ring plane (%.4f, %.4f, %.4f)' % tuple(n))
+    elif len(field) == 1 and field[0] == 'X':
+        p['field'] = 'X'
+    else:
+        if len(field) != 3:
+            sys.exit('--field needs three components, "ring" or "X"')
+        p['field'] = unit_field([float(x) for x in field])
+
+    # reference centre: the ring centroid, an atom, coordinates, or a point on the inner side
+    B = p['field'] if p['field'] != 'X' else [0.0, 0.0, -1.0]
+    if args.fixcoord:
+        p['towards'] = [ask.to_bohr(x) for x in args.fixcoord]
+    elif args.fixpoint:
+        p['towards'] = list(atoms[args.fixpoint - 1][1:])
+    elif ring:
+        p['towards'] = C
+    else:
+        u = cross(B, d)
+        if norm(u) < 1e-8:
+            sys.exit('the field is parallel to the bond: give --fixpoint or --fixcoord')
+        u = unit(u)
+        p['towards'] = [M[k] + u[k] for k in range(3)]
+        print('No ring given: the integration starts on the side of the bond given by the atom order (B x bond)')
+    # direction from the bond midpoint towards the start of the integration (for the plots)
+    p['in_direction'] = unit(vec(M, p['towards'])) if norm(vec(M, p['towards'])) > 1e-8 else [0.0, 0.0, 0.0]
+    p['rotation'] = args.rotation if args.rotation else (rec and rec.get('rotation')) or [0.0, 0.0, 0.0]
+    p['rotation_origin'] = [ask.to_bohr(x) for x in args.rotation_origin] if args.rotation_origin else (rec and rec.get('rotation_origin'))
+
+    # atoms the plane passes through (within 0.6 bohr of it), with their
+    # position along the profile from its start: what the profile crosses
+    in_dir = p['in_direction']
+    crossed = []
+    for i, (sym, x, y, z) in enumerate(atoms, 1):
+        r = vec(M, [x, y, z])
+        off = dot(r, dhat)                 # distance from the plane
+        if abs(off) <= 0.6:
+            along = p['in'] - dot(r, in_dir)   # from the start of the integration
+            if -0.5 <= along <= p['in'] + p['out'] + 0.5:
+                crossed.append(('%s%d' % (sym, i), along, off))
+    p['atoms_in_plane'] = crossed
+    if crossed:
+        print('The plane passes through: ' + ', '.join('%s (%.2f bohr from the start, %.2f off the plane)' % c for c in crossed))
+
+    # directory
+    suffix = ('_' + args.suffix) if args.suffix else ''
+    dirname = '%s_profile_%d.%d%s' % (mode, a1, a2, suffix) if mode != 'integral' else 'bond_int_%d.%d%s' % (a1, a2, suffix)
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))     # the molecule for the ParaView script
+
+    # input, dry run
+    write_input(p, dirname)
+    rc, info, full = gimic_dryrun(dirname)
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    for l in info:
+        print('  ' + l)
+    corners = plane_corners(dirname)
+    if corners:
+        print('  Plane corners (bohr): ' + '; '.join('(%.2f, %.2f, %.2f)' % tuple(c) for c in corners))
+    print('  The plane and the molecule are in %s/grid.xyz (corners X, field Be)' % dirname)
+
+    p['marks'] = marks_along(atoms, args.mark, p) if args.mark else (rec and rec.get('marks')) or []
+    p['no_atom_marks'] = bool(args.no_atom_marks)
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    p['dirname'] = dirname
+    p['angstrom'] = args.angstrom
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'profile.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    if args.dry_run:
+        print('Input and profile.json written; not running (--dry-run)')
+        return
+
+    if not run_gimic(args, ask, p, dirname):
+        return
+    with open(os.path.join(dirname, 'gimic.out')) as f:
+        for line in f:
+            if 'Induced current (nA/T)' in line or 'Positive contribution' in line or 'Negative contribution' in line:
+                print(line.rstrip())
+    show_analysis(dirname)
+    if not args.no_plot and mode != 'integral':
+        for f in plot(dirname, p, args.zero, p['marks'], args.yrange, args.angstrom):
+            print('written %s' % f)
+    pv = write_paraview_script(dirname, p, args.jvec)
+    if pv:
+        print('ParaView script: %s (paraview --script=%s); it adds the current density of 3D/jvec.vti'
+              ' (gimic-prepare --mode 3d) or of the file given with --jvec' % (pv, pv))
+    print('Settings recorded in %s/profile.json (rerun with --rerun, replot with --plot %s)' % (dirname, dirname))
+
+
+if __name__ == '__main__':
+    main()
