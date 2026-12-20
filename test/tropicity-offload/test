@@ -35,6 +35,9 @@ def run(name, mode, block=None, change=()):
         f.write(text)
     env = dict(os.environ, GIMIC_OFFLOAD=mode)
     env.pop('GIMIC_OFFLOAD_BLOCK', None)
+    # The host kernels start a parallel region for every small step of the work.
+    # With a thread per core of a large, busy node they mostly wait for each other.
+    env['OMP_NUM_THREADS'] = str(min(4, int((env.get('OMP_NUM_THREADS') or '4').split(',')[0])))
     if block:
         env['GIMIC_OFFLOAD_BLOCK'] = str(block)
     with open(os.path.join(d, 'gimic.out'), 'w') as out:
