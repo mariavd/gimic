@@ -25,6 +25,8 @@ module bfeval_class
         real(DP), dimension(:,:), pointer :: dr
         real(DP), dimension(:,:), pointer :: sdr
         integer(I4) :: ptn
+        ! the unscreened contractions of one atom, see filter_screened
+        integer(I4), dimension(:), allocatable :: posvec
     end type
 
     private
@@ -34,6 +36,19 @@ contains
     subroutine new_bfeval(this, mol)
         type(bfeval_t) :: this
         type(molecule_t), target :: mol
+
+        integer(I4) :: i, maxctr
+        type(atom_t), pointer :: atom
+        type(basis_t), pointer :: basis
+
+        ! room for the contractions of the atom with the most of them
+        maxctr=1
+        do i=1,get_natoms(mol)
+            call get_atom(mol, i, atom)
+            call get_basis(atom, basis)
+            maxctr=max(maxctr, get_nctr(basis))
+        end do
+        allocate(this%posvec(maxctr))
 
         allocate(this%bf(get_ncgto(mol)))
         allocate(this%dbop(3,get_natoms(mol)))
@@ -54,6 +69,7 @@ contains
         deallocate(this%dbop)
         deallocate(this%d2)
         deallocate(this%dr)
+        deallocate(this%posvec)
         if (settings%use_spherical) deallocate(this%sdr)
         if (settings%use_spherical) deallocate(this%sbf)
     end subroutine
@@ -84,7 +100,6 @@ contains
         real(DP), dimension(3), intent(in) :: r
         real(DP), dimension(:), pointer :: ans
 
-        integer(I4), dimension(99) :: posvec
         integer(I4) :: idx2
 
         integer(I4) :: i, j, k, natoms, nctr, idx
@@ -97,7 +112,6 @@ contains
 
         idx=1
         idx2=0
-        posvec=0
         this%bf=0.d0
         if (settings%use_spherical) this%sbf=0.d0
         do i=1,natoms
@@ -105,9 +119,9 @@ contains
             call get_coord(atom, coord)
             call get_basis(atom, basis)
             rr=r-coord
-            call filter_screened(basis, rr, posvec, nctr)
+            call filter_screened(basis, rr, this%posvec, nctr)
             do k=1,nctr
-                j=posvec(k)
+                j=this%posvec(k)
                 call get_contraction(atom, j, ctr)
                 idx=idx2+get_ctridx(basis, j)
                 call cgto(rr, ctr, this%bf(idx:))
@@ -129,7 +143,6 @@ contains
         real(DP), dimension(:), pointer :: ans
         real(DP), dimension(:,:), pointer :: drv
 
-        integer(I4), dimension(99) :: posvec
         integer(I4) :: idx2
 
         integer(I4) :: i, j, k, natoms, nctr, idx, axis
@@ -148,9 +161,9 @@ contains
             call get_coord(atom, coord)
             call get_basis(atom, basis)
             rr=r-coord
-            call filter_screened(basis, rr, posvec, nctr)
+            call filter_screened(basis, rr, this%posvec, nctr)
             do k=1,nctr
-                j=posvec(k)
+                j=this%posvec(k)
                 call get_contraction(atom, j, ctr)
                 idx=idx2+get_ctridx(basis, j)
                 call cgto_dr(rr, ctr, this%bf(idx:), this%dr(idx:, :))
@@ -342,7 +355,6 @@ contains
         real(DP), dimension(3), intent(in) :: r
         real(DP), dimension(:,:), pointer :: drv
 
-        integer(I4), dimension(99) :: posvec
         integer(I4) :: idx2
 
         integer(I4) :: i, j, k, natoms, nctr, axis
@@ -361,9 +373,9 @@ contains
             call get_coord(atom, coord)
             rr=r-coord
             call get_basis(atom, basis)
-            call filter_screened(basis, rr, posvec, nctr)
+            call filter_screened(basis, rr, this%posvec, nctr)
             do k=1,nctr
-                j=posvec(k)
+                j=this%posvec(k)
                 call get_contraction(atom, j, ctr)
                 idx=idx2+get_ctridx(basis, j)
                 do axis=1,3

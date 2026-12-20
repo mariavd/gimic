@@ -22,12 +22,9 @@ module jtensor_class
         type(molecule_t), pointer :: mol
         type(dens_t), pointer :: xdens
         type(bfeval_t) :: basv
-        real(DP), dimension(:), pointer :: pdbf, denbf, dendb
-        real(DP), dimension(3) :: rho
-        ! scratch mem
-        real(DP), dimension(:), pointer :: bfvec
-        real(DP), dimension(:,:), pointer :: dbvec, drvec, d2fvec, dbop
-        real(DP), dimension(:,:), pointer :: aodens, pdens
+        ! scratch for contract(): the density matrices times the basis
+        ! functions at one point
+        real(DP), dimension(:), allocatable :: pdbf, denbf, dendb
         ! block scratch for ctensor_batch: basis functions and their
         ! derivatives for up to JT_BLOCK grid points side by side, so that
         ! the density matrices are applied with one matrix-matrix product
@@ -183,6 +180,10 @@ contains
                     call contract_batch(this, n, r(:,i0:i1), jt2(:,1:n), spin_b)
                     j(:,i0:i1)=j(:,i0:i1)-jt2(:,1:n)
                     if (present(rho)) rho(i0:i1)=rho(i0:i1)-this%rhoblk(1:n)
+                case default
+                    call msg_error('ctensor_batch(): unknown spin case ''' &
+                        // trim(op) // '''')
+                    stop 1
             end select
         end do
     end subroutine
@@ -195,21 +196,23 @@ contains
         real(DP), dimension(:,:), intent(in) :: r
 
         integer(I4) :: ip, nv
+        ! views of the arrays of this%basv, valid until its next evaluation
+        real(DP), dimension(:), pointer :: bfvec
+        real(DP), dimension(:,:), pointer :: drvec, dbvec, d2fvec
 
         do ip=1,n
             if (settings%use_giao) then
-                call calc_basis(this%basv, r(:,ip), this%bfvec, this%drvec, &
-                this%dbvec, this%d2fvec)
+                call calc_basis(this%basv, r(:,ip), bfvec, drvec, dbvec, d2fvec)
             else
-                call calc_basis(this%basv, r(:,ip), this%bfvec, this%drvec)
+                call calc_basis(this%basv, r(:,ip), bfvec, drvec)
             end if
-            nv=size(this%bfvec)
+            nv=size(bfvec)
             this%nv=nv
-            this%bfm(1:nv,ip)=this%bfvec
-            this%drm(1:nv,:,ip)=this%drvec(1:nv,:)
+            this%bfm(1:nv,ip)=bfvec
+            this%drm(1:nv,:,ip)=drvec(1:nv,:)
             if (settings%use_giao) then
-                this%dbm(1:nv,ip,:)=this%dbvec(1:nv,:)
-                this%d2m(1:nv,:,ip)=this%d2fvec(1:nv,:)
+                this%dbm(1:nv,ip,:)=dbvec(1:nv,:)
+                this%d2m(1:nv,:,ip)=d2fvec(1:nv,:)
             end if
         end do
         call compact_block(this, n)
@@ -308,18 +311,20 @@ contains
         real(DP) :: prsp1, prsp2, ppd
         real(DP), dimension(JT_BLOCK) :: diapam
         real(DP), dimension(3,JT_BLOCK) :: dpd, dia
+        ! views of the density matrices of this%xdens
+        real(DP), dimension(:,:), pointer :: aodens, pdens
 
         nv=this%na
         screened = (this%na < this%nv)
         do ip=1,n
             dia(:,ip)=dia_vector(r(:,ip))
         end do
-        call get_dens(this%xdens, this%aodens, spin)
+        call get_dens(this%xdens, aodens, spin)
         if (screened) then
-            call gather_sub(this, this%aodens, this%dsub)
+            call gather_sub(this, aodens, this%dsub)
             call dens_times(this, 'n', this%dsub, this%bfm, this%denbfm, n)
         else
-            call dens_times(this, 'n', this%aodens, this%bfm, this%denbfm, n)
+            call dens_times(this, 'n', aodens, this%bfm, this%denbfm, n)
         end if
         do ip=1,n
             diapam(ip)=dot_product(this%denbfm(1:nv,ip), this%bfm(1:nv,ip))
@@ -331,15 +336,15 @@ contains
                 if (screened) then
                     call dens_times(this, 'n', this%dsub, this%dbm(:,:,b), this%dendbm, n)
                 else
-                    call dens_times(this, 'n', this%aodens, this%dbm(:,:,b), this%dendbm, n)
+                    call dens_times(this, 'n', aodens, this%dbm(:,:,b), this%dendbm, n)
                 end if
             end if
-            call get_pdens(this%xdens, b, this%pdens, spin)
+            call get_pdens(this%xdens, b, pdens, spin)
             if (screened) then
-                call gather_sub(this, this%pdens, this%psub)
+                call gather_sub(this, pdens, this%psub)
                 call dens_times(this, 't', this%psub, this%bfm, this%pdbfm, n)
             else
-                call dens_times(this, 't', this%pdens, this%bfm, this%pdbfm, n)
+                call dens_times(this, 't', pdens, this%bfm, this%pdbfm, n)
             end if
             do ip=1,n
                 dpd(b,ip)=diapam(ip)*dia(b,ip) ! diamag. contr. to J
@@ -415,6 +420,10 @@ contains
                 call jtensor(this, r, jt1, spin_a)
                 call jtensor(this, r, jt2, spin_b)
                 j=jt1-jt2
+            case default
+                call msg_error('ctensor(): unknown spin case ''' &
+                    // trim(op) // '''')
+                stop 1
         end select
     end subroutine
 
@@ -425,15 +434,18 @@ contains
         integer(I4) :: spin
 
 
-        this%rho=dia_vector(r) ! needed for diamag. contr.
-        if (settings%use_giao) then
-            call calc_basis(this%basv, r, this%bfvec, this%drvec, &
-            this%dbvec, this%d2fvec)
-        else
-            call calc_basis(this%basv, r, this%bfvec, this%drvec)
-        end if
+        ! views of the arrays of this%basv, valid until its next evaluation
+        real(DP), dimension(:), pointer :: bfvec
+        real(DP), dimension(:,:), pointer :: drvec, dbvec, d2fvec
 
-        call contract(this, j, spin)
+        if (settings%use_giao) then
+            call calc_basis(this%basv, r, bfvec, drvec, dbvec, d2fvec)
+            call contract(this, dia_vector(r), bfvec, drvec, j, spin, &
+                dbvec, d2fvec)
+        else
+            call calc_basis(this%basv, r, bfvec, drvec)
+            call contract(this, dia_vector(r), bfvec, drvec, j, spin)
+        end if
     end subroutine
 
     ! The vector potential is A = a x v: v = r/2 for a uniform field B = a,
@@ -481,10 +493,17 @@ contains
 !
 ! Contract all contributions to J. This is where all the actual work is done.
 !
-    subroutine contract(this, ct, spin)
+    ! rho is the vector of the diamagnetic term (dia_vector), bfvec and
+    ! drvec the basis functions and their gradient at the point, and with
+    ! GIAOs dbvec and d2fvec their derivatives with respect to B
+    subroutine contract(this, rho, bfvec, drvec, ct, spin, dbvec, d2fvec)
         type(jtensor_t) :: this
+        real(DP), dimension(3), intent(in) :: rho
+        real(DP), dimension(:), intent(in) :: bfvec
+        real(DP), dimension(:,:), intent(in) :: drvec
         real(DP), dimension(3,3), intent(out) :: ct
         integer(I4), intent(in) :: spin
+        real(DP), dimension(:,:), intent(in), optional :: dbvec, d2fvec
 
         integer(I4) :: b, m, k
 #ifdef HAVE_BLAS
@@ -494,34 +513,37 @@ contains
         real(DP) :: ppd                ! paramagnetic probability density
         real(DP), dimension(3) :: dpd  ! diamagnetic probability density
         real(DP) :: diapam
+        ! views of the density matrices of this%xdens
+        real(DP), dimension(:,:), pointer :: aodens, pdens
 
-        call get_dens(this%xdens, this%aodens, spin)
+        call get_dens(this%xdens, aodens, spin)
 #ifdef HAVE_BLAS
-        vec_size = size(this%bfvec)
-        call dgemv('n', vec_size, vec_size, 1.0d0, this%aodens, vec_size, this%bfvec, 1, 0.0d0, this%denbf, 1)
-        diapam = ddot(vec_size, this%denbf, 1, this%bfvec, 1)
+        vec_size = size(bfvec)
+        call dgemv('n', vec_size, vec_size, 1.0d0, aodens, vec_size, bfvec, 1, 0.0d0, this%denbf, 1)
+        diapam = ddot(vec_size, this%denbf, 1, bfvec, 1)
 #else
-        this%denbf=matmul(this%bfvec, this%aodens)
-        diapam=dot_product(this%denbf, this%bfvec)
+        ! D phi, as dgemv('n') above: D is not assumed to be symmetric
+        this%denbf=matmul(aodens, bfvec)
+        diapam=dot_product(this%denbf, bfvec)
 #endif
 
         k=1
         do b=1,3! dB <x,y,z>
             ! get perturbed densities: x,y,z
-            call get_pdens(this%xdens, b, this%pdens, spin)
+            call get_pdens(this%xdens, b, pdens, spin)
 #ifdef HAVE_BLAS
-            call dgemv('t', vec_size, vec_size, 1.0d0, this%pdens, vec_size, this%bfvec, 1, 0.0d0, this%pdbf, 1)
+            call dgemv('t', vec_size, vec_size, 1.0d0, pdens, vec_size, bfvec, 1, 0.0d0, this%pdbf, 1)
 #else
-            this%pdbf=matmul(this%bfvec, this%pdens)
+            this%pdbf=matmul(bfvec, pdens)
 #endif
             if (settings%use_giao) then
 #ifdef HAVE_BLAS
-              call dgemv('n', vec_size, vec_size, 1.0d0, this%aodens, vec_size, this%dbvec(:,b), 1, 0.0d0, this%dendb, 1)
+              call dgemv('n', vec_size, vec_size, 1.0d0, aodens, vec_size, dbvec(:,b), 1, 0.0d0, this%dendb, 1)
 #else
-              this%dendb=matmul(this%dbvec(:,b), this%aodens)
+              this%dendb=matmul(aodens, dbvec(:,b))
 #endif
             end if
-            dpd(b)=diapam*this%rho(b) ! diamag. contr. to J
+            dpd(b)=diapam*rho(b) ! diamag. contr. to J
             do m=1,3 !dm <x,y,z>
 
               ! we zero these out to avoid compiler warning us that these may be used uninitialized
@@ -531,17 +553,17 @@ contains
               if (settings%use_giao) then
 #ifdef HAVE_BLAS
                 ! (-i)**2 = -1
-                prsp1 = -ddot(vec_size, this%dendb, 1, this%drvec(:, m), 1)
-                prsp2 = ddot(vec_size, this%denbf, 1, this%d2fvec(:, k), 1)
+                prsp1 = -ddot(vec_size, this%dendb, 1, drvec(:, m), 1)
+                prsp2 = ddot(vec_size, this%denbf, 1, d2fvec(:, k), 1)
 #else
-                prsp1=-dot_product(this%dendb, this%drvec(:,m)) ! (-i)**2=-1
-                prsp2=dot_product(this%denbf, this%d2fvec(:,k))
+                prsp1=-dot_product(this%dendb, drvec(:,m)) ! (-i)**2=-1
+                prsp2=dot_product(this%denbf, d2fvec(:,k))
 #endif
               end if
 #ifdef HAVE_BLAS
-              ppd = ddot(vec_size, this%pdbf, 1, this%drvec(:, m), 1)
+              ppd = ddot(vec_size, this%pdbf, 1, drvec(:, m), 1)
 #else
-              ppd=dot_product(this%pdbf, this%drvec(:,m))
+              ppd=dot_product(this%pdbf, drvec(:,m))
 #endif
               ct(m,b)=ZETA*ppd
               if (settings%use_giao) ct(m,b)=ct(m,b)+ZETA*(prsp1+prsp2)

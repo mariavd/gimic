@@ -21,7 +21,6 @@ module dens_class
 
     private
 
-    real(DP), dimension(:,:,:), pointer :: dens
 contains
     subroutine new_dens(this, mol, modens_p)
         type(dens_t) :: this
@@ -62,6 +61,8 @@ contains
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: xdens_file
         integer(I4), intent(in), optional :: nucleus
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         integer(I4) :: b, ispin, s, nnuc, pos, i
         integer(I4), allocatable :: nuclei(:)
@@ -177,6 +178,8 @@ contains
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: xdens_file
         logical, intent(out) :: ok
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         type(textread_t) :: file
         integer(int64) :: n
@@ -240,6 +243,8 @@ contains
         type(dens_t) :: this
         real(DP), dimension(:,:) :: a
         integer(I4), optional :: spin
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         dens=>this%da
         if (present(spin)) then
@@ -270,6 +275,8 @@ contains
         integer(I4), intent(in) :: b
         real(DP), dimension(:,:) :: a
         integer(I4), optional :: spin
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         dens=>this%da
         if (present(spin)) then
@@ -281,6 +288,8 @@ contains
     subroutine reorder_dens(order, this)
         type(reorder_t) :: order
         type(dens_t) :: this
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         integer(I4) :: i,b,p,ncgto,  ispin
 
@@ -309,6 +318,8 @@ contains
         real(DP), dimension(:,:) :: mos
         integer(I4), dimension(2), optional :: morange
         integer(I4), optional :: spin
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         integer(I4), dimension(2) :: moran
         integer(I4) :: ncgto, i, a, b
@@ -359,6 +370,8 @@ contains
         character(*), intent(in) :: dens_file
         character(*), intent(in) :: mofile
         integer(I4), dimension(2), optional :: morange
+        ! the density matrices of one spin
+        real(DP), dimension(:,:,:), pointer :: dens
 
         integer(4) :: n, i
         real(DP), dimension(:,:), allocatable :: mos
