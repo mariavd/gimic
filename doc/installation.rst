@@ -10,6 +10,9 @@ To build and run GIMIC you need Python 3 with ``pyparsing >= 3.0`` and
 ``pyyaml``; the tests need ``runtest``; ``numpy`` is used by some of the
 tools. ``setup`` stops with an error when ``pyparsing`` is missing or older
 than 3.0 for the Python that will run ``gimic``, and says how to install it.
+``gimic`` checks again each time it starts, since the Python that runs it can
+differ from the one seen at build time (a container or environment that is
+not loaded), and then stops with the same advice instead of a traceback.
 ``gimic-prepare --mode shielding`` alone needs ``numgrid`` (version 2
 or later) and ``scipy``; everything else works without them. On systems
 older than glibc 2.34 (for example RHEL 8 and Rocky 8) ``pip install

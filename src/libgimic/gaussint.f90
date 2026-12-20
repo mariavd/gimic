@@ -236,7 +236,7 @@ contains
 
         if (mod(npts,ngp) /= 0) then
             call msg_critical('gaussgrid(): npts is not dividable by ngp!')
-            stop
+            stop 1
         end if
 
         ! split range [a,b] into blocks for piecewise integration
@@ -284,7 +284,7 @@ contains
 
         if (mod(npts,ngp) /= 0) then
             call msg_critical('gaussgrid(): npts is not dividable by ngp!')
-            stop
+            stop 1
         end if
 
         ! split range [a,b] into blocks for piecewise integration
@@ -304,7 +304,7 @@ contains
                 call lobattomy(-1.d0, 1.d0, tpts, twgt)
             case default
                 call msg_error('Invalid quadrature type: ' // quadr)
-                stop
+                stop 1
         end select
         foo=1
         tpts = tpts + 1.0

@@ -456,23 +456,56 @@ def slurm_header(path):
 
 def write_job(dirname, threads, hours, header_path, result='grep "Induced current (nA/T)" gimic.out'):
     header, used = slurm_header(header_path)
+    name = os.path.basename(os.path.abspath(dirname))
+    # the resources go into job.sh itself, so that a plain `sbatch job.sh`
+    # asks for the same as the printed command; they come right after the
+    # first line, since sbatch ignores #SBATCH lines after the first command
+    # (a module load in the header), and before the header's own lines
+    resources = """#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=%d
+#SBATCH --job-name=%s
+#SBATCH --time=%d:00:00
+""" % (threads, name, hours)
+    lines = header.rstrip('\n').split('\n')
+    if lines and lines[0].startswith('#!'):
+        header = lines[0] + '\n' + resources + '\n'.join(lines[1:])
+    else:
+        header = '#!/bin/bash -l\n' + resources + '\n'.join(lines)
     job = header.rstrip('\n') + """
 
 # written by gimic-prepare; GIMIC runs in parallel with OpenMP over the grid
-export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-cd "%s"
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-%d}
+cd "%s" || exit 1
 date
 "%s" gimic.inp > gimic.out
+status=$?
 date
 %s
 sacct -j $SLURM_JOB_ID --format=jobid,jobname,AllocCPUs,CPUTime,MaxRSS 2>/dev/null
-""" % (os.path.abspath(dirname), GIMIC, result)
+# hand GIMIC's exit status to SLURM, so that a failed run shows as FAILED
+exit $status
+""" % (threads, os.path.abspath(dirname), GIMIC, result)
     jobfile = os.path.join(dirname, 'job.sh')
     with open(jobfile, 'w') as f:
         f.write(job)
-    cmd = ['sbatch', '--ntasks=1', '--cpus-per-task=%d' % threads, '--job-name=%s' % os.path.basename(dirname),
+    cmd = ['sbatch', '--ntasks=1', '--cpus-per-task=%d' % threads, '--job-name=%s' % name,
            '--time=%d:00:00' % hours, jobfile]
     return jobfile, cmd, used
+
+
+def submit_job(cmd):
+    """submit with sbatch; a clear message instead of a traceback when it
+    is missing or refuses the job. True when the job was submitted."""
+    if shutil.which(cmd[0]) is None:
+        print('%s not found: this machine has no SLURM. The job script is written; '
+              'copy the directory to a cluster and submit it there with:\n  %s'
+              % (cmd[0], ' '.join(cmd)))
+        return False
+    rc = subprocess.call(cmd)
+    if rc != 0:
+        print('%s failed (exit code %d); the job was not submitted.' % (cmd[0], rc))
+        return False
+    return True
 
 # -------------------------------------------------------------- analysis and plots
 
@@ -903,7 +936,7 @@ def run_gimic(args, ask, p, dirname, result='grep "Induced current (nA/T)" gimic
         print('SLURM script written to %s (header from %s)' % (jobfile, used or 'the built-in template: edit the #SBATCH lines'))
         print(' '.join(cmd))
         if args.submit or (not args.yes and ask.ask('Submit now?', 'y', str).lower() == 'y'):
-            subprocess.call(cmd)
+            submit_job(cmd)
         return False
 
     if not args.yes:

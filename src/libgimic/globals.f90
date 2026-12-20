@@ -227,7 +227,7 @@ contains
 
         if (ni /= nj) then
             call msg_error('copy_tensor_1d(): dimesnion mismatch!')
-            stop
+            stop 1
         end if
 
         do i=1,ni
@@ -247,7 +247,7 @@ contains
 
         if (ni(1) /= nj(1) .or. ni(2) /= nj(2)) then
             call msg_error('copy_tensor_2d(): dimesnion mismatch!')
-            stop
+            stop 1
         end if
 
         do i=1,ni(1)

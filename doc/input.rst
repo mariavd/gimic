@@ -67,7 +67,9 @@ openshell=false
     
 magnet=[Bx,By,Bz] 
     Define the direction of the external magnetic field by its vector 
-    components
+    components. Only the direction counts: GIMIC scales the vector to unit
+    length (and says so in the output), so the currents are always per
+    tesla, also for a field that is not along a Cartesian axis.
 
 magnet\_axis=z
     Specify the magnetic field along a defined axis. Valid

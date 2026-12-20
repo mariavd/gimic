@@ -47,7 +47,7 @@ contains
                     mag=mag*dir
                 case default
                     call msg_error('Invalid axis specifier: ' // axis)
-                    stop
+                    stop 1
             end select
         else
             mag = settings%magnet
@@ -55,7 +55,17 @@ contains
 
         if (vcmp(mag, NILL_VECTOR)) then
             call msg_critical('Magnetic field is zero, not wasting more CPU.')
-            stop
+            stop 1
+        end if
+
+        ! the currents are linear in B and reported per tesla, so the field
+        ! must be a unit vector: magnet=[1,1,0] would otherwise scale every
+        ! current by sqrt(2)
+        if (abs(norm2(mag) - D1) > 1.d-8) then
+            write(str_g, '(a,f10.5,a)') 'Magnetic field vector has length', &
+                norm2(mag), ', normalised to unit length'
+            call msg_info(str_g)
+            mag = mag / norm2(mag)
         end if
 
         if (.not.ortho) then

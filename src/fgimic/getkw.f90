@@ -357,7 +357,7 @@ contains
 
         if (.not.associated(this%main)) then
             call msg_error('del_getkw: main section not associated!')
-            stop
+            stop 1
         end if
         main=>this%main
         do while (associated(main))
@@ -373,7 +373,7 @@ contains
 
         if (strict) then
             call msg_error('getkw: no such key: ' // trim(str))
-            stop
+            stop 1
         else if (verbose) then
             call msg_warn('getkw: no such key: ' // trim(str))
         end if
@@ -384,7 +384,7 @@ contains
 
         if (strict) then
             call msg_error('getkw: key undefined: ' // trim(str))
-            stop
+            stop 1
         else if (verbose) then
             call msg_warn('getkw: key undefined: ' // trim(str))
         end if
@@ -396,7 +396,7 @@ contains
         if (strict) then
             call msg_error('getkw: invalid kw type: '//trim(kw%id)// ' -> ' // &
             xstr(kw%typ))
-            stop
+            stop 1
         else if (verbose) then
             call msg_warn('getkw: invalid kw type: '//trim(kw%id)// ' -> ' // &
             xstr(kw%typ))
@@ -847,7 +847,7 @@ contains
         character(*), intent(in) :: str
         if (strict) then
             call msg_error('addkw: unknown section: ' // trim(str))
-            stop
+            stop 1
         else if (verbose) then
             call msg_warn('addkw: unknown section: ' // trim(str))
         end if
@@ -1131,7 +1131,7 @@ contains
         character(*), intent(in) :: str
         if (strict) then
             call msg_error('setkw: unknown key: ' // trim(str))
-            stop
+            stop 1
         else if (verbose) then
             call msg_warn('setkw: unknown key: ' // trim(str))
         end if
@@ -1620,7 +1620,7 @@ contains
                 end if
             case default
                 call msg_error('invalid type: ' // trim(kw%id) // ' -> ' // typ)
-                stop
+                stop 1
         end select
 !        call print_kw(kw)
     end subroutine
@@ -1762,12 +1762,12 @@ contains
             ok=find_sect(this%active, sect, ptr)
             if ( .not.ok ) then
                 call msg_error('Invalid section: ' // sect)
-                stop
+                stop 1
             end if
             this%active=>ptr
         else if (strict) then
             call msg_error('push_section: stack overflow!')
-            stop
+            stop 1
         else
             call msg_warn('push_section: stack overflow!')
         end if
@@ -1782,7 +1782,7 @@ contains
             this%stidx=this%stidx-1
         else if (strict) then
             call msg_error('pop_section: stack underflow!')
-            stop
+            stop 1
         else
             call msg_warn('pop_section: stack underflow!')
         end if
