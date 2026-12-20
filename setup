@@ -28,7 +28,6 @@ Options:
   --offload                              Compile the OpenMP target regions for a GPU (GNU: -foffload=nvptx-none; see -DOFFLOAD_TARGET).
   --cuda                                 Compile the CUDA back end of the GPU code (needs nvcc and cuBLAS).
   --omp                                  Deprecated no-op; OpenMP is enabled by default.
-  --mpi                                  Enable MPI parallelization [default: False].
   --coverage                             Enable code coverage [default: OFF].
   --no-blas                              Do not look for a BLAS library (default: use BLAS if found).
   --blas                                 Deprecated no-op; BLAS is used by default.
@@ -57,7 +56,6 @@ def gen_cmake_command(options, arguments):
     command.append('-DENABLE_OPENMP={0}'.format(not arguments['--no-omp']))
     command.append('-DENABLE_OFFLOAD={0}'.format(arguments['--offload']))
     command.append('-DENABLE_CUDA={0}'.format(arguments['--cuda']))
-    command.append('-DENABLE_MPI={0}'.format(arguments['--mpi']))
     command.append('-DENABLE_CODE_COVERAGE={0}'.format(arguments['--coverage']))
     command.append('-DENABLE_BLAS={0}'.format(not arguments['--no-blas']))
     command.append('-DENABLE_LAPACK={0}'.format(arguments['--lapack']))

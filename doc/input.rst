@@ -32,8 +32,6 @@ calc=cdens,integral,divj,edens
     grid point, ’edens’ – calculate the electron density in every grid
     point (see below for both). Each of these options
     have their own respective sections to specify options and grids.
-    In MPI runs, rank zero computes and writes ``divj``, vorticity and
-    ``edens``. Use OpenMP threads for parallelism in those modes.
 
 title
     Useless keyword, but since every program with a bit of self respect
@@ -589,9 +587,7 @@ Limitations:
 * closed-shell systems only. For open-shell systems (``openshell=true``) the
   keyword is ignored with a warning;
 * with ``calc=cdens`` the grid must be even (``type=even``). For Gauss grids
-  and grids read from a file the split files are not written;
-* the tropicity is assigned with OpenMP parallelisation only. In an MPI run
-  it is skipped with a warning.
+  and grids read from a file the split files are not written.
 
 The optional section ``Tropicity`` tunes the streamline integration. The
 defaults are meant to be safe.

@@ -13,7 +13,6 @@
 
 #define BLAS_H <@BLAS_H@>
 
-#cmakedefine HAVE_MPI
 
 @DEFINE_FC_FUNC@
 @DEFINE_FC_FUNC_@

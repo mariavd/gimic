@@ -28,7 +28,6 @@ modules:
 - plugins:
   - source:
     - '%(url_root)modules/omp.cmake'
-    - '%(url_root)modules/mpi.cmake'
     - '%(url_root)modules/code_coverage.cmake'
     - '%(url_root)modules/safeguards.cmake'
     - '%(url_root)modules/math/blas.cmake'

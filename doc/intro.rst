@@ -38,8 +38,7 @@ The following features have been implemented in the program
 
 -  Open-shells and spin currents
 
--  Parallel execution through MPI (optional). Note, this works only if
-   you check out the "stable" branch.
+-  Parallel execution with OpenMP threads, and on a GPU (optional).
 
 Utility programs to extract the AO density and perturbed densities 
 from ACES2, Turbomole, QChem, LSDALTON and FERMION++

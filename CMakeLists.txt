@@ -190,7 +190,6 @@ if(ENABLE_CUDA)
     find_package(CUDAToolkit REQUIRED)
 endif()
 
-include(autocmake_mpi)
 include(autocmake_code_coverage)
 include(autocmake_safeguards)
 include(autocmake_blas)

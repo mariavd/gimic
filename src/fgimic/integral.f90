@@ -15,7 +15,6 @@ module integral_class
     use gaussint_module
     use lip_module
     use teletype_module
-    use parallel_module
     use magnet_module
     use profile_module
     use timer_module
@@ -214,20 +213,13 @@ contains
         end if
 
         call grid_center(this%grid,center)
-        call schedule(p2, lo, hi)
-        if (mpi_rank == 0) then
-            lo = 1
-        end if
+        lo = 1
+        hi = p2
 
         ! blocks along the height: one per slice, or a single one
         nb1=max(1, this%grid%nslice(1))
         order=this%grid%gauss_order
         trop=settings%tropicity
-        if (trop .and. mpi_world_size > 1) then
-            call msg_warn('integrate_current(): tropicity not available &
-                &with MPI, skipped')
-            trop=.false.
-        end if
         nc=3
         if (trop) nc=6
         tcount=0
@@ -246,7 +238,7 @@ contains
 !$OMP SHARED(trop_off,label_all) &
 !$OMP PRIVATE(i,j,k,b,r,rr,w,jp,tt,jvec,jt,coords,ttb,rsum,t1,label,it) &
 !$OMP SHARED(p1,p2,p3,this,center,spin,bb,normal,mol,xdens,lo,hi,bound) &
-!$OMP SHARED(nb1,order,blk,ndone,nstep,t0,rate,mpi_rank,trop,nc,use_off,tt_all) &
+!$OMP SHARED(nb1,order,blk,ndone,nstep,t0,rate,trop,nc,use_off,tt_all) &
 !$OMP REDUCTION(+:tcount)
         call new_jtensor(jt, mol, xdens)
         allocate(coords(3,p1), ttb(9,p1), rsum(nc,nb1), label(p1))
@@ -311,7 +303,7 @@ contains
                 i=ndone
                 !$OMP END ATOMIC
                 ! progress report on stderr (stdout holds the results)
-                if (p2*p3 >= 100 .and. mod(i,nstep) == 0 .and. mpi_rank == 0) then
+                if (p2*p3 >= 100 .and. mod(i,nstep) == 0) then
                     !$OMP CRITICAL(progress)
                     call system_clock(t1)
                     write(error_unit, '(a,i8,a,i8,a,f10.1,a)') ' columns done:', i, &
@@ -327,9 +319,6 @@ contains
         call del_jtensor(jt)
 !$OMP END PARALLEL
         if (use_off) deallocate(tt_all)
-
-        ! MPI: every rank filled its own columns, sum them onto rank 0
-        call collect_array(blk, size(blk))
 
         ! totals, summed over the columns in a fixed order
         tot=0.d0
@@ -374,7 +363,7 @@ contains
         call msg_out(repeat('*', 60))
         call nl
 
-        if (mpi_rank == 0 .and. any(this%grid%nslice > 0)) then
+        if (any(this%grid%nslice > 0)) then
             call write_profile(this%grid, blk, normal, bb, spin)
         end if
         deallocate(blk)
@@ -431,10 +420,8 @@ contains
             call msg_out(str_g)
         end if
         call grid_center(this%grid,center)
-        call schedule(p2, lo, hi)
-        if (mpi_rank == 0) then
-            lo = 1
-        end if
+        lo = 1
+        hi = p2
 
         xsum3=0.d0
         psum3=0.d0
@@ -504,9 +491,6 @@ contains
             xsum3 = xsum3 + w*xsum2
             psum3 = psum3 + w*psum2
             nsum3 = nsum3 + w*nsum2
-
-            ! TODO old code used collect_sum
-            ! this will be needed for MPI
 
         end do
         deallocate(coords, ttb)
@@ -723,10 +707,8 @@ contains
         end if
 
         call grid_center(this%grid,center)
-        call schedule(p2, lo, hi)
-        if (mpi_rank == 0) then
-            lo = 1
-        end if
+        lo = 1
+        hi = p2
 
         xsum3=0.d0
 
@@ -774,9 +756,6 @@ contains
 
             w = get_weight(this%grid,k,3)
             xsum3 = xsum3 + w*xsum2
-
-            ! TODO old code used collect_sum
-            ! this will be needed for MPI
         end do
         deallocate(coords, ttb)
         call del_jtensor(jt)

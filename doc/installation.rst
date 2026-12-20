@@ -70,7 +70,9 @@ launcher sets ``OPENBLAS_NUM_THREADS``/``MKL_NUM_THREADS`` to 1 unless
 they are already set; a threaded BLAS on top of OpenMP oversubscribes the
 cores and runs several times slower.
 
-MPI parallelization is in the works.
+GIMIC runs on one node: OpenMP threads, plus a GPU where one is built in.
+The old, never finished MPI version has been removed; the ``--mpi`` setup
+option no longer exists.
 
 
 GPU offload
@@ -125,8 +127,8 @@ The GPU path currently requires a Cartesian basis (``spherical=off``, the
 default) and prints the device, the block size and the device memory it
 uses. Grid points are processed in blocks; the CUDA code chooses the block
 size from the free memory of the device (at most 32768 points and 8 GB),
-and ``GIMIC_OFFLOAD_BLOCK=<points>`` overrides it. With several GPUs, MPI
-rank ``n`` uses device ``n`` modulo the number of devices.
+and ``GIMIC_OFFLOAD_BLOCK=<points>`` overrides it. The CUDA code uses the
+first visible device; select another with ``CUDA_VISIBLE_DEVICES``.
 
 Checking a GPU build
 ^^^^^^^^^^^^^^^^^^^^

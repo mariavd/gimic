@@ -12,7 +12,6 @@ program gimic
     use basis_class
     use timer_module
     use magnet_module
-    use parallel_module
     use cao2sao_class
     use grid_class
     use basis_class
@@ -43,8 +42,6 @@ program gimic
     call new_getkw(input)
     call set_debug_level(3)
 
-    mpi_rank = init_mpi(settings%is_mpirun)
-
     call program_header
     ! the team size actually obtained, not the requested maximum
     nthreads=1
@@ -72,8 +69,8 @@ program gimic
 
 contains
     subroutine initialize()
-        integer(I4) :: hostnm, ierr, i
-        character(BUFLEN) :: fdate, sys
+        integer(I4) :: i
+        character(BUFLEN) :: fdate
         integer(I4), dimension(:), pointer :: iptr
         real(DP), dimension(:), pointer :: dptr
 
@@ -189,15 +186,6 @@ contains
             settings%tropicity=.false.
         end if
 
-        ierr=hostnm(sys)
-        if (mpi_rank == 0) then
-            write(str_g, '(a,i3,a,a)') 'MPI master', mpi_rank,' on ', trim(sys)
-            call msg_debug(str_g,2)
-        else
-            call set_teletype_unit(DEVNULL)
-            write(str_g, '(a,i3,a,a)') 'MPI slave', mpi_rank,' on ', trim(sys)
-            call msg_debug(str_g,2)
-        end if
 
         call msg_out(fdate())
 
@@ -282,7 +270,6 @@ contains
 
     subroutine finalize()
         call del_basis(mol)
-        call stop_mpi()
         call del_getkw(input)
     end subroutine
 
@@ -358,13 +345,10 @@ contains
         end if
 
         call new_grid(grid, input, mol)
-        if (mpi_rank == 0) then
-            call plot_grid_xyz(grid, 'grid.xyz', mol)
-        end if
+        call plot_grid_xyz(grid, 'grid.xyz', mol)
 
         ! before the current density is computed, and in a dry run
-        if (settings%prop .and. settings%calc(1:5) == 'cdens' .and. &
-            mpi_rank == 0) then
+        if (settings%prop .and. settings%calc(1:5) == 'cdens') then
             call check_property_files(grid, mol)
         end if
 
@@ -465,9 +449,6 @@ contains
         type(molecule_t) :: mol
         type(divj_t) :: dj
 
-        ! This mode computes the full grid locally and writes shared files.
-        if (mpi_rank /= 0) return
-
         call msg_out('Calculating divergence of the current density')
         call msg_out('*****************************************')
         call new_divj(dj, grid, magnet)
@@ -498,9 +479,6 @@ contains
         type(dens_t) :: xdens
         type(molecule_t) :: mol
         type(edens_t) :: ed
-
-        ! This mode computes the full grid locally and writes shared files.
-        if (mpi_rank /= 0) return
 
         call msg_out('Calculating the electron density')
         call msg_out('*****************************************')

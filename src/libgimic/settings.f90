@@ -25,7 +25,6 @@ module settings_module
         real(DP), dimension(3) :: magnet
         character(2) :: magnet_axis
         logical :: is_uhf=.false.
-        logical :: is_mpirun=.false.
         logical :: use_spherical=.false.
         logical :: use_giao=.true.
         logical :: use_diamag=.true.
