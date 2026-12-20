@@ -1,3 +1,7 @@
+# at most 4 OpenMP threads per run, unless OMP_NUM_THREADS is set
+set_property(DIRECTORY APPEND PROPERTY
+  TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/default-threads.cmake)
+
 function(gimic_test _name)
   add_test(
     NAME

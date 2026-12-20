@@ -299,7 +299,7 @@ for word in (b'Name="nsr"', b'Name="nsr_aa"', b'Name="nsr_bb"', b'Name="nsr_cc"'
 # --rotational-density electronic reaches the input (dry run)
 cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
        '--suffix', 'E', '--no-shielding', '--no-magnetizability', '--spin-rotation', '--nuclei', '7',
-       '--rotational-density', 'electronic', '--dry-run', '--yes']
+       '--rotational-density', 'electronic', '--threads', '2', '--dry-run', '--yes']
 r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
 if a.verbose or r.returncode != 0:
     print(r.stdout)
