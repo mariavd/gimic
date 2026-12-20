@@ -1259,6 +1259,9 @@ Properties {{
 }}
 """
 
+# a '#' that starts a comment in a MOL file: not one of CFOUR's 'O #1' labels
+_MOL_COMMENT = re.compile(r'#(?!\d)')
+
 GRID_FILES = ('gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info')
 
 
@@ -1267,7 +1270,8 @@ def read_mol_basis(fname='MOL'):
     the nuclear charge, the coordinates in bohr, the largest exponent
     (alpha_max) and the smallest exponent of each angular momentum
     (alpha_min: {l: exponent}): what numgrid needs for the grid of the atom.
-    A '#' starts a comment, also when it touches the number before it."""
+    A '#' starts a comment, also when it touches the number before it,
+    except when a digit follows it: CFOUR labels atoms 'O #1', 'H #2'."""
     def fail(what):
         sys.exit('%s, line %d: %s' % (fname, n[0], what))
     with open(fname) as f:
@@ -1277,7 +1281,7 @@ def read_mol_basis(fname='MOL'):
         if n[0] >= len(lines):
             fail('the file ends in the middle of the basis set')
         n[0] += 1
-        return lines[n[0] - 1].split('#')[0].split()
+        return _MOL_COMMENT.split(lines[n[0] - 1])[0].split()
     atoms = []
     try:
         for _ in range(3):
