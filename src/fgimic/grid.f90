@@ -95,7 +95,7 @@ contains
             call getkw_ptr(input, 'Grid.towards', iptr)
             if (.not.associated(iptr)) then
                 call msg_error('Grid.towards: no atoms given')
-                stop
+                stop 1
             end if
             do i=1,size(iptr)
                 call get_atom(mol, iptr(i), atom)
@@ -127,7 +127,7 @@ contains
                 call setup_bond_grid(this,mol)
             case default
                 call msg_error('Unknown grid type: ' // trim(this%mode))
-                stop
+                stop 1
         end select
 
         call msg_out('Grid mode = ' // trim(this%mode))
@@ -171,12 +171,12 @@ contains
                 call setup_gauss_grid(this, 'lobatto')
             case default
                 call msg_error('Unknown grid type: ' // trim(this%gtype))
-                stop
+                stop 1
         end select
 
         if (any(this%slice > 0.d0) .and. .not.this%gauss) then
             call msg_error('Grid.slice_thickness needs a quadrature grid (type=gauss or lobatto)')
-            stop
+            stop 1
         end if
 
         write(str_g, '(2x,a,3i5)') 'Number of grid points <v1,v2>:', &
@@ -265,7 +265,7 @@ contains
             if (vcmp(v1, NILL_VECTOR)) then
                 call msg_error('Bond grid without fixed point: the field is &
                     &parallel to the bond, give fixpoint, fixcoord or towards')
-                stop
+                stop 1
             end if
             this%origin=0.5d0*(this%basv(:,1)+this%basv(:,2))+norm(v1)
             this%towards=this%origin
@@ -278,7 +278,7 @@ contains
         else
             call msg_error('Bond grid: give fixpoint, fixcoord or towards, &
                 &or an explicit magnet vector')
-            stop
+            stop 1
         end if
 
         this%radius = 1.e10
@@ -325,7 +325,7 @@ contains
         if (vcmp(this%ortho, NILL_VECTOR)) then
             call msg_error('Basis vectors are linearly dependent, field &
             &direction undefined!')
-            stop
+            stop 1
         end if
         this%ortho=norm(this%ortho)
 
@@ -436,7 +436,7 @@ contains
             if (this%slice(i) > 0.d0) then
                 if (this%l(i) <= 0.d0) then
                     call msg_error('Grid.slice_thickness: the sliced axis has zero length')
-                    stop
+                    stop 1
                 end if
                 this%nslice(i)=max(1, nint(this%l(i)/this%slice(i)))
                 this%npts(i)=order*this%nslice(i)

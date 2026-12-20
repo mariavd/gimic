@@ -34,7 +34,7 @@ contains
 
         if (ios /= 0 ) then
             call msg_error('read_intgrl(): open failed.')
-            stop
+            stop 1
         end if
 
         read(BASFD, '(a6)') intgrlkw
@@ -43,7 +43,7 @@ contains
             call msg_error('  Hmm... this doesn''t look like an ''INTGRL''&
                 & file. Check your input.')
             call nl
-            stop
+            stop 1
         end if
         read(BASFD, '(a9)') turbokw
         if ( turbokw == 'TURBOMOLE' ) then
@@ -103,7 +103,7 @@ contains
             write(str_g, '(a,i3)') ' Largest allowed l-quantum number in &
                 &basis exceeded:', atm%basis%lmax
             call msg_error(str_g)
-            stop
+            stop 1
         end if
 
         atm%basis%nctr=sum(atm%basis%nctrps(1:atm%basis%nshells))
@@ -158,7 +158,7 @@ contains
             call msg_error('read_atom(): cannot read the coordinates in &
                 &the MOL file from the line:')
             call msg_error(trim(line))
-            stop
+            stop 1
         end if
 
         ! the symbol: the leading letters of the first field
@@ -174,7 +174,7 @@ contains
             call msg_error('read_atom(): no element symbol in the MOL &
                 &file on the line:')
             call msg_error(trim(line))
-            stop
+            stop 1
         end if
         call to_upper(symbol(1:1))
         call to_lower(symbol(2:2))
@@ -248,7 +248,7 @@ contains
 
         if (i > 1) then
             call msg_error('General contractions not supported!!!')
-            stop
+            stop 1
         end if
 
         allocate(ctr%xp(ctr%npf))

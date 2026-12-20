@@ -197,7 +197,7 @@ contains
                     call msg_note("Integrating spin density")
                 case default
                     call msg_error("Invalid spin: " // spin)
-                    stop
+                    stop 1
             end select
         end if
 
@@ -405,7 +405,7 @@ contains
                     call msg_note("Integrating spin density")
                 case default
                     call msg_error("Invalid spin: " // spin)
-                    stop
+                    stop 1
             end select
         end if
 
@@ -693,7 +693,7 @@ contains
                     call msg_note("Integrating spin density")
                 case default
                     call msg_error("Invalid spin: " // spin)
-                    stop
+                    stop 1
             end select
         end if
 

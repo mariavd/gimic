@@ -18,6 +18,30 @@ else:
 
 import re
 from argparse import ArgumentParser
+
+def check_pyparsing():
+    # the input parser needs pyparsing 3.0 or later; ./setup checks this, but
+    # the Python that runs gimic can differ from the one seen at build time
+    # (a container, a module or a conda environment that is not loaded), so
+    # say what is wrong here instead of failing with an ImportError
+    fix = '{0} -m pip install --upgrade "pyparsing>=3.0"'.format(sys.executable)
+    try:
+        import pyparsing
+    except ImportError:
+        sys.exit('gimic: pyparsing 3.0 or later is needed, but {0} cannot import it.\n'
+                 'Load the environment GIMIC was built for, or install it with:\n  {1}'
+                 .format(sys.executable, fix))
+    v = getattr(pyparsing, '__version__', '0')
+    try:
+        major = int(v.split('.')[0])
+    except ValueError:
+        major = 0
+    if major < 3:
+        sys.exit('gimic: pyparsing 3.0 or later is needed, found {0} at {1}\n'
+                 '(Python {2}). Upgrade it with:\n  {3}'
+                 .format(v, os.path.dirname(pyparsing.__file__), sys.executable, fix))
+
+check_pyparsing()
 from fgimic import getkw
 
 version="@PROJECT_VERSION@"

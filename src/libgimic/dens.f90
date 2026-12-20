@@ -158,7 +158,7 @@ contains
         call get_debug_level(b)
         if (debug_level < 10) then
             call msg_critical('Density file not found!')
-            stop
+            stop 1
         end if
 
         call msg_error('Density file not found, all densities set to 1')
@@ -330,7 +330,7 @@ contains
                 if (.not.settings%is_uhf) then
                     call msg_error('gimic: moco(): &
                     &invalid spin for closed shell')
-                    stop
+                    stop 1
                 end if
                 dens=>this%db
             end if
@@ -428,7 +428,7 @@ contains
 42      your_results_are_questionable = .true.
         if (debug_level < 10) then
             call msg_critical('MO file not found!')
-            stop
+            stop 1
         end if
         call msg_error('MO file not found, densitiy set to 1.d0')
         dens(:,:,0)=1.d0
