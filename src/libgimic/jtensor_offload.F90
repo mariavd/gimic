@@ -307,16 +307,14 @@ contains
     ! Hand the flattened basis and the densities to the CUDA code. On a
     ! failure the CPU path is used: backend is set to 0.
     subroutine cuda_setup()
-        integer(I4) :: device, ncuda, request, status, ierr
+        integer(I4) :: device, request, status, ierr
         character(16) :: val
         character(kind=c_char) :: name(64)
         character(64) :: devname
         real(DP) :: mem
 
-        ! one device per MPI rank
+        ! the first visible device; choose another with CUDA_VISIBLE_DEVICES
         device=0
-        ncuda=gimic_cuda_ndevices()
-        if (ncuda > 1) device=mod(max(mpi_rank, 0), ncuda)
 
         request=0
         call get_environment_variable('GIMIC_OFFLOAD_BLOCK', val, status=status)

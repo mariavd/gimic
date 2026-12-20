@@ -682,12 +682,6 @@ contains
         this%step=0.d0
         this%gtype='file'
 
-        if (settings%is_mpirun) then
-            call msg_error('grid type ''file'' does not work with the &
-            &parallel version (yet)!')
-            call exit(1)
-        end if
-
         if (keyword_is_set(input,'Grid.file')) then
             call getkw(input, 'Grid.file', str_g)
             open(GRIDFD, file=trim(str_g))

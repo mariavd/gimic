@@ -16,7 +16,6 @@ module jfield_class
     use grid_class
     use basis_class
     use teletype_module
-    use parallel_module
     use tensor_module
     use acid_module
     use tropicity_module
@@ -82,7 +81,7 @@ contains
         real(DP), dimension(:,:), allocatable :: coords
         real(DP), dimension(:,:), pointer :: tens
         character(8) :: spincase
-        integer(I4) :: lo, hi, npts, first, last
+        integer(I4) :: lo, hi, npts
         type(jtensor_t) :: jt
         type(atom_t), pointer :: atm
         logical :: want_rho
@@ -93,11 +92,6 @@ contains
             (settings%rotational_g .or. settings%spin_rotation .or. &
              settings%nucleus /= 0)
         if (want_rho) then
-            if (mpi_world_size > 1) then
-                call msg_error('Properties.rotational_g and spin_rotation &
-                    &do not run under MPI')
-                stop 1
-            end if
             if (.not.allocated(this%rho)) then
                 allocate(this%rho(size(this%tens,2)))
                 allocate(this%zcharge(get_natoms(mol)))
@@ -123,21 +117,7 @@ contains
         hi = m*p1*p2
         npts = hi - lo + 1
 
-        call schedule(npts, lo, hi)
-        npts = hi - lo + 1
-
-        first = 1
-        last = npts
-        ! rank 0 handles any leftover nodes, located at the beginning
-        if (mpi_world_size > 1 .and. mpi_rank == 0) then
-            first=lo
-            last = hi
-            lo = 1
-            npts = hi - lo + 1
-            allocate(tens(9,npts))
-        else
-            tens=>this%tens
-        end if
+        tens=>this%tens
 
         if (present(spin)) then
             spincase=spin
@@ -191,14 +171,6 @@ contains
         !$omp end parallel
 
         end if
-
-        if (mpi_world_size > 1) then
-            call gather_data(tens(:,first:last), this%tens(:,first:))
-            if (mpi_rank == 0) then
-                this%tens(:,1:first) = tens(:,1:first)
-                deallocate(tens)
-            end if
-        end if
     end subroutine
 
     subroutine calc_jvectors(this, mol, xdens, spin, z)
@@ -222,10 +194,8 @@ contains
             call calc_jtensors(this, mol, xdens, spincase)
         end if
         ! until this point our J tensor should be the ACID T tensor !!
-        if (mpi_rank == 0) then
-            ! here the final contraction with B-field is done!!
-            call compute_jvectors(this)
-        end if
+        ! here the final contraction with B-field is done!!
+        call compute_jvectors(this)
     end subroutine
 
     subroutine compute_jvectors(this)
@@ -325,7 +295,6 @@ contains
         integer(I4) :: fd
 
         fd=0
-        if (mpi_rank > 0) return
         if (trim(fname) == '') return
 
         call getfd(fd)
@@ -360,7 +329,6 @@ contains
         logical                            :: fd2_isopen = .false.
         logical                            :: elements_exists
 
-        if (mpi_rank > 0) return
         ! get rid of print out of txt files but keep them for debugging
         ! keep also jmod.txt for 2D case to check integration planes
 
@@ -561,11 +529,6 @@ contains
             pname = (/'dia  ', 'para ', 'undef'/)
         type(jtensor_t) :: jt
 
-        if (mpi_rank > 0) return
-        if (mpi_world_size > 1) then
-            call msg_warn('tropicity_plots(): not available with MPI, skipped')
-            return
-        end if
         if (this%grid%gtype /= 'even') then
             call msg_warn('tropicity_plots(): needs an even grid, skipped')
             return
@@ -744,7 +707,6 @@ contains
         real(DP), dimension(:,:), pointer :: buf
         real(DP), dimension(:,:,:), allocatable :: val
 
-        if (mpi_rank > 0) return
 
         call get_grid_size(this%grid, p1, p2, p3)
         allocate(val(p1,p2,p3))
@@ -849,7 +811,6 @@ contains
         real(DP), dimension(:,:), pointer       :: jtens
         real(DP), dimension(:,:,:), allocatable :: val
 
-        if (mpi_rank > 0) return
 
         call get_grid_size(this%grid, p1, p2, p3)
         allocate(val(p1,p2,p3))
