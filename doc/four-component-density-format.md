@@ -306,3 +306,136 @@ such files.
 
 The same layout, without the small component, can carry two-component (X2C)
 densities once the transformed current operator is defined.
+
+## Version 2 (proposed, 21 December 2026): London orbitals and magnetic balance
+
+Status: derived and checked numerically; the file layout below is a proposal
+and nothing reads or writes it yet. Version 1 stays valid.
+
+Version 1 depends on the gauge origin. Version 2 removes that with London
+orbitals, and adds restricted magnetic balance (RMB), the scheme in which
+PySCF agrees with ReSpect. The four combinations (RKB or RMB, common origin
+or London) are covered by one formula with two switches.
+
+### Field-dependent basis functions
+
+For an electron in the field B with vector potential A = ½ B × (r − G), the
+large-component function of centre R_k carries the London phase
+
+    ω_k(r) = exp[ −(i/2) (B × (R_k − G)) · r ] ,
+    ∂ω_k/∂B_b at B = 0:   −(i/2) (R_k × r)_b       (for G = 0; G drops out below).
+
+The small-component function is, at first order in B,
+
+    RKB, London:        (1/2c) ω_k (σ·p) χ_k
+    RMB, London:        (1/2c) ω_k σ·(p + ½ B × (r − R_k)) χ_k
+    RMB, common origin: (1/2c) σ·(p + ½ B × (r − G)) χ_k
+
+(RKB with a common origin is version 1: no field dependence.) The RMB/London
+form follows from applying σ·(p + A) to ω_k χ_k: the gradient of the phase
+moves the origin of A from G to R_k. These are the functions PySCF uses
+(`pyscf.prop.nmr.dhf`: `make_h10giao`, `make_h10rmb`, `make_s10`, `dia`).
+
+### Current
+
+The current is still j_a = −c Σ_i ψ_i† α_a ψ_i, but now the basis functions
+depend on the field as well as the coefficients. With Φ the row of
+four-component basis functions,
+
+    ρ^(b)(r) = Φ D^(b) Φ† + Φ^(b) D⁰ Φ† + Φ D⁰ Φ^(b)† ,
+    T_ab(r)  = c Tr₄[ α_a ρ^(b)(r) ] .
+
+D^(b) is the complete first-order density matrix of the scheme: it includes
+the occupied–occupied block that comes from the derivative of the overlap
+matrix (in PySCF, C·mo1·C_occ† + h.c. with the full `mo1` of `solve_mo1`).
+D⁰ is the unperturbed density matrix.
+
+The first term has the form of version 1. For the other two, transform the
+small–large block of D⁰ to the scalar ⊗ spin basis exactly as D^(b) before
+and form n[D⁰] and s^n[D⁰]. Time-reversal symmetry of the closed-shell
+reference makes n[D⁰] real and s^n[D⁰] imaginary, so only
+
+    N   = Re n[D⁰] ,
+    S^n = Im s^n[D⁰] ,      n = x, y, z
+
+are needed (the other parts were 3e-12 and 8e-12 in the check below). Like
+A and B they have no (k,l) symmetry. Inserting the derivatives of the basis
+functions and using σ_a σ_m = δ_am + i ε_amn σ_n as before gives
+
+    T_ab(r) = Σ_kl A^b_kl φ_l ∂_a φ_k + ε_amn Σ_kl B^{b,n}_kl φ_l ∂_m φ_k
+
+            + ½ Σ_kl N_kl   { λ [(R_l − R_k) × r]_b φ_l ∂_a φ_k
+                              + μ (e_b × ρ_k)_a φ_l φ_k }
+
+            − ½ ε_amn Σ_kl S^n_kl { λ [(R_l − R_k) × r]_b φ_l ∂_m φ_k
+                              + μ (e_b × ρ_k)_m φ_l φ_k }                    (2)
+
+    λ = 1 with London orbitals, 0 with a common origin
+    μ = 1 with RMB, 0 with RKB
+    ρ_k = r − R_k with London orbitals, r − G with a common origin
+    e_b = unit vector of the field direction; k is the small-component
+          (differentiated) index and l the large-component index, as in (1)
+
+Sign and factor conventions are those of equation (1): T is minus the
+electronic charge current per unit field, contracted with +B; no further
+factor. With λ = μ = 0 equation (2) is equation (1).
+
+The λ terms are the London phases of the two functions; they depend only on
+the difference of the centres, so they vanish for functions on the same atom
+and do not depend on G. The first μ term is the diamagnetic current: the
+density-like quantity Σ N_kl φ_k φ_l times the vector potential, which in a
+four-component calculation with RKB comes from the negative-energy states
+instead.
+
+### In terms of what GIMIC already computes
+
+GIMIC's GIAO code has, for each basis function, db_k^b = (r × R_k)_b φ_k and
+d2_k^{b,a} = ∂_a db_k^b (`bfeval.f90`: `dfdb`, `d2fdrdb`). Since
+−(e_b × R_k)_a = ∂_a (r × R_k)_b, the N terms of (2) for RMB with London
+orbitals are exactly
+
+    ½ Σ_kl N_kl [ −db_l^b ∂_a φ_k + φ_l d2_k^{b,a} ]  +  (½ e_b × r)_a Σ_kl N_kl φ_l φ_k ,
+
+which is GIMIC's non-relativistic GIAO expression (`jtensor.F90`: the terms
+`prsp1`, `prsp2` and the diamagnetic term, all with the factor ½) with N in
+place of the density matrix. The S terms are the same three contractions
+with S^n, combined with ε_amn like the B matrices. So version 2 needs no new
+basis-function code in GIMIC: only four more matrices and the existing GIAO
+arrays in the four-component contraction. In the non-relativistic limit of a
+closed shell N becomes the density matrix and the spin matrices S and B
+vanish, so (2) goes over into GIMIC's usual formula.
+
+### Proposed file layout
+
+    line 1      GIMIC-XDENS4C 2
+    line 2      n
+    line 3      λ μ                  (each 0 or 1)
+    line 4      G_x G_y G_z          (bohr; used only when λ = 0)
+    then        N, S^x, S^y, S^z     (4 matrices)
+    then        for b = x, y, z:  A^b, B^{b,x}, B^{b,y}, B^{b,z}   (12 matrices, as version 1)
+
+with the matrix layout, basis order and normalisation of version 1, and
+`"balance": "RKB" | "RMB"`, `"gauge": "common origin" | "London"` in the JSON
+file. GIMIC takes the centres R_k from `MOL`.
+
+### Verification
+
+`tools/pyscf2gimic/check_xdens4c_v2_formula.py`, HOF, Dirac–Coulomb HF/6-31G,
+PySCF 2.15.1 with pyscf-properties f364feb, 21 December 2026:
+
+| Scheme | Equation (2) vs four-component trace, 6 points (a.u.; largest element 1.2–2.8) | Shieldings from the current, integrated, vs analytic PySCF (ppm) |
+|---|---:|---:|
+| RKB, common origin (0, 0, 0) | 8.9e-16 | 7.7e-05 |
+| RMB, common origin (0.3, −0.2, 0.5) | 1.1e-15 | 1.1e-04 |
+| RKB, London | 1.1e-15 | 9.7e-06 |
+| RMB, London | 2.2e-15 | 1.4e-05 |
+
+The first column checks the spin algebra of (2). The second checks the
+three-term current itself, including the basis-function derivatives, their
+signs and the absence of further factors: the shielding tensors (all nine
+elements of O, H and F; isotropic values between −71 and 421 ppm) obtained
+by integrating r_K × T / r_K³ over a DFT grid (110 400 points) reproduce the
+analytic PySCF tensors of each scheme. Both sides use the same PySCF
+response, so this validates the current expression and the format, not the
+response equations; for RMB with London orbitals PySCF itself agrees with
+ReSpect to 0.001 ppm for this molecule class (see the project notes).
