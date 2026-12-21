@@ -317,3 +317,45 @@ for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to com
         sys.exit('gimic-prepare --mode shielding %s: exit status %d, output\n%s' % (' '.join(extra), r.returncode, r.stdout))
 print('gimic-prepare --mode shielding: %d grid points, %d left out of the mesh, shieldings %.2f and %.2f ppm'
       % (npts, left, rows[1][3], rows[7][3]))
+
+# four-component densities (experimental): with XDENS4C and no XDENS the
+# inputs use xdens4c and no GIAOs; the shieldings of HOF on the grid of
+# test/four-component are those of that test (DHF/6-31G*, PySCF analytic
+# values within 3e-3 ppm)
+w4 = os.path.join(a.work_dir, 'four-component')
+os.makedirs(w4)
+for n in ('MOL', 'XDENS4C'):
+    shutil.copy(os.path.join(here, '..', 'four-component', 'hof', n), os.path.join(w4, n))
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--no-vtu',
+       '--no-magnetizability', '--angular', '50', '194', '--radial-precision', '1e-10', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=w4, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0 or 'Four-component current from XDENS4C' not in r.stdout:
+    sys.exit('gimic-prepare --mode shielding with XDENS4C failed')
+with open(os.path.join(w4, 'shielding', 'gimic.inp')) as f:
+    inp = f.read()
+if 'xdens4c="../XDENS4C"' not in inp or 'xdens="' in inp or 'GIAO' in inp:
+    sys.exit('gimic.inp for XDENS4C:\n' + inp)
+with open(os.path.join(w4, 'shielding', 'settings.json')) as f:
+    if not json.load(f).get('four_component'):
+        sys.exit('settings.json does not record four_component')
+diag, atom = {}, None
+with open(os.path.join(w4, 'shielding', 'gimic.out')) as f:
+    for line in f:
+        w = line.split()
+        if len(w) == 2 and w[0] == 'atom':
+            atom = int(w[1])
+        elif atom and len(w) == 2 and w[0] in ('sigma_xx', 'sigma_yy', 'sigma_zz'):
+            diag.setdefault(atom, []).append(float(w[1]))
+ref4c = {1: [-236.271082, 390.847471, 133.566828], 2: [26.715979, 14.489190, 15.632574],
+         3: [490.648298, 629.624712, 235.831464]}
+worst = max(abs(diag[k][i] - ref4c[k][i]) for k in ref4c for i in range(3)) if sorted(diag) == [1, 2, 3] else None
+if worst is None or worst > 1e-2:
+    sys.exit('four-component shieldings %s, expected %s' % (diag, ref4c))
+r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--suffix', 'x',
+                    '--openshell', '--yes'], cwd=w4, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   universal_newlines=True)
+if r.returncode == 0 or 'does not go with four-component' not in r.stdout:
+    sys.exit('gimic-prepare --openshell with XDENS4C: not refused\n' + r.stdout)
+print('gimic-prepare with XDENS4C: shieldings within %.1e ppm of the analytic DHF values' % worst)
