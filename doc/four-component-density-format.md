@@ -1,9 +1,10 @@
 # Four-component current densities: the `XDENS4C` file format
 
 Status: experimental, version 1. Approved as the interface for the
-four-component (4c) work on 21 December 2026. Nothing in GIMIC reads this file
-yet; this document is the specification that the exporter (PySCF side) and the
-evaluator (Fortran side) are written against.
+four-component (4c) work on 21 December 2026. This document is the
+specification that the exporter (PySCF side, `tools/pyscf2gimic/xdens4c.py`)
+and the evaluator (GIMIC keyword `xdens4c`) are written against; see "Using it"
+below.
 
 ## Purpose
 
@@ -210,7 +211,9 @@ evaluates equation (1) at the same points and must agree to 1e-10 relative.
 This catches any error in order, normalisation or sign.
 
 A reader must stop when `balance` is not `"RKB"` or `gauge` is not
-`"common origin"` in version 1.
+`"common origin"` in version 1. Since a version 1 file is RKB with a common
+origin by definition, and a later version changes the number on the first
+line, GIMIC checks only that line and does not read the JSON file.
 
 ## Reference implementation (PySCF)
 
@@ -258,6 +261,32 @@ The reference in that check is the full four-component trace
 c Tr₄[α_a Φ D^(b) Φ†] with explicit Dirac matrices and physically scaled
 small-component functions, so it shares no code with equation (1) beyond the
 basis-function values.
+
+## Using it
+
+```
+xdens4c.py hof.xyz hof --basis 6-31g* [--gauge X Y Z]
+```
+
+runs the DHF calculation (SCF thresholds 1e-12 and 1e-7), solves the RKB
+response with a common gauge origin (bohr, default the coordinate origin),
+checks the matrices against the four-component trace at the reference points
+and writes `MOL`, `XDENS4C` and `xdens4c.json` into a new directory. From
+Python, `xdens4c.export(mf, outdir, gauge)` does the same for a converged
+`scf.dhf.DHF` object. In the GIMIC input, `xdens4c="XDENS4C"` replaces
+`xdens`; GIAOs and spherical functions are switched off. Current plots,
+integration and `prop=on` (shieldings and magnetizability by integration)
+work as usual; the electron count is not checked, the current is computed on
+the CPU, and open shells, `nucleus`, `calc=edens` and the rotational
+properties are refused.
+
+`test/four-component` (HOF, DHF/6-31G*) checks GIMIC against the
+four-component trace at the reference points for fields along x, y and z,
+with and without screening (within 1e-9 a.u., the precision of the `.vtu`
+file), and the shieldings by integration (gimic-prepare grid, angular 50–194,
+radial precision 1e-10) against the analytic DHF shieldings of PySCF with
+the same gauge origin (within 3e-3 ppm on all nine diagonal elements; F about
+490 ppm).
 
 ## Later versions
 

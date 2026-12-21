@@ -314,6 +314,11 @@ contains
         ! views of the density matrices of this%xdens
         real(DP), dimension(:,:), pointer :: aodens, pdens
 
+        if (this%xdens%four_c) then
+            call contract_batch_4c(this, n, ct)
+            return
+        end if
+
         nv=this%na
         screened = (this%na < this%nv)
         do ip=1,n
@@ -382,6 +387,73 @@ contains
             ct(3,ip)=ct(3,ip)+dpd(2,ip) ! (3,1)
             ct(6,ip)=ct(6,ip)-dpd(1,ip) ! (3,2)
         end do
+    end subroutine
+
+!
+! contract_batch for xdens4c (experimental): the current density tensor
+! from four-component first-order densities, equation (1) of
+! doc/four-component-density-format.md,
+!
+!   T_ab = sum_kl A^b_kl phi_l d_a phi_k
+!        + eps_amn sum_kl B^{b,n}_kl phi_l d_m phi_k,
+!
+! in GIMIC's convention (minus the charge current, contracted with +B).
+! There is no factor, no diamagnetic term and no GIAO term.
+!
+    subroutine contract_batch_4c(this, n, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(out) :: ct
+
+        integer(I4) :: b, q, m, ip, nv
+        logical :: screened
+        real(DP), dimension(3) :: w
+        real(DP), dimension(:,:), pointer :: s
+
+        nv=this%na
+        screened = (this%na < this%nv)
+        ct(:,1:n)=D0
+        this%rhoblk(1:n)=D0
+        do b=1,3
+            do q=0,3
+                s=>this%xdens%s4c(:,:,q,b)
+                ! y_k = sum_l M_kl phi_l
+                if (screened) then
+                    call gather_sub(this, s, this%psub)
+                    call dens_times(this, 'n', this%psub, this%bfm, this%pdbfm, n)
+                else
+                    call dens_times(this, 'n', s, this%bfm, this%pdbfm, n)
+                end if
+                do ip=1,n
+                    do m=1,3
+                        w(m)=dot_product(this%pdbfm(1:nv,ip), this%drm(1:nv,m,ip))
+                    end do
+                    call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, w)
+                end do
+            end do
+        end do
+    end subroutine
+
+    ! the term of matrix q of one field component: w_m = sum_k y_k d_m phi_k
+    ! goes into the current t as w (q=0) or eps_amn w_m with n=q
+    pure subroutine add_4c_term(t, q, w)
+        real(DP), dimension(3), intent(inout) :: t
+        integer(I4), intent(in) :: q
+        real(DP), dimension(3), intent(in) :: w
+
+        select case (q)
+        case (0)
+            t=t+w
+        case (1) ! n=x: T_y += w_z, T_z -= w_y
+            t(2)=t(2)+w(3)
+            t(3)=t(3)-w(2)
+        case (2) ! n=y: T_z += w_x, T_x -= w_z
+            t(3)=t(3)+w(1)
+            t(1)=t(1)-w(3)
+        case (3) ! n=z: T_x += w_y, T_y -= w_x
+            t(1)=t(1)+w(2)
+            t(2)=t(2)-w(1)
+        end select
     end subroutine
 
     subroutine ctensor(this, r, j, op)
@@ -515,6 +587,22 @@ contains
         real(DP) :: diapam
         ! views of the density matrices of this%xdens
         real(DP), dimension(:,:), pointer :: aodens, pdens
+
+        if (this%xdens%four_c) then
+            ! as contract_batch_4c, for one point
+            ct=D0
+            do b=1,3
+                do k=0,3
+                    pdens=>this%xdens%s4c(:,:,k,b)
+                    this%pdbf=matmul(pdens, bfvec)
+                    do m=1,3
+                        dpd(m)=dot_product(this%pdbf, drvec(1:size(bfvec),m))
+                    end do
+                    call add_4c_term(ct(:,b), k, dpd)
+                end do
+            end do
+            return
+        end if
 
         call get_dens(this%xdens, aodens, spin)
 #ifdef HAVE_BLAS

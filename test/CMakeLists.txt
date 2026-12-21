@@ -157,6 +157,17 @@ add_test(
            --binary-dir=${PROJECT_BINARY_DIR}/bin
            --work-dir=${PROJECT_BINARY_DIR}/test/nuclear-moment
   )
+# four-component current density (xdens4c, experimental): against the
+# four-component trace at points and the analytic DHF shieldings of PySCF
+add_test(
+  NAME
+    four-component
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/four-component/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/four-component
+           --verbose
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)

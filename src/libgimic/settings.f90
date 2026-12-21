@@ -21,6 +21,10 @@ module settings_module
         integer(I4) :: nucleus=0
         character(128) :: xdens_nuc
         real(DP), dimension(3) :: nucleus_pos=0.d0
+        ! experimental: four-component first-order densities (XDENS4C, see
+        ! doc/four-component-density-format.md) instead of xdens
+        character(128) :: xdens4c=''
+        logical :: four_c=.false.
         character(128) :: density
         real(DP), dimension(3) :: magnet
         character(2) :: magnet_axis

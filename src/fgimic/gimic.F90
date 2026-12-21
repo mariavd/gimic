@@ -110,6 +110,8 @@ contains
         end if
         call getkw(input, 'Advanced.diamag', settings%use_diamag)
         call getkw(input, 'Advanced.paramag',settings%use_paramag)
+        call getkw(input, 'xdens4c', settings%xdens4c)
+        settings%four_c = (len_trim(settings%xdens4c) > 0)
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
@@ -169,6 +171,7 @@ contains
                 &implemented for closed-shell molecules only')
             stop 1
         end if
+        if (settings%four_c) call check_four_c()
         call getkw(input, 'Essential.tropicity', settings%tropicity)
         call getkw(input, 'Essential.vorticity', settings%vorticity)
         if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
@@ -212,6 +215,50 @@ contains
             call nl
             stop
         end if
+    end subroutine
+
+    ! xdens4c: the current density tensor from four-component first-order
+    ! densities (experimental). The format is for a common gauge origin
+    ! and Cartesian basis functions, and the closed-shell current needs no
+    ! zeroth-order density, so what depends on GIAOs, spherical functions,
+    ! the electron density or open shells is refused or switched off.
+    subroutine check_four_c()
+        if (settings%is_uhf) call four_c_error('openshell=on')
+        if (settings%nucleus /= 0) call four_c_error('nucleus')
+        if (settings%calc(1:5) == 'edens') call four_c_error('calc=edens')
+        if (settings%prop .and. &
+            (settings%rotational_g .or. settings%spin_rotation)) then
+            ! these use the non-relativistic electron density relations
+            call four_c_error('Properties.rotational_g and spin_rotation')
+        end if
+        if (.not.settings%use_diamag .or. .not.settings%use_paramag) then
+            ! the four-component current has no such split
+            call four_c_error('diamag=off or paramag=off')
+        end if
+        if (keyword_is_set(input, 'Advanced.GIAO') .and. settings%use_giao) then
+            call four_c_error('GIAO=on (XDENS4C v1 is for a common gauge &
+                &origin)')
+        end if
+        if (keyword_is_set(input, 'Advanced.spherical') .and. &
+            settings%use_spherical) then
+            call four_c_error('spherical=on (XDENS4C matrices are in the &
+                &Cartesian basis of MOL)')
+        end if
+        settings%use_giao=.false.
+        settings%use_spherical=.false.
+        call msg_note('EXPERIMENTAL: four-component current density from ' &
+            // trim(settings%xdens4c))
+        call nl
+        call msg_note('  common gauge origin, Cartesian basis; the tensor &
+            &is contracted with +B as usual')
+        call nl
+    end subroutine
+
+    subroutine four_c_error(what)
+        character(*), intent(in) :: what
+
+        call msg_error('xdens4c cannot be used with ' // what)
+        stop 1
     end subroutine
 
     ! Properties.rotational_density: true for electronic, false for tensor
@@ -305,7 +352,9 @@ contains
     function run_dens_file() result(fname)
         character(128) :: fname
 
-        if (settings%nucleus /= 0) then
+        if (settings%four_c) then
+            fname=settings%xdens4c
+        else if (settings%nucleus /= 0) then
             fname=settings%xdens_nuc
         else
             fname=settings%xdens
@@ -313,7 +362,9 @@ contains
     end function
 
     subroutine read_run_dens()
-        if (settings%nucleus /= 0) then
+        if (settings%four_c) then
+            call read_dens4c(xdens, settings%xdens4c)
+        else if (settings%nucleus /= 0) then
             call set_nucleus()
             call read_dens(xdens, settings%xdens_nuc, settings%nucleus)
         else
@@ -340,8 +391,16 @@ contains
             call read_run_dens()
             ! a MOL file that does not match the density gives wrong
             ! results without any other sign
-            call check_electron_count(mol, xdens, settings%check_electrons)
-            call offload_init(mol, xdens)
+            if (settings%four_c) then
+                ! no zeroth-order density to count, and the offload
+                ! kernels do not know the four-component contraction
+                call msg_info('xdens4c: electron count not checked, &
+                    &current computed on the CPU')
+                call nl
+            else
+                call check_electron_count(mol, xdens, settings%check_electrons)
+                call offload_init(mol, xdens)
+            end if
         end if
 
         call new_grid(grid, input, mol)
