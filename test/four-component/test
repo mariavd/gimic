@@ -8,7 +8,14 @@ common gauge origin at the coordinate origin), written by
 tools/pyscf2gimic/xdens4c.py from PySCF 2.15.1 with pyscf-properties
 (mariavd fork, f364feb):
 
-    xdens4c.py hof.xyz hof --basis 6-31g*
+    xdens4c.py hof.xyz hof --basis 6-31g* --balance RKB --gauge 0 0 0
+
+and, for version 2 of the format (restricted magnetic balance, London
+orbitals),
+
+    xdens4c.py hof.xyz hof-rmb-london --basis 6-31g*
+    xdens4c.py hof.xyz hof-rkb-london-sto3g --basis sto-3g --balance RKB
+    xdens4c.py hof.xyz hof-rmb-origin-sto3g --basis sto-3g --gauge 0.3 -0.2 0.5
 
 The grid is that of gimic-prepare --mode shielding --angular 50 194
 --radial-precision 1e-10. References:
@@ -19,9 +26,10 @@ The grid is that of gimic-prepare --mode shielding --angular 50 194
     fields along x, y and z, with and without screening. GIMIC contracts
     the tensor with +B, as for the non-relativistic current.
   * The diagonal of the shielding tensors by integration against the
-    analytic DHF shieldings of PySCF (pyscf.prop.nmr.DHF, mb='RKB',
-    gauge_orig=(0, 0, 0)), which differ only by the grid.
-  * Inputs that XDENS4C v1 does not support stop the run.
+    analytic DHF shieldings of PySCF (pyscf.prop.nmr.DHF), which differ
+    only by the grid: RKB with the origin at (0, 0, 0), and RMB with London
+    orbitals.
+  * Inputs that XDENS4C does not support stop the run.
 
 Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
 """
@@ -33,14 +41,28 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(HERE, 'hof')
+# the test cases and the model that GIMIC reports for them
+CASES = {
+    'hof': 'RKB, common gauge origin; the current depends on the origin',
+    'hof-rmb-london': 'RMB, London orbitals',
+    'hof-rkb-london-sto3g': 'RKB, London orbitals',
+    'hof-rmb-origin-sto3g': 'RMB, common gauge origin (bohr)    0.300000   -0.200000    0.500000',
+}
 
-# pyscf.prop.nmr.DHF(mf, mb='RKB', gauge_orig=(0, 0, 0)), conv_tol 1e-12
-# and conv_tol_grad 1e-7 for the SCF, 1e-10 for the response; ppm
+# pyscf.prop.nmr.DHF(mf) with mb='RKB', gauge_orig=(0, 0, 0) and with
+# mb='RMB', gauge_orig=None (London orbitals), conv_tol 1e-12 and
+# conv_tol_grad 1e-7 for the SCF, 1e-10 for the response; ppm; O, H, F
 SIGMA = {
-    1: [-236.271082, 390.847471, 133.566828],   # O
-    2: [26.715979, 14.489190, 15.632574],        # H
-    3: [490.648298, 629.624712, 235.831464],     # F
+    'hof': {
+        1: [-236.271082, 390.847471, 133.566828],
+        2: [26.715979, 14.489190, 15.632574],
+        3: [490.648298, 629.624712, 235.831464],
+    },
+    'hof-rmb-london': {
+        1: [-391.076519, 283.946089, -61.973748],
+        2: [18.334190, 26.340989, 20.295184],
+        3: [303.585263, 464.897804, 65.381321],
+    },
 }
 TOL_SIGMA = 1e-2     # ppm, the grid
 TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
@@ -88,12 +110,15 @@ def fail(msg):
     sys.exit(1)
 
 
-def setup(work, text, files=('MOL', 'XDENS4C')):
+def setup(work, text, files=('MOL', 'XDENS4C'), case='hof'):
     if os.path.isdir(work):
         shutil.rmtree(work)
     os.makedirs(work)
     for name in files:
-        shutil.copy(os.path.join(DATA, name), work)
+        path = os.path.join(HERE, case, name)
+        if not os.path.exists(path):      # the grid of hof serves all
+            path = os.path.join(HERE, 'hof', name)
+        shutil.copy(path, work)
     with open(os.path.join(work, 'gimic.inp'), 'w') as f:
         f.write(text)
 
@@ -130,15 +155,18 @@ def shieldings(text):
     return sigma
 
 
-def check_points(args, ref):
+def check_points(args, case):
+    with open(os.path.join(HERE, case, 'xdens4c.json')) as f:
+        ref = json.load(f)['reference']
     pts, t = ref['points_bohr'], ref['T']
     worst = 0.0
     for screening in ('off', 'on'):
         for b, axis in enumerate('xyz'):
-            work = os.path.join(args.work_dir, 'points-{0}-screening-{1}'.format(axis, screening))
+            work = os.path.join(args.work_dir, '{0}-points-{1}-screening-{2}'.format(case, axis, screening))
             magnet = [0.0, 0.0, 0.0]
             magnet[b] = 1.0
-            setup(work, POINTS.format(magnet=magnet, screening=screening, extra='', more=''))
+            setup(work, POINTS.format(magnet=magnet, screening=screening, extra='', more=''),
+                  case=case)
             with open(os.path.join(work, 'points.grd'), 'w') as f:
                 f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in pts)
             # one dummy cell, so that jvec.vtu is written
@@ -149,6 +177,8 @@ def check_points(args, ref):
                 fail('points, B along {0}: gimic returned {1}\n{2}'.format(axis, rc, text[-2000:]))
             if 'EXPERIMENTAL: four-component' not in text:
                 fail('points: the note that xdens4c is experimental is missing')
+            if 'xdens4c: ' + CASES[case] not in text:
+                fail('{0}: the model {1!r} is not reported'.format(case, CASES[case]))
             got = vtu_vectors(os.path.join(work, 'jvec.vtu'))
             if len(got) != len(pts):
                 fail('points: {0} vectors for {1} points'.format(len(got), len(pts)))
@@ -157,17 +187,18 @@ def check_points(args, ref):
                     d = abs(got[p][a] - t[p][a][b])
                     worst = max(worst, d)
                     if d > TOL_POINT:
-                        fail('point {0}, current {1}, field {2}, screening={3}: GIMIC {4!r}, '
+                        fail('{6}: point {0}, current {1}, field {2}, screening={3}: GIMIC {4!r}, '
                              'four-component trace {5!r}'.format(p + 1, 'xyz'[a], axis, screening,
-                                                                 got[p][a], t[p][a][b]))
+                                                                 got[p][a], t[p][a][b], case))
     if args.verbose:
-        print('current at {0} points, 3 fields, with and without screening: within {1:.1e} au'
-              .format(len(pts), worst))
+        print('{2}: current at {0} points, 3 fields, with and without screening: within {1:.1e} au'
+              .format(len(pts), worst, case))
 
 
-def check_shielding(args):
-    work = os.path.join(args.work_dir, 'shielding')
-    setup(work, SHIELDING, ('MOL', 'XDENS4C', 'gridfile.grd', 'grid_w.grd', 'nelpts.info', 'coord.au'))
+def check_shielding(args, case):
+    work = os.path.join(args.work_dir, case + '-shielding')
+    setup(work, SHIELDING, ('MOL', 'XDENS4C', 'gridfile.grd', 'grid_w.grd', 'nelpts.info', 'coord.au'),
+          case)
     rc, text = gimic(args.binary_dir, work)
     if rc != 0:
         fail('shielding: gimic returned {0}\n{1}'.format(rc, text[-2000:]))
@@ -175,15 +206,16 @@ def check_shielding(args):
     if sorted(sigma) != [1, 2, 3] or any(len(s) != 3 for s in sigma.values()):
         fail('shielding: the output is incomplete: {0}'.format(sigma))
     worst = 0.0
-    for k, ref in SIGMA.items():
+    for k, ref in SIGMA[case].items():
         for i in range(3):
             d = abs(sigma[k][i] - ref[i])
             worst = max(worst, d)
             if d > TOL_SIGMA:
-                fail('shielding of atom {0}, {1}{1}: GIMIC {2}, PySCF {3} (allowed {4} ppm)'
-                     .format(k, 'xyz'[i], sigma[k][i], ref[i], TOL_SIGMA))
+                fail('{5}: shielding of atom {0}, {1}{1}: GIMIC {2}, PySCF {3} (allowed {4} ppm)'
+                     .format(k, 'xyz'[i], sigma[k][i], ref[i], TOL_SIGMA, case))
     if args.verbose:
-        print('shieldings by integration: within {0:.1e} ppm of the analytic DHF values'.format(worst))
+        print('{1}: shieldings by integration: within {0:.1e} ppm of the analytic DHF values'
+              .format(worst, case))
 
 
 def check_refusals(args):
@@ -206,7 +238,9 @@ def check_refusals(args):
     # a file that is not XDENS4C, and one for another basis
     for name, content, message in (
             ('header', 'GIMIC-XDENS 1\n32\n', 'does not start with GIMIC-XDENS4C'),
-            ('version', 'GIMIC-XDENS4C 2\n32\n', 'format version 2'),
+            ('version', 'GIMIC-XDENS4C 3\n32\n', 'format version 3'),
+            ('model', 'GIMIC-XDENS4C 2\n32\n1 2\n0 0 0\n', 'has no valid lambda, mu'),
+            ('length', 'GIMIC-XDENS4C 2\n32\n1 1\n0 0 0\n0.0\n', 'in matrix 1 of 16'),
             ('size', 'GIMIC-XDENS4C 1\n31\n', 'the file is for 31 basis functions')):
         work = os.path.join(args.work_dir, 'refuse-file-' + name)
         setup(work, POINTS.format(magnet=[0.0, 0.0, 1.0], screening='off', extra='', more=''),
@@ -229,10 +263,10 @@ def main():
     ap.add_argument('--verbose', action='store_true')
     args = ap.parse_args()
 
-    with open(os.path.join(DATA, 'xdens4c.json')) as f:
-        info = json.load(f)
-    check_points(args, info['reference'])
-    check_shielding(args)
+    for case in CASES:
+        check_points(args, case)
+    for case in SIGMA:
+        check_shielding(args, case)
     check_refusals(args)
     print('passed')
 

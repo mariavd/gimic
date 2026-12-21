@@ -22,6 +22,14 @@ module dens_class
         ! doc/four-component-density-format.md; da is then zero
         logical :: four_c=.false.
         real(DP), dimension(:,:,:,:), pointer :: s4c => null()
+        ! format version 2: s4c0(:,:,q) holds N (q=0) and S^x, S^y, S^z
+        ! (q=1,2,3) of the unperturbed density; with London orbitals
+        ! (lambda=1) and restricted magnetic balance (mu=1). The common
+        ! gauge origin is used without London orbitals only
+        logical :: four_c_v2=.false.
+        logical :: london4c=.false., rmb4c=.false.
+        real(DP), dimension(3) :: gauge4c=D0
+        real(DP), dimension(:,:,:), pointer :: s4c0 => null()
     end type
 
     private
@@ -208,14 +216,17 @@ contains
     ! Read an XDENS4C file (doc/four-component-density-format.md): the line
     ! 'GIMIC-XDENS4C 1', the number of Cartesian basis functions, then the
     ! twelve n x n matrices A^b, B^{b,x}, B^{b,y}, B^{b,z} for b = x, y, z,
-    ! each in column order. The matrices are not symmetric; with a
-    ! TURBOMOLE MOL file both indices are reordered as for XDENS.
+    ! each in column order. Version 2 has two more header lines, lambda mu
+    ! (London orbitals, magnetic balance; 0 or 1) and the gauge origin, and
+    ! the matrices N, S^x, S^y, S^z before the twelve. The matrices are not
+    ! symmetric; with a TURBOMOLE MOL file both indices are reordered as for
+    ! XDENS.
     subroutine read_dens4c(this, fname)
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: fname
 
         character(64) :: tag
-        integer(I4) :: version, n, ncgto, b, q, i, ios
+        integer(I4) :: version, n, ncgto, b, q, ios, lambda, mu, nmat, imat
         type(reorder_t) :: order
 
         ncgto=get_ncgto(this%mol)
@@ -230,9 +241,9 @@ contains
                 &with GIMIC-XDENS4C')
             stop 1
         end if
-        if (version /= 1) then
+        if (version /= 1 .and. version /= 2) then
             write(str_g, '(a,i0,a)') 'xdens4c: format version ', version, &
-                ' is not supported (only 1)'
+                ' is not supported (only 1 and 2)'
             call msg_error(str_g)
             stop 1
         end if
@@ -244,18 +255,38 @@ contains
             stop 1
         end if
 
+        this%four_c_v2=(version == 2)
+        this%london4c=.false.
+        this%rmb4c=.false.
+        this%gauge4c=D0
+        if (this%four_c_v2) then
+            read(XDFD, *, iostat=ios) lambda, mu
+            if (ios == 0) read(XDFD, *, iostat=ios) this%gauge4c
+            if (ios /= 0 .or. lambda < 0 .or. lambda > 1 .or. &
+                mu < 0 .or. mu > 1) then
+                call msg_error('xdens4c: the header of ' // trim(fname) // &
+                    ' has no valid lambda, mu (0 or 1) and gauge origin')
+                stop 1
+            end if
+            this%london4c=(lambda == 1)
+            this%rmb4c=(mu == 1)
+        end if
+
         if (associated(this%s4c)) deallocate(this%s4c)
+        if (associated(this%s4c0)) deallocate(this%s4c0)
         allocate(this%s4c(n,n,0:3,3))
+        nmat=12
+        imat=0
+        if (this%four_c_v2) then
+            nmat=16
+            allocate(this%s4c0(n,n,0:3))
+            do q=0,3
+                call read_matrix(this%s4c0(:,:,q))
+            end do
+        end if
         do b=1,3
             do q=0,3
-                read(XDFD, *, iostat=ios) this%s4c(:,:,q,b)
-                if (ios /= 0) then
-                    write(str_g, '(a,i0,a,i0,a)') 'xdens4c: ' // trim(fname) &
-                        // ' ends or is unreadable in matrix ', 4*(b-1)+q+1, &
-                        ' of 12 (', ios, ')'
-                    call msg_error(str_g)
-                    stop 1
-                end if
+                call read_matrix(this%s4c(:,:,q,b))
             end do
         end do
         close(XDFD)
@@ -267,16 +298,40 @@ contains
             call new_reorder(order, this%mol)
             call msg_info('Reordering densities [TURBOMOLE]')
             call turbo_reorder(order)
-            do b=1,3
-                do q=0,3
-                    call reorder_cols(order, this%s4c(:,:,q,b))
-                    do i=1,n
-                        call reorder_vec(order, this%s4c(:,i,q,b))
-                    end do
+            do q=0,3
+                if (this%four_c_v2) call reorder_matrix(this%s4c0(:,:,q))
+                do b=1,3
+                    call reorder_matrix(this%s4c(:,:,q,b))
                 end do
             end do
             call del_reorder(order)
         end if
+
+    contains
+        subroutine read_matrix(m)
+            real(DP), dimension(:,:), intent(out) :: m
+
+            imat=imat+1
+            read(XDFD, *, iostat=ios) m
+            if (ios /= 0) then
+                write(str_g, '(a,i0,a,i0,a,i0,a)') 'xdens4c: ' // &
+                    trim(fname) // ' ends or is unreadable in matrix ', &
+                    imat, ' of ', nmat, ' (', ios, ')'
+                call msg_error(str_g)
+                stop 1
+            end if
+        end subroutine
+
+        subroutine reorder_matrix(m)
+            real(DP), dimension(:,:), intent(inout) :: m
+
+            integer(I4) :: i
+
+            call reorder_cols(order, m)
+            do i=1,n
+                call reorder_vec(order, m(:,i))
+            end do
+        end subroutine
     end subroutine
 
     subroutine read_array(iunit,n,array)
@@ -300,6 +355,7 @@ contains
             deallocate(this%db)
         end if
         if (associated(this%s4c)) deallocate(this%s4c)
+        if (associated(this%s4c0)) deallocate(this%s4c0)
         this%four_c=.false.
 
     end subroutine

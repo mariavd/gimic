@@ -1,6 +1,8 @@
 # Four-component current densities: the `XDENS4C` file format
 
-Status: experimental, version 1. Approved as the interface for the
+Status: experimental, versions 1 and 2, both implemented. Version 2 (London
+orbitals and magnetic balance) is the one to use for results; version 1 is
+for testing. Approved as the interface for the
 four-component (4c) work on 21 December 2026. This document is the
 specification that the exporter (PySCF side, `tools/pyscf2gimic/xdens4c.py`)
 and the evaluator (GIMIC keyword `xdens4c`) are written against; see "Using it"
@@ -26,8 +28,10 @@ Scope of version 1:
   and a common gauge origin.
 
 This model depends on the gauge origin and converges slowly with the basis
-set. It is meant for testing the interface. London orbitals and magnetic
-balance need additional terms (see "Later versions").
+set. It is meant for testing the interface: the net ring-current strength of
+benzene (DHF/6-31G*) went from 1.2 to 10.7 nA/T when the origin was moved from
+the ring centre to a C–C bond. London orbitals and magnetic balance need
+additional terms (see "Version 2").
 
 ## Files
 
@@ -265,52 +269,42 @@ basis-function values.
 ## Using it
 
 ```
-xdens4c.py hof.xyz hof --basis 6-31g* [--gauge X Y Z]
+xdens4c.py hof.xyz hof --basis 6-31g*                                 # RMB, London orbitals
+xdens4c.py hof.xyz hof --basis 6-31g* [--balance RKB] [--gauge X Y Z]  # other schemes
 ```
 
-runs the DHF calculation (SCF thresholds 1e-12 and 1e-7), solves the RKB
-response with a common gauge origin (bohr, default the coordinate origin),
-checks the matrices against the four-component trace at the reference points
-and writes `MOL`, `XDENS4C` and `xdens4c.json` into a new directory. From
-Python, `xdens4c.export(mf, outdir, gauge)` does the same for a converged
-`scf.dhf.DHF` object. In the GIMIC input, `xdens4c="XDENS4C"` replaces
-`xdens`; GIAOs and spherical functions are switched off. Current plots,
-integration and `prop=on` (shieldings and magnetizability by integration)
-work as usual; the electron count is not checked, the current is computed on
-the CPU, and open shells, `nucleus`, `calc=edens` and the rotational
-properties are refused.
+runs the DHF calculation (SCF thresholds 1e-12 and 1e-7), solves the response
+equations, checks the matrices against the four-component trace at the
+reference points and writes `MOL`, `XDENS4C` and `xdens4c.json` into a new
+directory. The default is RMB with London orbitals. `--gauge` gives a common
+gauge origin (bohr) instead of London orbitals. RKB with a common origin is
+written as version 1, everything else as version 2. From Python,
+`xdens4c.export(mf, outdir, gauge=None, balance='RMB')` does the same for a
+converged `scf.dhf.DHF` object.
 
-`test/four-component` (HOF, DHF/6-31G*) checks GIMIC against the
-four-component trace at the reference points for fields along x, y and z,
-with and without screening (within 1e-9 a.u., the precision of the `.vtu`
-file), and the shieldings by integration (gimic-prepare grid, angular 50–194,
-radial precision 1e-10) against the analytic DHF shieldings of PySCF with
-the same gauge origin (within 3e-3 ppm on all nine diagonal elements; F about
-490 ppm).
+In the GIMIC input, `xdens4c="XDENS4C"` replaces `xdens`; the file says which
+scheme it is for, and GIMIC prints it. `GIAO=on` and `spherical=on` are
+errors. Current plots, integration and `prop=on` (shieldings and
+magnetizability by integration) work as usual; the electron count is not
+checked, the current is computed on the CPU, and open shells, `nucleus`,
+`calc=edens` and the rotational properties are refused.
 
-## Later versions
+`test/four-component` (HOF) checks GIMIC against the four-component trace at
+the reference points for fields along x, y and z, with and without screening,
+for the four schemes (within 1e-9 a.u., the precision of the `.vtu` file). It
+also checks the shieldings by integration (gimic-prepare grid, angular
+50–194, radial precision 1e-10) against the analytic DHF/6-31G* shieldings of
+PySCF, for RKB with a common origin and RMB with London orbitals (within
+3e-3 ppm on all nine diagonal elements).
 
-London orbitals and restricted magnetic balance make the basis depend on the
-field. The current then has two more terms, in which the derivative of the
-basis functions is contracted with the unperturbed density,
+## Two-component densities
 
-    ρ^(b) = Φ D^(b) Φ† + Φ^(b) D⁰ Φ† + Φ D⁰ Φ^(b)† ,
+The layout of version 1, without the small component, can carry two-component
+(X2C) densities once the transformed current operator is defined.
 
-and D^(b) contains the contribution of the overlap derivative. In the scalar
-⊗ spin basis the derivative of a London phase is a position-dependent
-factor on a scalar function, which GIMIC already handles, and the magnetic
-balance term adds a contraction without a gradient. A later version will add
-the matrices of the unperturbed density and of these terms, and the keys
-`balance: "RMB"` and `gauge: "London"`. Readers of version 1 must refuse
-such files.
+## Version 2: London orbitals and magnetic balance
 
-The same layout, without the small component, can carry two-component (X2C)
-densities once the transformed current operator is defined.
-
-## Version 2 (proposed, 21 December 2026): London orbitals and magnetic balance
-
-Status: derived and checked numerically; the file layout below is a proposal
-and nothing reads or writes it yet. Version 1 stays valid.
+Version 1 files stay valid.
 
 Version 1 depends on the gauge origin. Version 2 removes that with London
 orbitals, and adds restricted magnetic balance (RMB), the scheme in which
@@ -399,13 +393,13 @@ orbitals are exactly
 which is GIMIC's non-relativistic GIAO expression (`jtensor.F90`: the terms
 `prsp1`, `prsp2` and the diamagnetic term, all with the factor ½) with N in
 place of the density matrix. The S terms are the same three contractions
-with S^n, combined with ε_amn like the B matrices. So version 2 needs no new
-basis-function code in GIMIC: only four more matrices and the existing GIAO
-arrays in the four-component contraction. In the non-relativistic limit of a
+with S^n, combined with ε_amn like the B matrices. GIMIC evaluates (2) in the
+form given above, for all four schemes, from the basis functions, their
+gradients and their centres (`add_4c_v2` in `jtensor.F90`). In the non-relativistic limit of a
 closed shell N becomes the density matrix and the spin matrices S and B
 vanish, so (2) goes over into GIMIC's usual formula.
 
-### Proposed file layout
+### File layout
 
     line 1      GIMIC-XDENS4C 2
     line 2      n
@@ -416,7 +410,8 @@ vanish, so (2) goes over into GIMIC's usual formula.
 
 with the matrix layout, basis order and normalisation of version 1, and
 `"balance": "RKB" | "RMB"`, `"gauge": "common origin" | "London"` in the JSON
-file. GIMIC takes the centres R_k from `MOL`.
+file. GIMIC takes the centres R_k from `MOL`. A reader of version 1 only must
+refuse the file, which it does by the version number.
 
 ### Verification
 
@@ -440,3 +435,8 @@ response, so this validates the current expression and the format, not the
 response equations; for RMB with London orbitals PySCF itself agrees with
 ReSpect to better than 0.01 ppm per tensor element (HOF, HBr and HI,
 uncontracted double-zeta basis sets, 21 December 2026).
+
+`test/four-component` checks GIMIC's evaluation of (2), see "Using it". The
+current of RMB with London orbitals does not depend on the position of the
+molecule: shifting HOF by (1.5, −2, 1) Å changed T by at most 5e-7 a.u. at ten
+points (largest element 1.15 a.u., DHF/6-31G*), the convergence of the SCF.

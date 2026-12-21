@@ -57,11 +57,13 @@ xdens\_nuc=XDENS\_NUC
 
 xdens4c=XDENS4C
     Experimental. Compute the current from four-component (Dirac–Coulomb
-    HF, restricted kinetic balance, common gauge origin) first-order
+    HF; restricted magnetic or kinetic balance, London orbitals or a common
+    gauge origin, as the file says) first-order
     densities in the ``XDENS4C`` format, written by
     ``tools/pyscf2gimic/xdens4c.py``; see
-    ``doc/four-component-density-format.md``. GIAOs and spherical
-    functions are switched off (setting either on is an error), and
+    ``doc/four-component-density-format.md``. ``GIAO=on`` and
+    ``spherical=on`` are errors (London orbitals are used when the file is
+    for them), and
     ``openshell``, ``nucleus``, ``calc=edens`` and the rotational
     properties are refused. Default: empty, not used.
 

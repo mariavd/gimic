@@ -184,9 +184,9 @@ def nucleus_input(text, k):
 def four_c_setting(args, rec, quiet=False):
     """--four-component, or XDENS4C without XDENS: the current from
     four-component first-order densities (experimental, xdens4c.py; see
-    doc/four-component-density-format.md). The file has the common gauge
-    origin of the export, so the inputs get xdens4c instead of xdens and no
-    GIAOs."""
+    doc/four-component-density-format.md). The file says if it is for London
+    orbitals or a common gauge origin, so the inputs get xdens4c instead of
+    xdens and no GIAO keyword."""
     wanted = args.four_component or bool(rec and rec.get('four_component'))
     if not wanted and args.nucleus is None and not (rec and rec.get('nucleus')):
         wanted = os.path.isfile('XDENS4C') and not os.path.exists('XDENS')
@@ -196,8 +196,15 @@ def four_c_setting(args, rec, quiet=False):
         sys.exit('--four-component needs XDENS4C (tools/pyscf2gimic/xdens4c.py)')
     with open('XDENS4C') as f:
         head = f.readline().split()
-    if head != ['GIMIC-XDENS4C', '1']:
-        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1"')
+        f.readline()
+        model = f.readline().split()      # version 2: London orbitals, magnetic balance
+    if head == ['GIMIC-XDENS4C', '1']:
+        model = 'RKB, common gauge origin of the export'
+    elif head == ['GIMIC-XDENS4C', '2'] and len(model) == 2:
+        model = '%s, %s' % ('RMB' if model[1] == '1' else 'RKB', 'London orbitals' if model[0] == '1'
+                            else 'common gauge origin of the export')
+    else:
+        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1" or "GIMIC-XDENS4C 2"')
     for opt, given in (('--openshell', args.openshell or (rec and rec.get('openshell'))),
                        ('--nucleus', args.nucleus is not None or (rec and rec.get('nucleus'))),
                        ('--rotational-g', getattr(args, 'rotational_g', False) or (rec and rec.get('rotational_g'))),
@@ -205,7 +212,7 @@ def four_c_setting(args, rec, quiet=False):
         if given:
             sys.exit('%s does not go with four-component densities (XDENS4C)' % opt)
     if not quiet:
-        print('Four-component current from XDENS4C (experimental): common gauge origin of the export, no GIAOs')
+        print('Four-component current from XDENS4C (experimental): %s' % model)
     return True
 
 
