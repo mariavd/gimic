@@ -10,13 +10,18 @@ module dens_class
 
     public new_dens, read_dens, set_dens, set_pdens
     public get_dens, get_pdens, del_dens, dens_t
-    public read_modens
+    public read_modens, read_dens4c
 
     type dens_t
         type(molecule_t), pointer :: mol
         real(DP), dimension(:,:,:), pointer :: da, db
         logical :: pdens_p=.true.
         integer(I4) :: spin
+        ! xdens4c (experimental): s4c(:,:,q,b) for the field component b
+        ! holds A^b (q=0) and B^{b,x}, B^{b,y}, B^{b,z} (q=1,2,3) of
+        ! doc/four-component-density-format.md; da is then zero
+        logical :: four_c=.false.
+        real(DP), dimension(:,:,:,:), pointer :: s4c => null()
     end type
 
     private
@@ -200,6 +205,80 @@ contains
         call textread_close(file)
     end subroutine
 
+    ! Read an XDENS4C file (doc/four-component-density-format.md): the line
+    ! 'GIMIC-XDENS4C 1', the number of Cartesian basis functions, then the
+    ! twelve n x n matrices A^b, B^{b,x}, B^{b,y}, B^{b,z} for b = x, y, z,
+    ! each in column order. The matrices are not symmetric; with a
+    ! TURBOMOLE MOL file both indices are reordered as for XDENS.
+    subroutine read_dens4c(this, fname)
+        type(dens_t), intent(inout) :: this
+        character(*), intent(in) :: fname
+
+        character(64) :: tag
+        integer(I4) :: version, n, ncgto, b, q, i, ios
+        type(reorder_t) :: order
+
+        ncgto=get_ncgto(this%mol)
+        open(XDFD, file=fname, status='old', iostat=ios)
+        if (ios /= 0) then
+            call msg_critical('xdens4c: cannot open ' // trim(fname))
+            stop 1
+        end if
+        read(XDFD, *, iostat=ios) tag, version
+        if (ios /= 0 .or. trim(tag) /= 'GIMIC-XDENS4C') then
+            call msg_error('xdens4c: ' // trim(fname) // ' does not start &
+                &with GIMIC-XDENS4C')
+            stop 1
+        end if
+        if (version /= 1) then
+            write(str_g, '(a,i0,a)') 'xdens4c: format version ', version, &
+                ' is not supported (only 1)'
+            call msg_error(str_g)
+            stop 1
+        end if
+        read(XDFD, *, iostat=ios) n
+        if (ios /= 0 .or. n /= ncgto) then
+            write(str_g, '(a,i0,a,i0,a)') 'xdens4c: the file is for ', n, &
+                ' basis functions, MOL has ', ncgto, ' Cartesian ones'
+            call msg_error(str_g)
+            stop 1
+        end if
+
+        if (associated(this%s4c)) deallocate(this%s4c)
+        allocate(this%s4c(n,n,0:3,3))
+        do b=1,3
+            do q=0,3
+                read(XDFD, *, iostat=ios) this%s4c(:,:,q,b)
+                if (ios /= 0) then
+                    write(str_g, '(a,i0,a,i0,a)') 'xdens4c: ' // trim(fname) &
+                        // ' ends or is unreadable in matrix ', 4*(b-1)+q+1, &
+                        ' of 12 (', ios, ')'
+                    call msg_error(str_g)
+                    stop 1
+                end if
+            end do
+        end do
+        close(XDFD)
+        this%four_c=.true.
+        this%da=D0
+        if (associated(this%db)) this%db=D0
+
+        if (is_turbomole) then
+            call new_reorder(order, this%mol)
+            call msg_info('Reordering densities [TURBOMOLE]')
+            call turbo_reorder(order)
+            do b=1,3
+                do q=0,3
+                    call reorder_cols(order, this%s4c(:,:,q,b))
+                    do i=1,n
+                        call reorder_vec(order, this%s4c(:,i,q,b))
+                    end do
+                end do
+            end do
+            call del_reorder(order)
+        end if
+    end subroutine
+
     subroutine read_array(iunit,n,array)
       integer iunit, n, i
       double precision array(n)
@@ -220,6 +299,8 @@ contains
         if (settings%is_uhf.and.associated(this%db)) then
             deallocate(this%db)
         end if
+        if (associated(this%s4c)) deallocate(this%s4c)
+        this%four_c=.false.
 
     end subroutine
 

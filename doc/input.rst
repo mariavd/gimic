@@ -55,6 +55,16 @@ xdens\_nuc=XDENS\_NUC
     Name of the file with the densities for ``nucleus`` (written by
     ``pyscf2gimic.py --nuclei``).
 
+xdens4c=XDENS4C
+    Experimental. Compute the current from four-component (Dirac–Coulomb
+    HF, restricted kinetic balance, common gauge origin) first-order
+    densities in the ``XDENS4C`` format, written by
+    ``tools/pyscf2gimic/xdens4c.py``; see
+    ``doc/four-component-density-format.md``. GIAOs and spherical
+    functions are switched off (setting either on is an error), and
+    ``openshell``, ``nucleus``, ``calc=edens`` and the rotational
+    properties are refused. Default: empty, not used.
+
 debug=1
     Set debug level. The higher the number, the more useless output one
     gets.
