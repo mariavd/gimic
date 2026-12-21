@@ -42,7 +42,7 @@ densities (without the inertia tensor and the nuclear factors) instead.
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
-Needs MOL and XDENS in the working directory. The geometry is taken from
+Needs MOL and XDENS (or XDENS4C, four-component, experimental) in the working directory. The geometry is taken from
 coord (Turbomole, bohr), coord.xyz (Angstrom) or, failing both, from MOL.
 """
 
@@ -181,10 +181,45 @@ def nucleus_input(text, k):
     return text.replace('xdens="../XDENS"\n', 'xdens="../XDENS"\nnucleus=%d\nxdens_nuc="../XDENS_NUC"\n' % k, 1)
 
 
-def load_geometry(need_xdens=True):
-    for name in ('MOL', 'XDENS') if need_xdens else ('MOL',):
+def four_c_setting(args, rec, quiet=False):
+    """--four-component, or XDENS4C without XDENS: the current from
+    four-component first-order densities (experimental, xdens4c.py; see
+    doc/four-component-density-format.md). The file has the common gauge
+    origin of the export, so the inputs get xdens4c instead of xdens and no
+    GIAOs."""
+    wanted = args.four_component or bool(rec and rec.get('four_component'))
+    if not wanted and args.nucleus is None and not (rec and rec.get('nucleus')):
+        wanted = os.path.isfile('XDENS4C') and not os.path.exists('XDENS')
+    if not wanted:
+        return False
+    if not os.path.isfile('XDENS4C'):
+        sys.exit('--four-component needs XDENS4C (tools/pyscf2gimic/xdens4c.py)')
+    with open('XDENS4C') as f:
+        head = f.readline().split()
+    if head != ['GIMIC-XDENS4C', '1']:
+        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1"')
+    for opt, given in (('--openshell', args.openshell or (rec and rec.get('openshell'))),
+                       ('--nucleus', args.nucleus is not None or (rec and rec.get('nucleus'))),
+                       ('--rotational-g', getattr(args, 'rotational_g', False) or (rec and rec.get('rotational_g'))),
+                       ('--spin-rotation', getattr(args, 'spin_rotation', False) or (rec and rec.get('spin_rotation')))):
+        if given:
+            sys.exit('%s does not go with four-component densities (XDENS4C)' % opt)
+    if not quiet:
+        print('Four-component current from XDENS4C (experimental): common gauge origin of the export, no GIAOs')
+    return True
+
+
+def four_c_input(text):
+    """the input for XDENS4C instead of XDENS"""
+    text = text.replace('xdens="../XDENS"\n', 'xdens4c="../XDENS4C"   # experimental, four-component\n', 1)
+    return text.replace('    GIAO=on\n', '', 1)
+
+
+def load_geometry(need_xdens=True, four_c=False):
+    dens = 'XDENS4C' if four_c else 'XDENS'
+    for name in ('MOL', dens) if need_xdens else ('MOL',):
         if not os.path.exists(name):
-            sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
+            sys.exit('%s not found: run gimic-prepare in the directory with MOL and %s' % (name, dens))
     if os.path.exists('coord'):
         atoms = read_coord()
     elif os.path.exists('coord.xyz'):
@@ -404,6 +439,8 @@ def write_input(p, dirname):
                         distance=p['distance'], spacing_h=p['spacing'], spacing_w=p['spacing_w'],
                         down=-p['down'], up=p['up'], inn=-p['in'], out=p['out'],
                         dw=dw, dh=dh, rotation=rotation)
+    if p.get('four_component'):
+        text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
 
@@ -1078,6 +1115,7 @@ def main_3d(args, ask, atoms, rec):
     if p['tropicity'] and p['openshell']:
         sys.exit('--tropicity is not available for open-shell molecules')
     p['nucleus'] = nucleus_setting(args, rec, natoms)
+    p['four_component'] = four_c_setting(args, rec)
     if p['nucleus']:
         if p['openshell']:
             sys.exit('--nucleus is not available for open-shell molecules')
@@ -1162,6 +1200,8 @@ def main_3d(args, ask, atoms, rec):
                            lx=p['lengths'][0], ly=p['lengths'][1], lz=p['lengths'][2])
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
+    if p.get('four_component'):
+        text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1599,16 +1639,18 @@ def main_shielding(args, ask, rec):
         return given if given is not None else (rec[name] if rec and rec.get(name) is not None else default)
 
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
-    for name in ('MOL',) if nuc_wanted else ('MOL', 'XDENS'):
+    four_c = four_c_setting(args, rec)
+    dens = 'XDENS4C' if four_c else 'XDENS'
+    for name in ('MOL',) if nuc_wanted else ('MOL', dens):
         if not os.path.exists(name):
-            sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS' % name)
+            sys.exit('%s not found: run gimic-prepare in the directory with MOL and %s' % (name, dens))
     if args.openshell or (rec and rec.get('openshell')):
         sys.exit('--mode shielding is not available for open-shell molecules yet')
     batoms = read_mol_basis()
     natoms = len(batoms)
     atoms = [(a['element'],) + a['xyz'] for a in batoms]
     print('%d atoms from MOL (coordinates in bohr)' % natoms)
-    p = {'mode': 'shielding', 'openshell': False}
+    p = {'mode': 'shielding', 'openshell': False, 'four_component': four_c}
     # the moment of a nucleus instead of the field: the integrals are the
     # orbital part of the spin-spin couplings with that nucleus
     p['nucleus'] = nucleus_setting(args, rec, natoms)
@@ -1762,6 +1804,8 @@ def main_shielding(args, ask, rec):
                                                       if rotational and p['rotational_density'] == 'electronic' else '']))
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
+    if p.get('four_component'):
+        text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
@@ -1945,6 +1989,9 @@ def parse_args():
     ap.add_argument('--radial-precision', type=float, metavar='X', help='shielding: radial precision of the grid [1e-12]')
     ap.add_argument('--grid-from', metavar='DIR', help='shielding: take the grid (and its mesh, if there) from this run directory instead of making it')
     ap.add_argument('--openshell', action='store_true', help='open-shell density')
+    ap.add_argument('--four-component', action='store_true',
+                    help='experimental: four-component first-order densities from XDENS4C (tools/pyscf2gimic/xdens4c.py) '
+                         'instead of XDENS; the default when XDENS4C is there and XDENS is not')
     ap.add_argument('--tropicity', action='store_true',
                     help='also split the current into its diatropic and paratropic parts by following the streamline '
                          'through every grid point (tropicity_profile.dat; 3d: jvec_dia.vti, jvec_para.vti, '
@@ -2024,7 +2071,8 @@ def main():
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
     if nuc_wanted and mode != '3d':
         sys.exit('--nucleus goes with --mode 3d and --mode shielding only')
-    atoms = load_geometry(need_xdens=not nuc_wanted)
+    four_c = four_c_setting(args, rec, quiet=(mode == '3d'))
+    atoms = load_geometry(need_xdens=not nuc_wanted, four_c=four_c)
     natoms = len(atoms)
     print('%d atoms (coordinates in bohr)' % natoms)
 
@@ -2038,7 +2086,8 @@ def main():
     if mode == '3d':
         return main_3d(args, ask, atoms, rec)
     p = {'mode': mode, 'openshell': args.openshell or bool(rec and rec.get('openshell')),
-         'tropicity': args.tropicity or bool(rec and rec.get('tropicity'))}
+         'tropicity': args.tropicity or bool(rec and rec.get('tropicity')),
+         'four_component': four_c}
 
     # the bond
     if args.bond:
