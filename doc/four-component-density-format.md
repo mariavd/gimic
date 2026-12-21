@@ -438,4 +438,5 @@ by integrating r_K × T / r_K³ over a DFT grid (110 400 points) reproduce the
 analytic PySCF tensors of each scheme. Both sides use the same PySCF
 response, so this validates the current expression and the format, not the
 response equations; for RMB with London orbitals PySCF itself agrees with
-ReSpect to 0.001 ppm for this molecule class (see the project notes).
+ReSpect to better than 0.01 ppm per tensor element (HOF, HBr and HI,
+uncontracted double-zeta basis sets, 21 December 2026).
