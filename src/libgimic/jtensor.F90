@@ -48,6 +48,7 @@ module jtensor_class
 
     public new_jtensor, del_jtensor, jtensor, get_jvector
     public ctensor, ctensor_batch, jvector, dia_vector
+    public spin_kinetic_batch
     public jtensor_t, JT_BLOCK
 
     private
@@ -218,6 +219,50 @@ contains
                         // trim(op) // '''')
                     stop 1
             end select
+        end do
+    end subroutine
+
+    ! The kinetic energy density of the spin density at the points r(3,npts),
+    ! tau(i) = 1/2 sum_kl (Da - Db)_kl grad phi_k . grad phi_l, which
+    ! integrates to <T>_alpha - <T>_beta (open shells; not for xdens4c).
+    subroutine spin_kinetic_batch(this, r, tau)
+        type(jtensor_t) :: this
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:), intent(out) :: tau
+
+        integer(I4) :: i0, i1, n, npts, ip, m, na, spin
+        real(DP) :: sgn
+        logical :: screened
+        real(DP), dimension(:,:), pointer :: aodens
+
+        npts=size(r,2)
+        tau=D0
+        do i0=1,npts,JT_BLOCK
+            n=min(JT_BLOCK, npts-i0+1)
+            i1=i0+n-1
+            call eval_basis_block(this, n, r(:,i0:i1))
+            na=this%na
+            screened = (this%na < this%nv)
+            do spin=spin_a, spin_b, spin_b-spin_a
+                sgn=0.5d0
+                if (spin == spin_b) sgn=-0.5d0
+                call get_dens(this%xdens, aodens, spin)
+                if (screened) call gather_sub(this, aodens, this%dsub)
+                do m=1,3
+                    this%pdbfm(1:na,1:n)=this%drm(1:na,m,1:n)
+                    if (screened) then
+                        call dens_times(this, 'n', this%dsub, this%pdbfm, &
+                            this%denbfm, n)
+                    else
+                        call dens_times(this, 'n', aodens, this%pdbfm, &
+                            this%denbfm, n)
+                    end if
+                    do ip=1,n
+                        tau(i0+ip-1)=tau(i0+ip-1)+sgn*dot_product( &
+                            this%denbfm(1:na,ip), this%pdbfm(1:na,ip))
+                    end do
+                end do
+            end do
         end do
     end subroutine
 

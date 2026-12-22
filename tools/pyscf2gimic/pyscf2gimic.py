@@ -6,7 +6,9 @@ GIMIC needs the AO density matrix and the three GIAO magnetically perturbed
 AO density matrices. PySCF computes the latter with the NMR module of the
 pyscf-properties extension (pip install pyscf pyscf-properties).
 
-Closed-shell RHF and RKS only (hybrid and pure functionals). Spherical and
+Closed-shell RHF and RKS, and open-shell UHF and UKS (hybrid and pure
+functionals; no ROHF). For an open shell XDENS holds the four alpha matrices
+and then the four beta ones: run GIMIC with openshell=true. Spherical and
 Cartesian basis sets both work: spherical densities are written in the
 equivalent Cartesian basis, which is what GIMIC reads.
 
@@ -92,12 +94,47 @@ def _patch_vxc_giao():
     nmr_rks.get_vxc_giao = get_vxc_giao
 
 
+def _gen_vind_uhf(mf, mo_coeff, mo_occ):
+    """As _gen_vind, for UHF/UKS: pyscf-properties 0.1.0 fails when the
+    numbers of alpha and beta electrons differ."""
+    vresp = mf.gen_response(hermi=2)
+    orbo = [mo_coeff[s][:, mo_occ[s] > 0] for s in (0, 1)]
+    nocca = orbo[0].shape[1]
+    nmo = mo_coeff[0].shape[1]
+
+    def vind(mo1):
+        nset = mo1.shape[0]
+        part = (mo1[:, :nocca * nmo].reshape(nset, nmo, nocca),
+                mo1[:, nocca * nmo:].reshape(nset, nmo, -1))
+        dm1 = []
+        for s in (0, 1):
+            d = np.einsum('pq,xqi,ri->xpr', mo_coeff[s], part[s], orbo[s])
+            dm1.append(d - d.transpose(0, 2, 1))
+        v1ao = vresp(np.asarray(dm1))
+        v1 = [lib.einsum('xpq,pi,qj->xij', v1ao[s], mo_coeff[s], orbo[s]).reshape(nset, -1)
+              for s in (0, 1)]
+        return np.hstack(v1).ravel()
+    return vind
+
+
+def is_open_shell(mf):
+    return isinstance(mf, scf.uhf.UHF)
+
+
 def solve_giao_response(mf):
-    """First-order GIAO MO coefficients mo10, shape (3, nmo, nocc)."""
+    """First-order GIAO MO coefficients mo10, shape (3, nmo, nocc); for
+    UHF/UKS the pair (alpha, beta)."""
     from pyscf.prop import nmr
     import pyscf.prop.nmr.rhf as nmr_rhf
+    import pyscf.prop.nmr.uhf as nmr_uhf
     nmr_rhf.gen_vind = _gen_vind
+    nmr_uhf.gen_vind = _gen_vind_uhf
     _patch_vxc_giao()
+    if is_open_shell(mf):
+        nmrobj = nmr.UKS(mf) if isinstance(mf, dft.rks.KohnShamDFT) else nmr.UHF(mf)
+        nmrobj.cphf = True
+        mo10, _ = nmrobj.solve_mo1()
+        return mo10
     if isinstance(mf, dft.rks.KohnShamDFT):
         nmrobj = nmr.RKS(mf)
     else:
@@ -109,6 +146,15 @@ def solve_giao_response(mf):
 
 def perturbed_densities(mf, mo10):
     """dD/dB_x,y,z in the AO basis (imaginary part, antisymmetric), PySCF convention."""
+    if is_open_shell(mf):
+        # per spin, in the same convention: the two add up to the
+        # closed-shell matrices when alpha and beta are equal
+        out = []
+        for s in (0, 1):
+            c, co = mf.mo_coeff[s], mf.mo_coeff[s][:, mf.mo_occ[s] > 0]
+            d = np.array([reduce(np.dot, (c, x, co.T)) for x in mo10[s]])
+            out.append(d - d.transpose(0, 2, 1))
+        return out
     occ = mf.mo_occ > 0
     c, co = mf.mo_coeff, mf.mo_coeff[:, occ]
     d = np.array([reduce(np.dot, (c, x * 2, co.T)) for x in mo10])
@@ -210,7 +256,14 @@ def _to_gimic(mf):
 
 def _check_closed_shell(mf):
     if not isinstance(mf, scf.hf.RHF) or isinstance(mf, scf.rohf.ROHF):
-        raise NotImplementedError('pyscf2gimic handles closed-shell RHF/RKS only')
+        raise NotImplementedError('the densities of nuclear moments are for closed-shell RHF/RKS only')
+    if not mf.converged:
+        raise RuntimeError('SCF not converged')
+
+
+def _check_reference(mf):
+    if isinstance(mf, scf.rohf.ROHF) or not isinstance(mf, (scf.hf.RHF, scf.uhf.UHF)):
+        raise NotImplementedError('pyscf2gimic handles RHF/RKS and UHF/UKS only')
     if not mf.converged:
         raise RuntimeError('SCF not converged')
 
@@ -222,13 +275,24 @@ def _check_uniform_target(outdir):
 
 
 def write_gimic(mf, mo10, outdir='.'):
-    """Write MOL and XDENS from a converged closed-shell SCF and its GIAO response."""
-    _check_closed_shell(mf)
+    """Write MOL and XDENS from a converged SCF and its GIAO response. For
+    UHF/UKS XDENS holds D, dD/dBx, dD/dBy, dD/dBz of the alpha electrons and
+    then those of the beta electrons (openshell=true in GIMIC)."""
+    _check_reference(mf)
     _check_uniform_target(outdir)
     mol, blocks, f = _to_gimic(mf)
     # GIMIC's perturbed densities are -2 times PySCF's dD/dB (same as the
     # factor 2 that Gaussian2gimic applies to Gaussian's P1, opposite sign)
-    dms = [f(mf.make_rdm1())] + [-2.0 * f(x) for x in perturbed_densities(mf, mo10)]
+    if is_open_shell(mf):
+        # GIMIC halves the perturbed matrices of an open-shell file when it
+        # reads them (the convention of TURBOMOLE's mpshift): twice more here
+        d0 = mf.make_rdm1()
+        d1 = perturbed_densities(mf, mo10)
+        dms = []
+        for s in (0, 1):
+            dms += [f(d0[s])] + [-4.0 * f(x) for x in d1[s]]
+    else:
+        dms = [f(mf.make_rdm1())] + [-2.0 * f(x) for x in perturbed_densities(mf, mo10)]
     os.makedirs(outdir, exist_ok=True)
     write_mol(mol, blocks, os.path.join(outdir, 'MOL'))
     write_xdens(dms, os.path.join(outdir, 'XDENS'))
@@ -297,7 +361,9 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
 def run(mf, outdir='.', nuclei=None):
     """Export a uniform response and optionally nuclear responses (0-based).
     Use a fresh directory for a uniform-only run after a nuclear export."""
-    _check_closed_shell(mf)
+    _check_reference(mf)
+    if nuclei:
+        _check_closed_shell(mf)
     outdir = Path(outdir)
     if not nuclei:
         _check_uniform_target(outdir)
@@ -319,18 +385,20 @@ def main():
     p.add_argument('--xc', default='b3lyp', help='functional (ignored with --hf)')
     p.add_argument('--hf', action='store_true', help='Hartree-Fock instead of DFT')
     p.add_argument('--charge', type=int, default=0)
+    p.add_argument('--spin', type=int, default=0,
+                   help='number of unpaired electrons, N(alpha) - N(beta); not 0: UHF or UKS')
     p.add_argument('--cart', action='store_true', help='Cartesian basis functions')
     p.add_argument('--nuclei', default='', help='atoms (numbers as in the xyz file, e.g. 1,4 or all) '
                    'for which to write the densities induced by the nuclear magnetic moment')
     p.add_argument('-o', '--outdir', default='.')
     a = p.parse_args()
-    mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, cart=a.cart, verbose=4)
-    if mol.spin != 0:
-        p.error('open-shell molecules are not supported yet')
+    mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.spin, cart=a.cart, verbose=4)
+    if mol.spin != 0 and a.nuclei:
+        p.error('--nuclei is for closed-shell molecules only')
     if a.hf:
-        mf = scf.RHF(mol)
+        mf = scf.UHF(mol) if mol.spin else scf.RHF(mol)
     else:
-        mf = dft.RKS(mol)
+        mf = dft.UKS(mol) if mol.spin else dft.RKS(mol)
         mf.xc = a.xc
     mf.conv_tol = 1e-10
     mf.kernel()
@@ -342,6 +410,9 @@ def main():
     if nuclei:
         print(f'Wrote {os.path.join(a.outdir, "XDENS_NUC")} for {len(nuclei)} nuclei')
     print(f'Wrote {os.path.join(a.outdir, "MOL")} and {os.path.join(a.outdir, "XDENS")}')
+    if mol.spin:
+        print('Open-shell density (alpha, then beta): set openshell=true in the GIMIC input, '
+              'or use gimic-prepare --openshell')
 
 
 if __name__ == '__main__':

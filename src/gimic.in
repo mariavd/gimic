@@ -131,6 +131,14 @@ def parse_keywords(args):
     # one number per atom, 0 = default: isotope mass (u), nuclear g factor
     props.add_kw('isotope_masses', 'DBL_ARRAY', -1)
     props.add_kw('nuclear_g', 'DBL_ARRAY', -1)
+    # open shells: hyperfine couplings and the spin part of the shieldings
+    # at this temperature (K)
+    props.add_kw('hyperfine', 'BOOL', (False,))
+    props.add_kw('temperature', 'DBL', (298.15,))
+    # open shells: the EPR g tensor from the spin current
+    props.add_kw('gtensor', 'BOOL', (False,))
+    props.add_kw('so_effective_charges', 'BOOL', (True,))
+    props.add_kw('so_charges', 'DBL_ARRAY', -1)
 
     trop=getkw.Section('Tropicity')
     trop.add_kw('max_step', 'DBL', (0.5,))

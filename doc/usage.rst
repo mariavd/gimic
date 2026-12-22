@@ -397,8 +397,10 @@ PySCF, which provides the magnetically perturbed densities:
     $ pyscf2gimic.py molecule.xyz --basis def2-tzvp --xc b3lyp
     $ pyscf2gimic.py molecule.xyz --basis def2-tzvp --hf
 
-The geometry is read from an xyz file in Ångström. Closed-shell Hartree-Fock
-and DFT calculations are supported; open-shell calculations are not yet. For
+The geometry is read from an xyz file in Ångström. Hartree-Fock and DFT
+calculations are supported, closed-shell and unrestricted open-shell
+(``--spin N`` with N the number of unpaired electrons; the file then holds
+the alpha and the beta densities and GIMIC needs ``openshell=true``). For
 a calculation that is set up in Python, call ``pyscf2gimic.run(mf)`` with the
 converged SCF object. See ``tools/pyscf2gimic/README.md`` for the conventions
 and the validation against TURBOMOLE.

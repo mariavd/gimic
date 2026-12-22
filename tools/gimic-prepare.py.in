@@ -1616,6 +1616,25 @@ def read_couplings(path):
     return out
 
 
+def read_hyperfine(path):
+    """the hyperfine couplings and the spin part of the shieldings as GIMIC
+    prints them"""
+    out, inside = [], False
+    with open(path) as f:
+        for l in f:
+            t = l.strip()
+            if t.startswith('hyperfine coupling (first order') or t == 'EPR g tensor from the spin current':
+                inside = True
+            if not inside or t.startswith('***') or t.startswith('written '):
+                continue
+            if t.startswith('INFO') or t.startswith('-----') or t.startswith('wall time'):
+                break
+            out.append(t)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
 def read_rotational(path):
     """the rotational g tensor and the spin-rotation tensors as GIMIC prints
     them, without the contributions of the atoms"""
@@ -1700,14 +1719,42 @@ def main_shielding(args, ask, rec):
             sys.exit('--nucleus is for closed-shell molecules only')
         if args.rotational_g or args.spin_rotation or (rec and (rec.get('rotational_g') or rec.get('spin_rotation'))):
             sys.exit('--rotational-g and --spin-rotation are for closed-shell molecules only')
+    hyperfine = args.hyperfine or bool(rec and rec.get('hyperfine'))
+    gtensor = args.gtensor or bool(rec and rec.get('gtensor'))
+    if gtensor and not openshell:
+        sys.exit('--gtensor needs an open-shell density (--openshell)')
+    if (args.so_charges or args.nuclear_so_charges) and not gtensor:
+        sys.exit('--so-charges and --nuclear-so-charges need --gtensor')
+    if args.temperature is not None and not hyperfine:
+        sys.exit('--temperature needs --hyperfine')
+    if hyperfine and not openshell:
+        sys.exit('--hyperfine needs an open-shell density (--openshell)')
+    if args.temperature is not None and args.temperature <= 0.0:
+        sys.exit('--temperature: a positive temperature in K')
     batoms = read_mol_basis()
     natoms = len(batoms)
     atoms = [(a['element'],) + a['xyz'] for a in batoms]
     print('%d atoms from MOL (coordinates in bohr)' % natoms)
-    p = {'mode': 'shielding', 'openshell': openshell, 'four_component': four_c}
-    if openshell:
+    p = {'mode': 'shielding', 'openshell': openshell, 'four_component': four_c, 'hyperfine': hyperfine,
+         'gtensor': gtensor}
+    p['so_charges'] = setting('so_charges', args.so_charges, None) if gtensor else None
+    p['nuclear_so_charges'] = (True if args.nuclear_so_charges else setting('nuclear_so_charges', None, False)) \
+        if gtensor else False
+    if p['so_charges'] and len(p['so_charges']) != natoms:
+        sys.exit('--so-charges: %d numbers for %d atoms (one per atom, 0 for the default)'
+                 % (len(p['so_charges']), natoms))
+    if gtensor:
+        print('Open-shell density: the EPR g tensor is computed from the spin current (one-electron spin-orbit\n'
+              'operator with %s charges)%s' % ('nuclear' if p['nuclear_so_charges'] else 'effective nuclear',
+                                               '; the spin part of the shieldings uses it' if hyperfine else ''))
+    p['temperature'] = setting('temperature', args.temperature, 298.15) if hyperfine else None
+    if openshell and hyperfine:
+        print('Open-shell density: hyperfine couplings (Fermi contact and dipolar part) and the spin part of the\n'
+              'shieldings at %.2f K are computed from the spin density, beside the orbital shieldings' % p['temperature'])
+    elif openshell:
         print('Open-shell density: the shieldings and the magnetizability are the orbital part only\n'
-              '(no hyperfine, temperature-dependent part); jvec.vtu is also written for alpha, beta and the spin current')
+              '(add --hyperfine for the hyperfine couplings and the temperature-dependent part of the shieldings);\n'
+              'jvec.vtu is also written for alpha, beta and the spin current')
     # the moment of a nucleus instead of the field: the integrals are the
     # orbital part of the spin-spin couplings with that nucleus
     p['nucleus'] = nucleus_setting(args, rec, natoms)
@@ -1733,12 +1780,13 @@ def main_shielding(args, ask, rec):
     if args.rotational_density and not rotational:
         sys.exit('--rotational-density needs --rotational-g or --spin-rotation')
     for name in ('isotope_masses', 'nuclear_g'):
-        if p[name] and not rotational and not (p['nucleus'] and name == 'nuclear_g'):
+        if p[name] and not rotational and not (name == 'nuclear_g' and (p['nucleus'] or hyperfine)):
             sys.exit('--%s needs --rotational-g or --spin-rotation' % name.replace('_', '-'))
         if p[name] and len(p[name]) != natoms:
             sys.exit('--%s: %d numbers for %d atoms (one per atom, 0 for the default)'
                      % (name.replace('_', '-'), len(p[name]), natoms))
-    if not p['shielding'] and not p['magnetizability'] and not p['anapole'] and not rotational:
+    if not p['shielding'] and not p['magnetizability'] and not p['anapole'] and not rotational and not hyperfine \
+            and not gtensor:
         sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute '
                  '(add --anapole, --rotational-g or --spin-rotation?)')
 
@@ -1755,7 +1803,7 @@ def main_shielding(args, ask, rec):
                 raise ValueError('atom numbers between 1 and %d' % natoms)
         return sorted(set(idx))
     p['nuclei'] = None
-    if p['shielding'] or p['spin_rotation']:
+    if p['shielding'] or p['spin_rotation'] or hyperfine:
         try:
             if args.nuclei:
                 p['nuclei'] = nuclei(' '.join(args.nuclei))
@@ -1859,7 +1907,13 @@ def main_shielding(args, ask, rec):
                                                      ['\n    %s=[%s]' % (name, ', '.join(repr(float(x)) for x in p[name]))
                                                       for name in ('isotope_masses', 'nuclear_g') if p[name]] +
                                                      ['\n    rotational_density=electronic'
-                                                      if rotational and p['rotational_density'] == 'electronic' else '']))
+                                                      if rotational and p['rotational_density'] == 'electronic' else ''] +
+                                                     ['\n    hyperfine=on\n    temperature=%r' % float(p['temperature'])
+                                                      if p['hyperfine'] else ''] +
+                                                     ['\n    gtensor=on' if p['gtensor'] else ''] +
+                                                     ['\n    so_effective_charges=off' if p['nuclear_so_charges'] else ''] +
+                                                     ['\n    so_charges=[%s]' % ', '.join(repr(float(x)) for x in p['so_charges'])
+                                                      if p['so_charges'] else '']))
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
@@ -1910,6 +1964,11 @@ def main_shielding(args, ask, rec):
                                                 (', ' if p['rotational_g'] else '') + '%d nsr_<N>.vtu' % len(chosen_nsr)
                                                 if p['spin_rotation'] else '',
                                                 size_string(vtu_size(npts, ncells, 4, 1, ascii))))
+        if p['gtensor']:
+            print('  and gshift.vtu, about %s' % size_string(vtu_size(npts, ncells, 4, 1, ascii)))
+        if p['hyperfine']:
+            print('  and %d hfc_<N>.vtu, about %s each' % (len(p['nuclei'] or range(natoms)),
+                                                          size_string(vtu_size(npts, ncells, 4, 1, ascii))))
     else:
         print('  No mesh (--no-vtu): GIMIC writes no .vtu files')
 
@@ -1965,6 +2024,13 @@ def main_shielding(args, ask, rec):
                 (p['spin_rotation'] and not any(l.startswith('spin-rotation tensor of atom') for l in rot)):
             sys.exit('GIMIC did not print the rotational properties: see %s/gimic.out' % dirname)
         table += ([''] if table else []) + rot
+    if p['hyperfine'] or p['gtensor']:
+        hfc = read_hyperfine(os.path.join(dirname, 'gimic.out'))
+        if p['hyperfine'] and not any(l.startswith('sigma spin (isotropic)') for l in hfc):
+            sys.exit('GIMIC did not print the hyperfine couplings: see %s/gimic.out' % dirname)
+        if p['gtensor'] and not any(l.startswith('g isotropic') for l in hfc):
+            sys.exit('GIMIC did not print the g tensor: see %s/gimic.out' % dirname)
+        table += ([''] if table else []) + hfc
     print('\n' + '\n'.join(table))
     with open(os.path.join(dirname, 'shieldings.txt'), 'w') as f:
         f.write('\n'.join(table) + '\n')
@@ -2027,10 +2093,23 @@ def parse_args():
                     help='shielding: also compute the rotational g tensor (rotg.vtu)')
     ap.add_argument('--spin-rotation', action='store_true',
                     help='shielding: also compute the nuclear spin-rotation tensors of the chosen nuclei (nsr_<N>.vtu)')
+    ap.add_argument('--hyperfine', action='store_true',
+                    help='shielding, with --openshell: also compute the hyperfine coupling tensors of the chosen nuclei '
+                         'and the spin (temperature-dependent) part of their shieldings from the spin density (hfc_<N>.vtu)')
+    ap.add_argument('--gtensor', action='store_true',
+                    help='shielding, with --openshell: also compute the EPR g tensor from the spin current (gshift.vtu); '
+                         'with --hyperfine the spin part of the shieldings then uses it')
+    ap.add_argument('--nuclear-so-charges', action='store_true',
+                    help='--gtensor: the nuclear charges in the spin-orbit operator instead of effective ones')
+    ap.add_argument('--so-charges', nargs='+', type=float, metavar='Z',
+                    help='--gtensor: charge of each atom in the spin-orbit operator, 0 for the default')
+    ap.add_argument('--temperature', type=float, metavar='T',
+                    help='--hyperfine: temperature in K of the spin part of the shieldings [298.15]')
     ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
                     help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
     ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',
-                    help='rotational properties, --nucleus: nuclear g factor of each atom, 0 for the default NMR isotope')
+                    help='rotational properties, --nucleus, --hyperfine: nuclear g factor of each atom, '
+                         '0 for the default NMR isotope')
     ap.add_argument('--rotational-density', choices=['tensor', 'electronic'],
                     help='rotational properties: densities of g and M (tensor), or of xi - xi_dia and '
                          'sigma - sigma_dia without the inertia tensor and nuclear factors (electronic) [tensor]')

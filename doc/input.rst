@@ -515,8 +515,33 @@ isotope_masses=[m1, m2, ...]
     the order of the basis-set file; 0 takes the most abundant isotope.
 
 nuclear_g=[g1, g2, ...]
-    For the spin-rotation tensors: the nuclear g factor of each atom; 0
-    takes that of the usual NMR isotope of the element.
+    For the spin-rotation tensors and the hyperfine couplings: the nuclear
+    g factor of each atom; 0 takes that of the usual NMR isotope of the
+    element.
+
+hyperfine=off
+    Open shells only (``openshell=true``): compute the hyperfine coupling
+    tensors (Fermi contact and spin-dipole part) of the nuclei chosen with
+    ``nuclei`` and the spin part of their shieldings from the spin density,
+    and write ``hfc_<N>.vtu`` (see :doc:`hyperfine`).
+
+temperature=298.15
+    The temperature in K for the spin part of the shieldings.
+
+gtensor=off
+    Open shells only: compute the EPR g tensor from the spin current and
+    write its density to ``gshift.vtu`` (see :doc:`gtensor`). With
+    ``hyperfine=on`` the spin part of the shieldings is also given with
+    this g tensor.
+
+so_effective_charges=on
+    For ``gtensor``: effective nuclear charges (H to Ar) in the
+    one-electron spin-orbit operator, which stand in for the two-electron
+    terms. ``off``: the nuclear charges.
+
+so_charges=[z1, z2, ...]
+    For ``gtensor``: the charge of each atom in the spin-orbit operator; 0
+    takes the default.
 
 rotational_density=tensor
     What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain. ``tensor``: the densities
