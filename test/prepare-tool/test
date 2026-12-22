@@ -309,12 +309,25 @@ with open(os.path.join(a.work_dir, 'shielding_E', 'gimic.inp')) as f:
 
 # what the mode refuses
 for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),
-                    (['--nuclei', '13'], 'between 1 and 12'), (['--openshell'], 'open-shell')):
+                    (['--nuclei', '13'], 'between 1 and 12'),
+                    (['--openshell', '--spin-rotation'], 'closed-shell molecules only'),
+                    (['--openshell', '--nucleus', '1'], 'closed-shell molecules only')):
     r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--suffix', 'x',
                         '--yes'] + extra, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        universal_newlines=True)
     if r.returncode == 0 or word not in r.stdout or os.path.exists(os.path.join(a.work_dir, 'shielding_x')):
         sys.exit('gimic-prepare --mode shielding %s: exit status %d, output\n%s' % (' '.join(extra), r.returncode, r.stdout))
+# open shells: accepted, and the keyword reaches the input
+r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--grid-from', 'shielding',
+                    '--suffix', 'os', '--openshell', '--nuclei', '1', '--threads', '2', '--dry-run', '--yes'],
+                   cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+with open(os.path.join(a.work_dir, 'shielding_os', 'gimic.inp')) as f:
+    # the density here is a closed shell: gimic must say so in the dry run
+    if 'openshell=true' not in f.read() or 'orbital part only' not in r.stdout or 'ends too early' not in r.stdout:
+        sys.exit('gimic-prepare --mode shielding --openshell: openshell=true is not in gimic.inp, '
+                 'or the closed-shell density was accepted')
 print('gimic-prepare --mode shielding: %d grid points, %d left out of the mesh, shieldings %.2f and %.2f ppm'
       % (npts, left, rows[1][3], rows[7][3]))
 

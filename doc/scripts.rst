@@ -379,8 +379,12 @@ packages that the rest of GIMIC does not use, ``numgrid`` (version 2 or
 later) for the integration grid and ``scipy`` for the mesh of the ``.vtu``
 files: ``pip install numgrid scipy``. Everything about the molecule is read
 from ``MOL``, so that the atom numbers are those of GIMIC, and nothing is
-written outside the run directory. Open-shell molecules are not supported
-in this mode yet.
+written outside the run directory. For an open-shell density add
+``--openshell``: the shieldings and the magnetizability are then those of the
+total (alpha + beta) current, which is the orbital part only. The
+temperature-dependent hyperfine part of the shielding of a paramagnetic
+molecule, usually much the larger one, is not computed. ``--nucleus``,
+``--rotational-g`` and ``--spin-rotation`` are for closed shells only.
 
 Options, each with its default:
 
@@ -450,7 +454,12 @@ holds:
   ``sigma_xx``, ``sigma_yy``, ``sigma_zz``, the shielding constant (their
   mean) and its positive and negative contributions in ppm, then the
   magnetizability in atomic units and in J/T². The contributions of the
-  grid points of each atom are in ``gimic.out``.
+  grid points of each atom are in ``gimic.out``, and so is the full
+  3 x 3 shielding tensor of each nucleus with its anisotropy,
+  sigma_33 - (sigma_11 + sigma_22)/2 of the principal values of the
+  symmetric part. The rows of the tensor are the components of the
+  nuclear moment and the columns those of the field; PySCF prints the
+  transpose.
 * ``sigma_<N>.vtu``, one per chosen nucleus *N*: the integrands of
   ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` of that nucleus as three
   arrays of those names, in ppm per bohr³. The shielding density, whose

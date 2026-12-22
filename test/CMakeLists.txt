@@ -78,6 +78,7 @@ gimic_test(benzene/divj)
 gimic_test(benzene/vorticity)
 gimic_test(c4h4/divj-file)
 gimic_test(open-shell/divj)
+gimic_test(open-shell/density-file)
 # the atom line of MOL in the layouts of the interface scripts; see test/mol-atom-line/test
 add_test(
   NAME

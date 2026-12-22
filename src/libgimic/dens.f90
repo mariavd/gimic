@@ -82,7 +82,9 @@ contains
         integer(I4), allocatable :: nuclei(:)
         type(reorder_t) :: order
         real(DP), dimension(:,:), allocatable :: array
-        logical :: fast
+        logical :: fast, more
+        integer(I4) :: ios
+        real(DP) :: extra
 
         if ( .not.associated(this%da) ) then
             call msg_error('read_dens(): dens not allocated!')
@@ -97,7 +99,10 @@ contains
 
         ! XDENS_NUC starts with a header: it is read by the Fortran library
         fast=.false.
-        if (.not.present(nucleus)) call read_dens_fast(this, xdens_file, fast)
+        more=.false.
+        if (.not.present(nucleus)) then
+            call read_dens_fast(this, xdens_file, fast, more)
+        end if
         if (.not.fast) then
             ! not one number per line: leave it to the Fortran library
             dens=>this%da
@@ -142,9 +147,34 @@ contains
                         dens(:,:,0)=array
                     end if
                 end do
+                if (this%pdens_p) then
+                    read(XDFD, *, iostat=ios) extra
+                    more=(ios == 0)
+                end if
             end if
 
             deallocate(array)
+        end if
+
+        ! a file that is longer than what was read is not the file the
+        ! input describes: the results would be wrong without any sign
+        if (more) then
+            if (settings%is_uhf) then
+                call msg_error('read_dens(): ' // trim(xdens_file) // &
+                    ' holds more than the alpha and beta densities &
+                    &of this basis set.')
+            else
+                call msg_error('read_dens(): ' // trim(xdens_file) // &
+                    ' holds more than the four density matrices of a &
+                    &closed-shell molecule.')
+                call nl
+                call msg_out('If it is an open-shell density (alpha, then &
+                    &beta), set openshell=true.')
+            end if
+            call nl
+            call msg_critical('Stopping: the density file does not match &
+                &the input.')
+            stop 1
         end if
 
         if (settings%is_uhf) then
@@ -188,10 +218,12 @@ contains
 
     ! read the densities with all threads; ok=.false. if the file is not in
     ! the usual layout of one number per line
-    subroutine read_dens_fast(this, xdens_file, ok)
+    subroutine read_dens_fast(this, xdens_file, ok, more)
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: xdens_file
         logical, intent(out) :: ok
+        ! more: the file goes on after the last matrix
+        logical, intent(out) :: more
         ! the density matrices of one spin
         real(DP), dimension(:,:,:), pointer :: dens
 
@@ -199,6 +231,7 @@ contains
         integer(int64) :: n
         integer(I4) :: ispin, b
 
+        more=.false.
         call textread_open(file, xdens_file, ok)
         if (.not.ok) return
         dens=>this%da
@@ -211,6 +244,7 @@ contains
             end do
             if (.not.ok) exit
         end do
+        if (ok .and. this%pdens_p) more=textread_more(file)
         call textread_close(file)
     end subroutine
 
@@ -378,10 +412,24 @@ contains
     end subroutine
 
     subroutine read_array(iunit,n,array)
-      integer iunit, n, i
+      integer iunit, n, i, ios
       double precision array(n)
       do i = 1, n
-        read (iunit,*) array(i)
+        read (iunit,*,iostat=ios) array(i)
+        if (ios /= 0) then
+            call msg_error('The density file ends too early or holds &
+                &something that is not a number.')
+            call nl
+            if (settings%is_uhf) then
+                call msg_out('openshell=true needs the alpha and then the &
+                    &beta densities; is this a closed-shell density?')
+            else
+                call msg_out('Is the MOL file the basis set of this &
+                    &density?')
+            end if
+            call nl
+            stop 1
+        end if
       enddo
     end subroutine
 

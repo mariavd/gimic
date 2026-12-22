@@ -21,6 +21,7 @@ module textread_module
     implicit none
 
     public textread_t, textread_open, textread_next, textread_close
+    public textread_more
     private
 
     integer(int64), parameter :: BLOCK_SIZE=16777216_int64 ! bytes
@@ -101,6 +102,29 @@ contains
             if (.not.ok) return
         end do
     end subroutine
+
+    ! is there anything but blank space after what has been read?
+    function textread_more(this) result(more)
+        type(textread_t), intent(inout) :: this
+        logical :: more
+
+        integer(int64) :: i
+        logical :: ok
+
+        more=.false.
+        do
+            do i=this%pos, this%last
+                if (this%buf(i) /= LF .and. this%buf(i) /= CR .and. &
+                    this%buf(i) /= TAB .and. this%buf(i) /= ' ') then
+                    more=.true.
+                    return
+                end if
+            end do
+            this%pos=this%last+1
+            call refill(this, ok)
+            if (.not.ok) return
+        end do
+    end function
 
     ! position of the last line end among the unused characters, or 0
     function last_eol(this) result(r)

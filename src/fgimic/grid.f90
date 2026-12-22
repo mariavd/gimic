@@ -17,7 +17,7 @@ module grid_class
     implicit none
 
     type grid_t
-        logical :: gauss  ! integration grid, 1,2 or 3-D
+        logical :: gauss=.false.  ! integration grid, 1,2 or 3-D
         real(DP), dimension(3,3) :: basv   ! grid basis vectors
         real(DP), dimension(3) :: l        ! |v|
         real(DP), dimension(3) :: origin, ortho
