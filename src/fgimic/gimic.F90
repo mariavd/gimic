@@ -195,7 +195,7 @@ contains
         call msg_out(' TITLE: '// trim(settings%title))
         call nl
 
-        if (.not.settings%use_giao) then
+        if (.not.settings%use_giao .and. .not.settings%four_c) then
             call msg_info('GIAOs not used!')
             call nl
         end if
@@ -218,9 +218,9 @@ contains
     end subroutine
 
     ! xdens4c: the current density tensor from four-component first-order
-    ! densities (experimental). The format is for a common gauge origin
-    ! and Cartesian basis functions, and the closed-shell current needs no
-    ! zeroth-order density, so what depends on GIAOs, spherical functions,
+    ! densities (experimental). The matrices are in the Cartesian basis, the
+    ! file itself says if it is for London orbitals or a common gauge
+    ! origin, and it does not give the electron density, so what depends on GIAOs, spherical functions,
     ! the electron density or open shells is refused or switched off.
     subroutine check_four_c()
         if (settings%is_uhf) call four_c_error('openshell=on')
@@ -236,8 +236,8 @@ contains
             call four_c_error('diamag=off or paramag=off')
         end if
         if (keyword_is_set(input, 'Advanced.GIAO') .and. settings%use_giao) then
-            call four_c_error('GIAO=on (XDENS4C v1 is for a common gauge &
-                &origin)')
+            call four_c_error('GIAO=on (the XDENS4C file says if it is for &
+                &London orbitals)')
         end if
         if (keyword_is_set(input, 'Advanced.spherical') .and. &
             settings%use_spherical) then
@@ -249,9 +249,27 @@ contains
         call msg_note('EXPERIMENTAL: four-component current density from ' &
             // trim(settings%xdens4c))
         call nl
-        call msg_note('  common gauge origin, Cartesian basis; the tensor &
-            &is contracted with +B as usual')
+        call msg_note('  Cartesian basis; the tensor is contracted with +B &
+            &as usual')
         call nl
+    end subroutine
+
+    ! the model of the XDENS4C file
+    subroutine print_four_c_model()
+        character(3) :: balance
+
+        balance='RKB'
+        if (xdens%rmb4c) balance='RMB'
+        if (xdens%london4c) then
+            call msg_info('xdens4c: ' // balance // ', London orbitals')
+        else if (xdens%four_c_v2) then
+            write(str_g, '(3a,3f12.6)') 'xdens4c: ', balance, &
+                ', common gauge origin (bohr)', xdens%gauge4c
+            call msg_info(str_g)
+        else
+            call msg_info('xdens4c: ' // balance // ', common gauge origin; &
+                &the current depends on the origin')
+        end if
     end subroutine
 
     subroutine four_c_error(what)
@@ -392,7 +410,8 @@ contains
             ! a MOL file that does not match the density gives wrong
             ! results without any other sign
             if (settings%four_c) then
-                ! no zeroth-order density to count, and the offload
+                call print_four_c_model()
+                ! no electron density to count, and the offload
                 ! kernels do not know the four-component contraction
                 call msg_info('xdens4c: electron count not checked, &
                     &current computed on the CPU')

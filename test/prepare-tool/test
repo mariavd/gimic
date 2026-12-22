@@ -331,7 +331,7 @@ cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 's
 r = subprocess.run(cmd, cwd=w4, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
 if a.verbose or r.returncode != 0:
     print(r.stdout)
-if r.returncode != 0 or 'Four-component current from XDENS4C' not in r.stdout:
+if r.returncode != 0 or 'Four-component current from XDENS4C (experimental): RKB, common' not in r.stdout:
     sys.exit('gimic-prepare --mode shielding with XDENS4C failed')
 with open(os.path.join(w4, 'shielding', 'gimic.inp')) as f:
     inp = f.read()
@@ -358,4 +358,9 @@ r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'),
                    universal_newlines=True)
 if r.returncode == 0 or 'does not go with four-component' not in r.stdout:
     sys.exit('gimic-prepare --openshell with XDENS4C: not refused\n' + r.stdout)
+shutil.copy(os.path.join(here, '..', 'four-component', 'hof-rmb-london', 'XDENS4C'), w4)
+r = subprocess.run(cmd + ['--suffix', 'v2'], cwd=w4, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   universal_newlines=True)
+if r.returncode != 0 or 'XDENS4C (experimental): RMB, London orbitals' not in r.stdout:
+    sys.exit('gimic-prepare with XDENS4C version 2 failed\n' + r.stdout)
 print('gimic-prepare with XDENS4C: shieldings within %.1e ppm of the analytic DHF values' % worst)

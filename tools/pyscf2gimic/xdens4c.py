@@ -3,14 +3,19 @@
 xdens4c: write GIMIC input for four-component current densities (experimental).
 
 Writes MOL, XDENS4C and xdens4c.json from a closed-shell Dirac-Coulomb
-Hartree-Fock calculation in PySCF, as specified in
-doc/four-component-density-format.md (version 1): restricted kinetic
-balance, a common gauge origin and coupled response. GIMIC reads the files
-with the keyword xdens4c="XDENS4C".
+Hartree-Fock calculation with coupled response in PySCF, as specified in
+doc/four-component-density-format.md. GIMIC reads the files with the
+keyword xdens4c="XDENS4C".
 
-The model depends on the gauge origin and is meant for testing the
-interface. Needs PySCF and pyscf-properties with the real-linear DHF
-response solver (mariavd/pyscf-properties f364feb or later). For basis sets
+The default is restricted magnetic balance (RMB) with London orbitals:
+the current does not depend on a gauge origin. For comparisons, --balance
+RKB selects restricted kinetic balance and --gauge a common gauge origin.
+RKB with a common origin is written in version 1 of the format, the other
+three in version 2. A common origin, above all with RKB, makes the current
+depend strongly on the origin; do not use it for ring-current strengths.
+
+Needs PySCF and pyscf-properties with the real-linear DHF response solver
+(mariavd/pyscf-properties f364feb or later). For basis sets
 whose small-component overlap has eigenvalues below 1e-6 (diffuse or
 uncontracted sets, heavy atoms), use mariavd/pyscf PR 1 or set
 pyscf.scf.hf.remove_overlap_zero_eigenvalue = False before the SCF;
@@ -18,11 +23,14 @@ the exporter refuses a reference whose spinor space was reduced.
 
 Command line:
     xdens4c.py molecule.xyz outdir --basis unc-cc-pvdz [--charge 0]
-               [--gauge X Y Z]      (gauge origin in bohr, default 0 0 0)
+               [--balance RMB|RKB]  (default RMB)
+               [--gauge X Y Z]      (common gauge origin in bohr instead of
+                                     London orbitals)
 
 From Python, after mf = scf.dhf.DHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-7):
     import xdens4c
-    xdens4c.export(mf, 'outdir', gauge=(0, 0, 0))
+    xdens4c.export(mf, 'outdir')                                  # RMB, London
+    xdens4c.export(mf, 'outdir', gauge=(0, 0, 0), balance='RKB')  # version 1
 """
 import argparse
 import importlib.util
@@ -33,7 +41,6 @@ from pathlib import Path
 import numpy as np
 
 FORMAT = 'GIMIC-XDENS4C'
-VERSION = 1
 PAULI = np.array([[[0, 1], [1, 0]], [[0, -1j], [1j, 0]], [[1, 0], [0, -1]]])
 EPS = np.zeros((3, 3, 3))
 EPS[0, 1, 2] = EPS[1, 2, 0] = EPS[2, 0, 1] = 1
@@ -83,23 +90,24 @@ def check_reference(mf):
     return grad
 
 
-def solve_response(mf, gauge, tol=1e-10):
-    """dD/dB_x,y,z in the four-component AO basis for RKB and a common gauge
-    origin (bohr), and the quality checks of the solution."""
+def solve_response(mf, gauge=None, balance='RMB', tol=1e-10):
+    """dD/dB_x,y,z in the four-component AO basis and the quality checks of
+    the solution. gauge: common gauge origin (bohr), None for London
+    orbitals."""
     from pyscf.prop import nmr
     mol = mf.mol
     obj = nmr.DHF(mf)
-    obj.mb = 'RKB'
-    obj.gauge_orig = tuple(float(x) for x in gauge)
+    obj.mb = balance
+    obj.gauge_orig = None if gauge is None else tuple(float(x) for x in gauge)
     obj.cphf = True
     obj.conv_tol = tol
     obj.max_cycle_cphf = 200
-    with mol.with_common_origin(gauge):
-        mo1 = obj.solve_mo1()[0]
-        h1 = obj.get_fock()
+    h1 = obj.get_fock()
+    s1 = obj.get_ovlp(mol)
     c = mf.mo_coeff
     occ = mf.mo_occ > 0
     co, cv = c[:, occ], c[:, ~occ]
+    mo1 = obj.solve_mo1(h1=c.conj().T @ h1 @ co, s1=c.conj().T @ s1 @ co)[0]
     tmp = (c @ mo1) @ co.conj().T
     dm1 = tmp + tmp.conj().transpose(0, 2, 1)
 
@@ -107,16 +115,19 @@ def solve_response(mf, gauge, tol=1e-10):
     # including the negative-energy ones, relative to the right-hand side
     f1 = h1 + mf.get_veff(mol, dm1, hermi=1)
     gaps = mf.mo_energy[~occ, None] - mf.mo_energy[occ]
-    rhs = cv.conj().T @ h1 @ co
-    res = cv.conj().T @ f1 @ co + gaps * mo1[:, ~occ, :]
+    s1vo = (cv.conj().T @ s1 @ co) * mf.mo_energy[occ]
+    rhs = cv.conj().T @ h1 @ co - s1vo
+    res = cv.conj().T @ f1 @ co - s1vo + gaps * mo1[:, ~occ, :]
     rel = [float(np.linalg.norm(res[b]) / np.linalg.norm(rhs[b])) for b in range(3)]
 
     s = mf.get_ovlp()
     dm0 = mf.make_rdm1()
     checks = {
         'response_relative_residual': rel,
-        'trace_S_dD': [float(abs(np.trace(s @ dm1[b]))) for b in range(3)],
-        'idempotency_error': [float(abs(dm1[b] @ s @ dm0 + dm0 @ s @ dm1[b] - dm1[b]).max())
+        # d Tr(SD)/dB and d(DSD - D)/dB, with the overlap derivative
+        'trace_S_dD': [float(abs(np.trace(s @ dm1[b]) + np.trace(s1[b] @ dm0))) for b in range(3)],
+        'idempotency_error': [float(abs(dm1[b] @ s @ dm0 + dm0 @ s @ dm1[b]
+                                        + dm0 @ s1[b] @ dm0 - dm1[b]).max())
                               for b in range(3)],
         'hermiticity_error': float(abs(dm1 - dm1.conj().transpose(0, 2, 1)).max()),
     }
@@ -126,38 +137,94 @@ def solve_response(mf, gauge, tol=1e-10):
     return dm1, checks
 
 
+def scalar_spin(mol, dsl):
+    """n and s^x, s^y, s^z of a small-large block in PySCF's real spherical
+    basis."""
+    ns = mol.nao_nr()
+    u = np.vstack(mol.sph2spinor_coeff())          # rows: (spin, scalar AO)
+    p = (u @ dsl @ u.conj().T).reshape(2, ns, 2, ns)
+    n = p[0, :, 0, :] + p[1, :, 1, :]
+    return n, np.array([np.einsum('sktl,ts->kl', p, x) for x in PAULI])
+
+
 def scalar_spin_matrices(mol, dm1):
     """A[b] and B[b, n] of equation (1) in PySCF's real spherical basis."""
-    n2c, ns = mol.nao_2c(), mol.nao_nr()
-    u = np.vstack(mol.sph2spinor_coeff())          # rows: (spin, scalar AO)
-    a = np.empty((3, ns, ns))
-    b = np.empty((3, 3, ns, ns))
-    for f in range(3):
-        p = (u @ dm1[f, n2c:, :n2c] @ u.conj().T).reshape(2, ns, 2, ns)
-        a[f] = (p[0, :, 0, :] + p[1, :, 1, :]).imag
-        for n in range(3):
-            b[f, n] = np.einsum('sktl,ts->kl', p, PAULI[n]).real
-    return a, b
+    n2c = mol.nao_2c()
+    ns = [scalar_spin(mol, d[n2c:, :n2c]) for d in dm1]
+    return np.array([n.imag for n, s in ns]), np.array([s.real for n, s in ns])
 
 
-def tensor_from_spinors(mol, dm1, xyz):
-    """T_ab = c Tr4[alpha_a Phi D^(b) Phi^+] at the points xyz (bohr), from
-    the four-component spinors with explicit Dirac matrices: shares no code
-    with the scalar-spin matrices."""
+def unperturbed_matrices(mol, dm0):
+    """N and S^x, S^y, S^z of equation (2), and the size of the parts that
+    are zero by time-reversal symmetry."""
+    n2c = mol.nao_2c()
+    n, s = scalar_spin(mol, dm0[n2c:, :n2c])
+    return np.concatenate([n.real[None], s.imag]), float(max(abs(n.imag).max(), abs(s.real).max()))
+
+
+def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB'):
+    """T_ab = c Tr4[alpha_a rho^(b)] at the points xyz (bohr), from the
+    four-component spinors with explicit Dirac matrices: shares no code with
+    the scalar-spin matrices.
+
+        rho^(b) = Phi D^(b) Phi^+ + Phi^(b) D0 Phi^+ + Phi D0 Phi^(b)+
+
+    gauge None: London orbitals. RKB with a common origin has a
+    field-independent basis and needs no dm0."""
     from pyscf import lib
     c = lib.param.LIGHT_SPEED
+    n2c, npt = mol.nao_2c(), len(xyz)
     large = mol.eval_gto('GTOval_spinor', xyz)
     small = mol.eval_gto('GTOval_sp_spinor', xyz) / (2 * c)
-    phi = np.concatenate([np.concatenate([large, np.zeros_like(small)], axis=0),
-                          np.concatenate([np.zeros_like(large), small], axis=0)], axis=2)
+    phi = np.zeros((4, npt, 2 * n2c), complex)
+    phi[:2, :, :n2c] = large
+    phi[2:, :, n2c:] = small
     alpha = np.zeros((3, 4, 4), complex)
     alpha[:, :2, 2:] = PAULI
     alpha[:, 2:, :2] = PAULI
-    t = np.zeros((len(xyz), 3, 3))
+    london, rmb = gauge is None, balance == 'RMB'
+    centre = np.zeros((n2c, 3))
+    for ia, (_, _, p0, p1) in enumerate(mol.aoslice_2c_by_atom()):
+        centre[p0:p1] = mol.atom_coord(ia)
+    r_mu = xyz[:, None, :] - (centre[None] if london else np.reshape(gauge, (1, 1, 3)))
+    t = np.zeros((npt, 3, 3))
     for b in range(3):
-        rho = np.einsum('xpm,mn,ypn->pxy', phi, dm1[b], phi.conj())
-        for a in range(3):
-            t[:, a, b] = (c * np.einsum('xy,pyx->p', alpha[a], rho)).real
+        rho = np.einsum('xpn,ypn->pxy', phi @ dm1[b], phi.conj())
+        if london or rmb:
+            phi1 = np.zeros_like(phi)
+            if london:           # phase: -(i/2) (R x r)_b
+                phi1 += phi * np.tile(-0.5j * np.cross(centre[None], xyz[:, None, :])[:, :, b], 2)
+            if rmb:              # (1/2c) sigma.(1/2 e_b x rho) chi
+                a = 0.5 * np.cross(np.eye(3)[b], r_mu)
+                phi1[2:, :, n2c:] += np.einsum('mst,tpn,pnm->spn', PAULI, large, a) / (2 * c)
+            x = np.einsum('xpn,ypn->pxy', phi1 @ dm0, phi.conj())
+            rho += x + x.conj().transpose(0, 2, 1)
+        for i in range(3):
+            t[:, i, b] = (c * np.einsum('xy,pyx->p', alpha[i], rho)).real
+    return t
+
+
+def tensor_from_matrices(phi, dphi, xyz, a, b, m0=None, centre=None, gauge=None, balance='RKB'):
+    """Equations (1) and (2) from the matrices of the file; phi (point,
+    function) and dphi (xyz, point, function), centre: atom of each
+    function."""
+    t = np.zeros((len(xyz), 3, 3))
+    london, rmb = gauge is None, balance == 'RMB'
+    for f in range(3):
+        w = [np.einsum('kl,pl,mpk->mp', m, phi, dphi, optimize=True) for m in (a[f], *b[f])]
+        if london or rmb:
+            rho = xyz[:, None, :] - (centre[None] if london else np.reshape(gauge, (1, 1, 3)))
+            ebr = np.cross(np.eye(3)[f], rho)                                  # (p, k, 3)
+            phase = np.cross(centre[None], xyz[:, None, :])[:, :, f]           # (R x r)_f
+            for q, m in enumerate(m0):
+                y = phi @ m.T                                                  # y_k = M_kl phi_l
+                v = np.zeros((3, len(xyz)))
+                if london:
+                    v += np.einsum('pk,mpk->mp', (phi * phase) @ m.T - y * phase, dphi)
+                if rmb:
+                    v += np.einsum('pk,pk,pkm->mp', y, phi, ebr)
+                w[q] = w[q] + (0.5 if q == 0 else -0.5) * v
+        t[:, :, f] = w[0].T + np.einsum('amn,nmp->pa', EPS, np.array(w[1:]))
     return t
 
 
@@ -171,48 +238,62 @@ def reference_points(mol):
     return np.array(pts)
 
 
-def write_xdens4c(path, a, b):
-    """The 12 matrices, field x, y, z; per field A, B^x, B^y, B^z; column by
-    column, one number per line, a blank line after each matrix."""
-    n = a.shape[1]
+def write_xdens4c(path, a, b, m0=None, gauge=None, balance='RKB'):
+    """Version 1 without m0 (RKB, common origin), else version 2: two more
+    header lines and N, S^x, S^y, S^z. Then the 12 matrices, field x, y, z;
+    per field A, B^x, B^y, B^z. Column by column, one number per line, a
+    blank line after each matrix."""
+    mats = [m for fld in range(3) for m in (a[fld], *b[fld])]
     with open(path, 'w') as f:
-        f.write('%s %d\n%d\n' % (FORMAT, VERSION, n))
-        for fld in range(3):
-            for m in (a[fld], b[fld, 0], b[fld, 1], b[fld, 2]):
-                np.savetxt(f, m.T.reshape(-1), fmt='%22.14E')
-                f.write('\n')
+        f.write('%s %d\n%d\n' % (FORMAT, 1 if m0 is None else 2, a.shape[1]))
+        if m0 is not None:
+            f.write('%d %d\n' % (gauge is None, balance == 'RMB'))
+            f.write('%.15g %.15g %.15g\n' % tuple((0, 0, 0) if gauge is None else gauge))
+            mats = list(m0) + mats
+        for m in mats:
+            np.savetxt(f, m.T.reshape(-1), fmt='%22.14E')
+            f.write('\n')
 
 
-def export(mf, outdir='.', gauge=(0.0, 0.0, 0.0), programs=None):
-    """Write MOL, XDENS4C and xdens4c.json into outdir. Returns the dict
-    written to xdens4c.json."""
+def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
+    """Write MOL, XDENS4C and xdens4c.json into outdir. gauge: common gauge
+    origin in bohr, None for London orbitals. Returns the dict written to
+    xdens4c.json."""
     from pyscf import lib
     import pyscf
     mol = mf.mol
+    balance = balance.upper()
+    if balance not in ('RMB', 'RKB'):
+        raise ValueError('xdens4c: balance must be RMB or RKB')
+    version = 1 if balance == 'RKB' and gauge is not None else 2
     grad = check_reference(mf)
     outdir = Path(outdir)
     for name in ('MOL', 'XDENS4C', 'xdens4c.json', 'XDENS', 'XDENS_NUC'):
         if (outdir / name).exists():
             raise FileExistsError('xdens4c: %s exists in %s; use a new directory'
                                   % (name, outdir))
-    dm1, checks = solve_response(mf, gauge)
+    dm0 = mf.make_rdm1()
+    dm1, checks = solve_response(mf, gauge, balance)
     a_sph, b_sph = scalar_spin_matrices(mol, dm1)
 
     molc, blocks, to_gimic = p2g._to_gimic(mf)
     a = np.array([to_gimic(x) for x in a_sph])
     b = np.array([[to_gimic(x) for x in y] for y in b_sph])
+    m0 = None
+    if version == 2:
+        m0, checks['time_reversal_error'] = unperturbed_matrices(mol, dm0)
+        m0 = np.array([to_gimic(x) for x in m0])
 
-    # check of the whole conversion: equation (1) in GIMIC's basis against
-    # the four-component trace
+    # check of the whole conversion: equation (1) or (2) in GIMIC's basis
+    # against the four-component trace
     xyz = reference_points(mol)
-    t_ref = tensor_from_spinors(mol, dm1, xyz)
+    t_ref = tensor_from_spinors(mol, dm1, xyz, dm0, gauge, balance)
     order, scale = p2g._gimic_order_and_scale(molc, blocks)
     phi = (molc.eval_gto('GTOval_cart_deriv1', xyz) * scale)[:, :, order]
-    t = np.zeros_like(t_ref)
-    for f in range(3):
-        for i in range(3):
-            t[:, i, f] = np.einsum('kl,pl,pk->p', a[f], phi[0], phi[1 + i])
-            t[:, i, f] += np.einsum('mn,nkl,pl,mpk->p', EPS[i], b[f], phi[0], phi[1:])
+    centre = np.zeros((molc.nao_cart(), 3))
+    for ia, (_, _, p0, p1) in enumerate(molc.aoslice_by_atom()):
+        centre[p0:p1] = mol.atom_coord(ia)
+    t = tensor_from_matrices(phi[0], phi[1:], xyz, a, b, m0, centre[order], gauge, balance)
     err = float(abs(t - t_ref).max())
     if err > 1e-10 * max(1.0, float(abs(t_ref).max())):
         raise RuntimeError('xdens4c: the matrices do not reproduce the '
@@ -223,14 +304,14 @@ def export(mf, outdir='.', gauge=(0.0, 0.0, 0.0), programs=None):
     s4c = mf.get_ovlp()
     info = {
         'format': FORMAT,
-        'version': VERSION,
+        'version': version,
         'experimental': True,
         'hamiltonian': 'Dirac-Coulomb',
         'ssss': 'full',
         'method': 'DHF',
-        'balance': 'RKB',
-        'gauge': 'common origin',
-        'gauge_origin_bohr': [float(x) for x in gauge],
+        'balance': balance,
+        'gauge': 'London' if gauge is None else 'common origin',
+        'gauge_origin_bohr': None if gauge is None else [float(x) for x in gauge],
         'response': 'coupled',
         'c_au': float(lib.param.LIGHT_SPEED),
         'nuclear_model': 'gaussian' if mol.nucmod else 'point',
@@ -257,7 +338,7 @@ def export(mf, outdir='.', gauge=(0.0, 0.0, 0.0), programs=None):
     }
     outdir.mkdir(parents=True, exist_ok=True)
     p2g.write_mol(molc, blocks, outdir / 'MOL')
-    write_xdens4c(outdir / 'XDENS4C', a, b)
+    write_xdens4c(outdir / 'XDENS4C', a, b, m0, gauge, balance)
     with open(outdir / 'xdens4c.json', 'w') as f:
         json.dump(info, f, indent=1)
         f.write('\n')
@@ -271,16 +352,19 @@ def main():
     ap.add_argument('outdir')
     ap.add_argument('--basis', required=True)
     ap.add_argument('--charge', type=int, default=0)
-    ap.add_argument('--gauge', type=float, nargs=3, default=(0.0, 0.0, 0.0),
-                    help='common gauge origin in bohr')
+    ap.add_argument('--balance', type=str.upper, choices=('RMB', 'RKB'), default='RMB',
+                    help='restricted magnetic (default) or kinetic balance')
+    ap.add_argument('--gauge', type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'),
+                    help='common gauge origin in bohr (default: London orbitals)')
     args = ap.parse_args()
     from pyscf import gto, scf
     mol = gto.M(atom=args.xyz, basis=args.basis, charge=args.charge, unit='Angstrom')
     mf = scf.dhf.DHF(mol)
     mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-7
     mf.kernel()
-    info = export(mf, args.outdir, args.gauge)
-    print('EXPERIMENTAL four-component export (RKB, common gauge origin).')
+    info = export(mf, args.outdir, args.gauge, args.balance)
+    print('EXPERIMENTAL four-component export (%s, %s, format version %d).'
+          % (info['balance'], info['gauge'], info['version']))
     print('E = %.10f Eh, response residual %.1e, format check %.1e au'
           % (info['checks']['scf_energy'],
              max(info['checks']['response_relative_residual']),

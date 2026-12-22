@@ -42,6 +42,8 @@ module jtensor_class
         real(DP), dimension(JT_BLOCK) :: rhoblk
         integer(I4), dimension(:), allocatable :: act
         real(DP), dimension(:,:), allocatable :: dsub, psub
+        ! xdens4c version 2: the centre of each basis function
+        real(DP), dimension(:,:), allocatable :: centre
     end type
 
     public new_jtensor, del_jtensor, jtensor, get_jvector
@@ -113,6 +115,35 @@ contains
             allocate(this%dbm(ncgto,JT_BLOCK,3))
             allocate(this%d2m(ncgto,9,JT_BLOCK))
         end if
+        if (xdens%four_c_v2) then
+            ! dbm: London factor times basis function
+            allocate(this%dendbm(ncgto,JT_BLOCK))
+            allocate(this%dbm(ncgto,JT_BLOCK,3))
+            allocate(this%centre(3,ncgto))
+            call function_centres(mol, this%centre)
+        end if
+    end subroutine
+
+    ! the position of the atom of each Cartesian basis function
+    subroutine function_centres(mol, centre)
+        type(molecule_t), target :: mol
+        real(DP), dimension(:,:), intent(out) :: centre
+
+        integer(I4) :: i, j, n
+        real(DP), dimension(3) :: coord
+        type(atom_t), pointer :: atom
+        type(basis_t), pointer :: basis
+
+        n=0
+        do i=1,get_natoms(mol)
+            call get_atom(mol, i, atom)
+            call get_coord(atom, coord)
+            call get_basis(atom, basis)
+            do j=1,get_ncgto(basis)
+                n=n+1
+                centre(:,n)=coord
+            end do
+        end do
     end subroutine
 
     subroutine del_jtensor(this)
@@ -124,7 +155,9 @@ contains
         deallocate(this%dendb)
         deallocate(this%bfm, this%denbfm, this%pdbfm, this%drm)
         deallocate(this%act, this%dsub, this%psub)
-        if (allocated(this%dendbm)) deallocate(this%dendbm, this%dbm, this%d2m)
+        if (allocated(this%dendbm)) deallocate(this%dendbm, this%dbm)
+        if (allocated(this%d2m)) deallocate(this%d2m)
+        if (allocated(this%centre)) deallocate(this%centre)
     end subroutine
 
 !
@@ -315,7 +348,7 @@ contains
         real(DP), dimension(:,:), pointer :: aodens, pdens
 
         if (this%xdens%four_c) then
-            call contract_batch_4c(this, n, ct)
+            call contract_batch_4c(this, n, r, ct)
             return
         end if
 
@@ -398,11 +431,13 @@ contains
 !        + eps_amn sum_kl B^{b,n}_kl phi_l d_m phi_k,
 !
 ! in GIMIC's convention (minus the charge current, contracted with +B).
-! There is no factor, no diamagnetic term and no GIAO term.
+! There is no factor, no diamagnetic term and no GIAO term. Version 2 of
+! the format adds the terms of a field-dependent basis, see add_4c_v2.
 !
-    subroutine contract_batch_4c(this, n, ct)
+    subroutine contract_batch_4c(this, n, r, ct)
         type(jtensor_t) :: this
         integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(out) :: ct
 
         integer(I4) :: b, q, m, ip, nv
@@ -431,6 +466,138 @@ contains
                     call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, w)
                 end do
             end do
+        end do
+        if (this%xdens%four_c_v2) call add_4c_v2(this, n, r, ct)
+    end subroutine
+
+!
+! The terms of equation (2) of doc/four-component-density-format.md that
+! contain the unperturbed density: London orbitals (lambda) and restricted
+! magnetic balance (mu). With M = N or S^n and y_k = sum_l M_kl phi_l,
+!
+!   w_m = 1/2 sum_kl M_kl { lambda [(R_l - R_k) x r]_b phi_l d_m phi_k
+!                           + mu (e_b x rho_k)_m phi_l phi_k }
+!
+! where rho_k = r - R_k with London orbitals and r - G without. N adds w_a
+! to T_ab and S^n subtracts eps_amn w_m.
+!
+    subroutine add_4c_v2(this, n, r, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(inout) :: ct
+
+        integer(I4) :: b, q, m, k, ip, nv
+        logical :: screened, london, rmb
+        real(DP) :: yf
+        real(DP), dimension(3) :: rr, v
+        ! w(m,b) at each point; f(k,b) = (r x R_k)_b
+        real(DP), dimension(3,3,JT_BLOCK) :: w
+        real(DP), dimension(this%na,3) :: f
+        real(DP), dimension(:,:), pointer :: s
+
+        nv=this%na
+        screened = (this%na < this%nv)
+        london=this%xdens%london4c
+        rmb=this%xdens%rmb4c
+        if (.not.london .and. .not.rmb) return
+
+        if (london) then
+            do ip=1,n
+                call london_factors(this, r(:,ip), f)
+                do b=1,3
+                    this%dbm(1:nv,ip,b)=f(:,b)*this%bfm(1:nv,ip)
+                end do
+            end do
+        end if
+
+        do q=0,3
+            s=>this%xdens%s4c0(:,:,q)
+            w(:,:,1:n)=D0
+            if (screened) then
+                call gather_sub(this, s, this%psub)
+                call dens_times(this, 'n', this%psub, this%bfm, this%pdbfm, n)
+            else
+                call dens_times(this, 'n', s, this%bfm, this%pdbfm, n)
+            end if
+
+            if (london) then
+                ! -(r x R_l)_b phi_l d_m phi_k
+                do b=1,3
+                    if (screened) then
+                        call dens_times(this, 'n', this%psub, &
+                            this%dbm(:,:,b), this%dendbm, n)
+                    else
+                        call dens_times(this, 'n', s, this%dbm(:,:,b), &
+                            this%dendbm, n)
+                    end if
+                    do ip=1,n
+                        do m=1,3
+                            w(m,b,ip)=-dot_product(this%dendbm(1:nv,ip), &
+                                this%drm(1:nv,m,ip))
+                        end do
+                    end do
+                end do
+                ! +(r x R_k)_b phi_l d_m phi_k
+                do ip=1,n
+                    call london_factors(this, r(:,ip), f)
+                    do b=1,3
+                        do m=1,3
+                            w(m,b,ip)=w(m,b,ip)+sum(this%pdbfm(1:nv,ip)* &
+                                f(:,b)*this%drm(1:nv,m,ip))
+                        end do
+                    end do
+                end do
+            end if
+
+            if (rmb) then
+                do ip=1,n
+                    ! v = sum_k y_k phi_k rho_k
+                    v=D0
+                    rr=r(:,ip)-this%xdens%gauge4c
+                    do k=1,nv
+                        yf=this%pdbfm(k,ip)*this%bfm(k,ip)
+                        if (london) rr=r(:,ip)-this%centre(:,this%act(k))
+                        v=v+yf*rr
+                    end do
+                    ! w(:,b) += e_b x v
+                    w(2,1,ip)=w(2,1,ip)-v(3)
+                    w(3,1,ip)=w(3,1,ip)+v(2)
+                    w(3,2,ip)=w(3,2,ip)-v(1)
+                    w(1,2,ip)=w(1,2,ip)+v(3)
+                    w(1,3,ip)=w(1,3,ip)-v(2)
+                    w(2,3,ip)=w(2,3,ip)+v(1)
+                end do
+            end if
+
+            do ip=1,n
+                do b=1,3
+                    if (q == 0) then
+                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, &
+                            DP50*w(:,b,ip))
+                    else
+                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, &
+                            -DP50*w(:,b,ip))
+                    end if
+                end do
+            end do
+        end do
+    end subroutine
+
+    ! f(k,b) = (r x R_k)_b for the active basis functions
+    subroutine london_factors(this, r, f)
+        type(jtensor_t), intent(in) :: this
+        real(DP), dimension(3), intent(in) :: r
+        real(DP), dimension(:,:), intent(out) :: f
+
+        integer(I4) :: k
+        real(DP), dimension(3) :: c
+
+        do k=1,this%na
+            c=this%centre(:,this%act(k))
+            f(k,1)=r(2)*c(3)-r(3)*c(2)
+            f(k,2)=r(3)*c(1)-r(1)*c(3)
+            f(k,3)=r(1)*c(2)-r(2)*c(1)
         end do
     end subroutine
 
@@ -509,6 +676,16 @@ contains
         ! views of the arrays of this%basv, valid until its next evaluation
         real(DP), dimension(:), pointer :: bfvec
         real(DP), dimension(:,:), pointer :: drvec, dbvec, d2fvec
+        real(DP), dimension(3,1) :: r1
+        real(DP), dimension(9,1) :: j1
+
+        if (this%xdens%four_c) then
+            r1(:,1)=r(1:3)
+            call eval_basis_block(this, 1, r1)
+            call contract_batch_4c(this, 1, r1, j1)
+            j=j1(:,1)
+            return
+        end if
 
         if (settings%use_giao) then
             call calc_basis(this%basv, r, bfvec, drvec, dbvec, d2fvec)
@@ -587,22 +764,6 @@ contains
         real(DP) :: diapam
         ! views of the density matrices of this%xdens
         real(DP), dimension(:,:), pointer :: aodens, pdens
-
-        if (this%xdens%four_c) then
-            ! as contract_batch_4c, for one point
-            ct=D0
-            do b=1,3
-                do k=0,3
-                    pdens=>this%xdens%s4c(:,:,k,b)
-                    this%pdbf=matmul(pdens, bfvec)
-                    do m=1,3
-                        dpd(m)=dot_product(this%pdbf, drvec(1:size(bfvec),m))
-                    end do
-                    call add_4c_term(ct(:,b), k, dpd)
-                end do
-            end do
-            return
-        end if
 
         call get_dens(this%xdens, aodens, spin)
 #ifdef HAVE_BLAS
