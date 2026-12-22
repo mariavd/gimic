@@ -966,6 +966,45 @@ contains
     ! and, for the .vtu files only, the tetrahedral mesh grid.1.ele.
     ! Properties.nuclei chooses the nuclei, Properties.shielding and
     ! Properties.magnetizability switch the two parts.
+    ! sigma_33 - (sigma_11 + sigma_22)/2 of the principal values of the
+    ! symmetric part of the tensor, sigma_33 the one furthest from the mean
+    function shielding_anisotropy(t) result(aniso)
+        real(DP), dimension(3,3), intent(in) :: t
+        real(DP) :: aniso
+
+        real(DP), dimension(3,3) :: a
+        real(DP), dimension(3) :: e
+        real(DP) :: q, p, r, phi, p1
+        real(DP), parameter :: PI_C=3.14159265358979324d0
+        integer(I4) :: i, k
+
+        a=0.5d0*(t + transpose(t))
+        q=(a(1,1) + a(2,2) + a(3,3))/3.d0
+        p1=a(1,2)**2 + a(1,3)**2 + a(2,3)**2
+        p=sqrt(((a(1,1)-q)**2 + (a(2,2)-q)**2 + (a(3,3)-q)**2 + 2.d0*p1)/6.d0)
+        if (p < tiny(1.d0)) then
+            aniso=0.d0
+            return
+        end if
+        do i=1,3
+            a(i,i)=a(i,i) - q
+        end do
+        a=a/p
+        r=0.5d0*(a(1,1)*(a(2,2)*a(3,3) - a(2,3)*a(3,2)) &
+               - a(1,2)*(a(2,1)*a(3,3) - a(2,3)*a(3,1)) &
+               + a(1,3)*(a(2,1)*a(3,2) - a(2,2)*a(3,1)))
+        r=max(-1.d0, min(1.d0, r))
+        phi=acos(r)/3.d0
+        do i=1,3
+            e(i)=q + 2.d0*p*cos(phi + 2.d0*PI_C*real(i-1,DP)/3.d0)
+        end do
+        k=1
+        do i=2,3
+            if (abs(e(i) - q) > abs(e(k) - q)) k=i
+        end do
+        aniso=1.5d0*(e(k) - q)
+    end function
+
     subroutine get_property(this)
       use vtkplot_module
         type(jfield_t) :: this
@@ -975,6 +1014,7 @@ contains
         real(DP), allocatable :: scont(:,:)
         real(DP), dimension(3) :: d, bb, jvec, sigma, chi, csum
         real(DP), dimension(3) :: tmpscont, R0
+        real(DP), dimension(3,3) :: sigtens
         real(DP) :: f, tmp, si_tmp, spos, sneg
         integer :: i, j, k, n, npts, natoms, dummy, ncells
         integer :: iatom, iatom_npts, l
@@ -1083,6 +1123,7 @@ contains
           sneg  = 0.0d0
           iatom = 1
           scont = 0.0d0
+          sigtens = 0.0d0
           iatom_npts = nelpts(iatom,2)
           do i=1, npts
             ! loop xyz
@@ -1114,6 +1155,14 @@ contains
             ! sigma_zz
             intsigma(i,3) = 1.0d6*f*(d(1)*jvec(2) - d(2)*jvec(1))
             sigma(3) = sigma(3) + 1.0d6*wg(i)*f*(d(1)*jvec(2) - d(2)*jvec(1))
+            ! the full tensor: row = component of the nuclear moment,
+            ! column = component of the field
+            do j = 1, 3
+              jvec = -jtens(3*j-2:3*j,i)
+              sigtens(1,j) = sigtens(1,j) + 1.0d6*wg(i)*f*(d(2)*jvec(3) - d(3)*jvec(2))
+              sigtens(2,j) = sigtens(2,j) + 1.0d6*wg(i)*f*(d(3)*jvec(1) - d(1)*jvec(3))
+              sigtens(3,j) = sigtens(3,j) + 1.0d6*wg(i)*f*(d(1)*jvec(2) - d(2)*jvec(1))
+            end do
             pdata(i) = (intsigma(i,1) + intsigma(i,2) + intsigma(i,3))
             ! collect positive and negative contributions
             if (pdata(i).ge.0.0d0) then
@@ -1144,6 +1193,15 @@ contains
           write(*,"(A30,2X,F14.6)") "positive contribution = ", spos/3.0d0
           write(*,"(A30,2X,F14.6)") "negative contribution = ", sneg/3.0d0
           write(*,"(A30,2X,F14.6)") "sum = ", (spos + sneg)/3.0d0
+          write(*,*) " "
+          write(*,*) "shielding tensor (row: component of the nuclear moment,"
+          write(*,*) "column: component of the field)"
+          write(*,"(14X,3(A2,12X))") "Bx", "By", "Bz"
+          do j = 1, 3
+            write(*,"(X,A2,3F14.6)") 'xyz'(j:j)//' ', sigtens(j,:)
+          end do
+          write(*,"(A30,2X,F14.6)") "anisotropy            = ", &
+              shielding_anisotropy(sigtens)
           write(*,*) " "
           write(*,*) "atom contributions, total, positive, negative"
           csum = 0.0d0

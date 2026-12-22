@@ -208,6 +208,23 @@ def main():
     if rc != 0:
         fail('gimic failed in ' + work('all'))
     sig, chi = results(text)
+    # the full tensor: its diagonal is sigma_xx, sigma_yy, sigma_zz
+    tens, atom = {}, None
+    for line in text.splitlines():
+        w = line.split()
+        if len(w) == 2 and w[0] == 'atom' and w[1].isdigit() and line.startswith(' '):
+            atom = int(w[1])
+        elif atom and len(w) == 4 and w[0] in ('x', 'y', 'z'):
+            tens.setdefault(atom, []).append([float(x) for x in w[1:]])
+    if sorted(tens) != sorted(sig) or any(len(t) != 3 for t in tens.values()):
+        fail('prop=on: no 3 x 3 shielding tensor for every nucleus')
+    for k, t in tens.items():
+        if max(abs(t[i][i] - sig[k][i]) for i in range(3)) > 2e-6:
+            fail('the diagonal of the shielding tensor of atom {0} is not sigma_xx, yy, zz'.format(k))
+        if max(abs(t[i][j]) for i in range(3) for j in range(3) if i != j) == 0.0:
+            fail('the off-diagonal shielding elements of atom {0} are all zero'.format(k))
+    if text.count('anisotropy            =') != len(sig):
+        fail('prop=on: no shielding anisotropy for every nucleus')
     if sorted(sig) != list(range(1, NATOMS + 1)) or any(len(v) != 4 for v in sig.values()) or len(chi) != 3:
         fail('prop=on: nuclei {0}, {1} chi values'.format(sorted(sig), len(chi)))
     names = ['intchi.vtu', 'jvec.vtu'] + ['sigma_{0}.vtu'.format(k) for k in range(1, NATOMS + 1)]

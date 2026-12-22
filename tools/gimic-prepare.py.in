@@ -1315,7 +1315,7 @@ title="shielding densities"
 basis="../MOL"
 xdens="../XDENS"
 debug=1
-openshell=false
+openshell={openshell}
 magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]   # only jvec.vtu depends on the field
 
 # the grid of gimic-prepare: gridfile.grd with its weights (grid_w.grd), the
@@ -1692,13 +1692,22 @@ def main_shielding(args, ask, rec):
     for name in ('MOL',) if nuc_wanted else ('MOL', dens):
         if not os.path.exists(name):
             sys.exit('%s not found: run gimic-prepare in the directory with MOL and %s' % (name, dens))
-    if args.openshell or (rec and rec.get('openshell')):
-        sys.exit('--mode shielding is not available for open-shell molecules yet')
+    openshell = args.openshell or bool(rec and rec.get('openshell'))
+    if openshell:
+        if four_c:
+            sys.exit('--openshell does not go with four-component densities (XDENS4C)')
+        if nuc_wanted:
+            sys.exit('--nucleus is for closed-shell molecules only')
+        if args.rotational_g or args.spin_rotation or (rec and (rec.get('rotational_g') or rec.get('spin_rotation'))):
+            sys.exit('--rotational-g and --spin-rotation are for closed-shell molecules only')
     batoms = read_mol_basis()
     natoms = len(batoms)
     atoms = [(a['element'],) + a['xyz'] for a in batoms]
     print('%d atoms from MOL (coordinates in bohr)' % natoms)
-    p = {'mode': 'shielding', 'openshell': False, 'four_component': four_c}
+    p = {'mode': 'shielding', 'openshell': openshell, 'four_component': four_c}
+    if openshell:
+        print('Open-shell density: the shieldings and the magnetizability are the orbital part only\n'
+              '(no hyperfine, temperature-dependent part); jvec.vtu is also written for alpha, beta and the spin current')
     # the moment of a nucleus instead of the field: the integrals are the
     # orbital part of the spin-spin couplings with that nucleus
     p['nucleus'] = nucleus_setting(args, rec, natoms)
@@ -1839,6 +1848,7 @@ def main_shielding(args, ask, rec):
 
     text = INPUT_SHIELDING.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
                                   bx=B[0], by=B[1], bz=B[2], vtu_format=p['vtu_format'],
+                                  openshell='true' if p['openshell'] else 'false',
                                   shielding='on' if p['shielding'] else 'off',
                                   magnetizability='on' if p['magnetizability'] else 'off',
                                   nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '',

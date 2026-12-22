@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""
+A density file that does not match openshell= must stop the run: read as a
+closed shell, an open-shell XDENS gives plausible and wrong numbers.
+
+Requires:
+  * the open-shell XDENS with openshell=false: a message that names
+    openshell=true, a non-zero exit and no result files;
+  * the closed-shell XDENS of benzene with openshell=true: a message that
+    the file ends too early, a non-zero exit;
+  * both again with Fortran D exponents (the list-directed reader);
+  * the open-shell XDENS with openshell=true: runs, and prints whole
+    numbers of alpha and beta electrons that add up to the total.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TEST = os.path.join(HERE, '..', '..')
+
+INPUT = '''calc=cdens
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell={openshell}
+magnet=[0.0, 0.0, -1.0]
+
+Grid(std) {{
+    type=even
+    origin=[-1.0, -1.0, 0.5]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[2.0, 2.0, 0.0]
+    spacing=[1.0, 1.0, 1.0]
+}}
+
+Advanced {{
+    spherical=off
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+'''
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def run(binary_dir, work, case, openshell, wide=False):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    shutil.copy(os.path.realpath(os.path.join(TEST, case, 'MOL')), os.path.join(work, 'MOL'))
+    src = os.path.realpath(os.path.join(TEST, case, 'XDENS'))
+    if wide:
+        # D exponents: not the layout of the fast reader
+        with open(src) as f, open(os.path.join(work, 'XDENS'), 'w') as out:
+            out.write(f.read().replace('E', 'D').replace('e', 'D'))
+    else:
+        shutil.copy(src, os.path.join(work, 'XDENS'))
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(openshell='true' if openshell else 'false'))
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    r = subprocess.run([os.path.join(binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    return r.returncode, r.stdout
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    a = ap.parse_args()
+
+    for wide in (False, True):
+        tag = '-d-exponent' if wide else ''
+        work = os.path.join(a.work_dir, 'open-as-closed' + tag)
+        rc, text = run(a.binary_dir, work, 'open-shell', False, wide)
+        if rc == 0 or 'openshell=true' not in text or glob.glob(os.path.join(work, 'jvec*')):
+            print(text)
+            fail('an open-shell XDENS with openshell=false was not refused ({0})'.format(work))
+
+        work = os.path.join(a.work_dir, 'closed-as-open' + tag)
+        rc, text = run(a.binary_dir, work, 'benzene', True, wide)
+        if rc == 0 or 'ends too early' not in text or glob.glob(os.path.join(work, 'jvec*')):
+            print(text)
+            fail('a closed-shell XDENS with openshell=true was not refused ({0})'.format(work))
+
+    work = os.path.join(a.work_dir, 'open')
+    rc, text = run(a.binary_dir, work, 'open-shell', True)
+    if rc != 0:
+        print(text)
+        fail('the open-shell run failed')
+    n = {}
+    for key, label in (('total', r'Electrons in the density, tr\(DS\):'), ('alpha', 'alpha:'), ('beta', 'beta:')):
+        m = re.search(label + r'\s+([-0-9.]+)', text)
+        if not m:
+            fail('no electron count "{0}" in the output'.format(key))
+        n[key] = float(m.group(1))
+    if abs(n['alpha'] + n['beta'] - n['total']) > 1e-6 or n['alpha'] <= n['beta'] \
+            or any(abs(x - round(x)) > 1e-3 for x in n.values()):
+        fail('electron counts {0}'.format(n))
+    print('density-file: refusals ok; {alpha:.4f} alpha + {beta:.4f} beta electrons'.format(**n))
+
+
+if __name__ == '__main__':
+    main()

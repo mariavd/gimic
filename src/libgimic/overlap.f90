@@ -58,7 +58,8 @@ contains
         type(dens_t), intent(in) :: xdens
         logical, intent(in) :: strict
 
-        real(DP) :: nel, znuc, dev
+        real(DP) :: nel, znuc, dev, nela, nelb
+        real(DP), dimension(:,:), pointer :: dspin
         integer(I4) :: i, charge
 
         if (your_results_are_questionable) return
@@ -73,6 +74,22 @@ contains
         write(str_g, '(a,f16.8)') 'Electrons in the density, tr(DS):', nel
         call msg_out(str_g)
         call nl
+        if (settings%is_uhf) then
+            call get_dens(xdens, dspin)
+            nela = trace_ds(mol, dspin)
+            call get_dens(xdens, dspin, spin_b)
+            nelb = trace_ds(mol, dspin)
+            write(str_g, '(a,f16.8)') '   alpha:                        ', nela
+            call msg_out(str_g)
+            call nl
+            write(str_g, '(a,f16.8)') '   beta:                         ', nelb
+            call msg_out(str_g)
+            call nl
+            ! the sum can be whole when the two are not; densities taken
+            ! from printed output hold each spin to about 1e-4 only
+            if (abs(nela - anint(nela)) > 10.d0*NEL_TOL) dev = nela - anint(nela)
+            if (abs(nelb - anint(nelb)) > 10.d0*NEL_TOL) dev = nelb - anint(nelb)
+        end if
         write(str_g, '(a,f16.8)') 'Sum of nuclear charges in MOL:   ', znuc
         call msg_out(str_g)
         call nl

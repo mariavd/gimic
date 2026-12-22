@@ -75,7 +75,14 @@ openshell=false
     Open-shell calculation. For file grids with a mesh, ``jvec.vtu``
     contains the total current. The separate spin outputs are
     ``jvecalpha.vtu``, ``jvecbeta.vtu`` and ``jvecspindens.vtu``.
-    With ``prop=on`` the properties refer to the total current.
+    With ``prop=on`` the properties refer to the total current: the
+    orbital part of the shielding, without the hyperfine part of a
+    paramagnetic molecule. The density file holds the four alpha matrices
+    and then the four beta ones. GIMIC stops if the file does not match
+    the keyword: an open-shell file read with ``openshell=false`` would
+    otherwise give the current of the alpha electrons alone, without any
+    other sign. The numbers of alpha and beta electrons, tr(DS), are
+    printed.
     
 magnet=[Bx,By,Bz] 
     Define the direction of the external magnetic field by its vector 
