@@ -10,7 +10,7 @@ bohr, and the ParaView script of the profile.
 
 Usage: test --binary-dir=DIR --work-dir=DIR
 """
-import argparse, json, os, shutil, subprocess, sys
+import argparse, hashlib, json, os, shutil, subprocess, sys
 
 p = argparse.ArgumentParser()
 p.add_argument('--binary-dir', required=True)
@@ -363,4 +363,37 @@ r = subprocess.run(cmd + ['--suffix', 'v2'], cwd=w4, env=env, stdout=subprocess.
                    universal_newlines=True)
 if r.returncode != 0 or 'XDENS4C (experimental): RMB, London orbitals' not in r.stdout:
     sys.exit('gimic-prepare with XDENS4C version 2 failed\n' + r.stdout)
+# the header is checked as GIMIC checks it, and with the exporter's
+# xdens4c.json the files must be those of one export
+with open(os.path.join(w4, 'XDENS4C')) as f:
+    v2 = f.read()
+for bad, word in (('1 2', 'two switches'), ('abc xx', 'two switches')):
+    with open(os.path.join(w4, 'XDENS4C'), 'w') as f:
+        f.write(v2.replace('\n1 1\n', '\n%s\n' % bad, 1))
+    r = subprocess.run(cmd + ['--suffix', 'bad', '--dry-run'], cwd=w4, env=env, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True)
+    if r.returncode == 0 or word not in r.stdout:
+        sys.exit('gimic-prepare with the XDENS4C switches %r: not refused\n%s' % (bad, r.stdout))
+with open(os.path.join(w4, 'XDENS4C'), 'w') as f:
+    f.write(v2)
+info = {'version': 2, 'nbas_cart': 32, 'gauge': 'London', 'balance': 'RMB', 'files': {}}
+for n in ('MOL', 'XDENS4C'):
+    with open(os.path.join(w4, n), 'rb') as f:
+        info['files'][n] = {'sha256': hashlib.sha256(f.read()).hexdigest()}
+with open(os.path.join(w4, 'xdens4c.json'), 'w') as f:
+    json.dump(info, f)
+r = subprocess.run(cmd + ['--suffix', 'ok', '--dry-run'], cwd=w4, env=env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode != 0 or 'not verified' in r.stdout:
+    sys.exit('gimic-prepare with XDENS4C and matching checksums failed\n' + r.stdout)
+# another basis set of the same size: one exponent of MOL changed
+with open(os.path.join(w4, 'MOL')) as f:
+    mol_text = f.read()
+with open(os.path.join(w4, 'MOL'), 'w') as f:
+    f.write(mol_text.replace('0.8000000000', '0.7000000000', 1))
+r = subprocess.run(cmd + ['--suffix', 'bad', '--dry-run'], cwd=w4, env=env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode == 0 or 'MOL is not the file that xdens4c.json was written with' not in r.stdout \
+        or '0.8000000000' not in mol_text:
+    sys.exit('gimic-prepare with a MOL of another basis set: not refused\n' + r.stdout)
 print('gimic-prepare with XDENS4C: shieldings within %.1e ppm of the analytic DHF values' % worst)

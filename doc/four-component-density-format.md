@@ -178,6 +178,10 @@ A text file.
   `pyscf2gimic` uses for `XDENS`. A matrix M in another real basis φ' with
   φ' = φ W transforms as W M Wᵀ.
 
+- Nothing but blank lines follows the last matrix. A reader refuses a file with
+  more or fewer numbers than its header announces, and any number that is not
+  finite.
+
 ## The JSON file
 
 `xdens4c.json` carries what a reader needs to refuse a wrong file and what a
@@ -186,33 +190,51 @@ person needs to reproduce the calculation. Required keys:
 | Key | Content |
 |---|---|
 | `format` | `"GIMIC-XDENS4C"` |
-| `version` | `1` |
+| `version` | `1` or `2`, as on the first line of `XDENS4C` |
 | `experimental` | `true` |
 | `hamiltonian` | `"Dirac-Coulomb"`; with `ssss`: `"full"` |
 | `method` | `"DHF"` |
-| `balance` | `"RKB"` |
-| `gauge` | `"common origin"`; with `gauge_origin_bohr`: three numbers |
+| `balance` | `"RKB"`; version 2 also `"RMB"` (μ = 1) |
+| `gauge` | `"common origin"` with `gauge_origin_bohr`: three numbers; version 2 also `"London"` (λ = 1) with `gauge_origin_bohr`: null |
 | `response` | `"coupled"` |
 | `c_au` | speed of light used |
 | `nuclear_model` | `"point"` or `"gaussian"` |
 | `charge`, `nelectron` | integers |
 | `nbas_cart` | the `n` of `XDENS4C` |
-| `programs` | names and revisions, e.g. PySCF and pyscf-properties commits |
+| `programs` | names and revisions: PySCF, and the commit of pyscf-properties (or the digest of its `nmr/dhf.py`), which solves the response equations |
+| `files` | the SHA-256 digests of the `MOL` and `XDENS4C` of the same export |
 | `checks` | see below |
 | `reference` | see below |
 
 `checks` records the quality of the calculation: SCF energy, SCF thresholds
 (`conv_tol`, `conv_tol_grad`), the relative residual of the response
 equations for each field direction, the number of large- and small-component
-functions removed by the overlap cutoff, Tr(S D^(b)) and the error of the
-differentiated idempotency condition. An exporter must refuse to write the
-file when the SCF gradient threshold is looser than 1e-7 or the relative
-response residual is above 1e-8.
+functions removed by the overlap cutoff, the derivative of Tr(S D) (with the
+term Tr(S^(b) D) of a field-dependent basis) and the error of the
+differentiated idempotency condition. `conv_tol_grad` is the threshold that
+was requested, not the gradient that was reached. An exporter must refuse to
+write the file when that threshold is looser than 1e-7, when the relative
+response residual is above 1e-8 (the residual itself where the right-hand side
+is zero by symmetry), or when any number is not finite.
 
 `reference` holds a few off-axis points (bohr) with all nine components of T
 computed by the exporter directly from the spinors. A reader's test
-evaluates equation (1) at the same points and must agree to 1e-10 relative.
-This catches any error in order, normalisation or sign.
+evaluates equation (1) or (2) at the same points. This catches any error in
+order, normalisation or sign. The agreement to expect depends on where it is
+measured, in a.u. for elements of T of order 1:
+
+- 1e-10 for the matrices in memory, which the exporter checks before it writes;
+- 1e-9 for a reader of `MOL` and `XDENS4C` in double precision. `MOL` files
+  written before 22 December 2026 have exponents and coefficients with ten
+  decimals and reach about 3e-10, later ones about 1e-12;
+- 1e-8 for GIMIC's `.vtu` output, which has ten significant digits.
+
+`MOL` and `XDENS4C` belong together: the density with the basis set of another
+calculation of the same size gives a wrong current without any other sign.
+`gimic-prepare` compares both files with the digests in `xdens4c.json` and
+stops if they differ. It says so when there is no `xdens4c.json` or no digest.
+GIMIC itself does not read the JSON file, so a run without `gimic-prepare`
+checks the number of basis functions only.
 
 A reader must stop when `balance` is not `"RKB"` or `gauge` is not
 `"common origin"` in version 1. Since a version 1 file is RKB with a common
@@ -280,7 +302,8 @@ directory. The default is RMB with London orbitals. `--gauge` gives a common
 gauge origin (bohr) instead of London orbitals. RKB with a common origin is
 written as version 1, everything else as version 2. From Python,
 `xdens4c.export(mf, outdir, gauge=None, balance='RMB')` does the same for a
-converged `scf.dhf.DHF` object.
+converged `scf.dhf.DHF` object. (Before version 2 the default was RKB with the
+origin at (0, 0, 0): use `gauge=(0, 0, 0), balance='RKB'` for that model.)
 
 In the GIMIC input, `xdens4c="XDENS4C"` replaces `xdens`; the file says which
 scheme it is for, and GIMIC prints it. `GIAO=on` and `spherical=on` are
@@ -411,7 +434,9 @@ vanish, so (2) goes over into GIMIC's usual formula.
 with the matrix layout, basis order and normalisation of version 1, and
 `"balance": "RKB" | "RMB"`, `"gauge": "common origin" | "London"` in the JSON
 file. GIMIC takes the centres R_k from `MOL`. A reader of version 1 only must
-refuse the file, which it does by the version number.
+refuse the file, which it does by the version number. The switches 0 0 with 16
+matrices are allowed and mean version 1: N and S are then not used. The
+exporter writes that model as version 1.
 
 ### Verification
 
@@ -440,3 +465,11 @@ uncontracted double-zeta basis sets, 21 December 2026).
 current of RMB with London orbitals does not depend on the position of the
 molecule: shifting HOF by (1.5, −2, 1) Å changed T by at most 5e-7 a.u. at ten
 points (largest element 1.15 a.u., DHF/6-31G*), the convergence of the SCF.
+
+`tools/pyscf2gimic/check_xdens4c_nr_limit.py` compares with an independent
+wave function: with the speed of light scaled by k, the current of RMB with
+London orbitals must approach GIMIC's non-relativistic GIAO current (RHF) as
+1/k². For HOF/STO-3G (ten points, largest element 0.66 a.u.), k² times the
+largest difference is 0.0912, 0.0856, 0.0844 and 0.0841 for k = 1, 2, 4 and 8,
+and the extrapolation from the last two differs from the non-relativistic
+current by 7e-6 a.u.

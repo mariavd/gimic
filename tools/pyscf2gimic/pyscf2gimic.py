@@ -173,7 +173,8 @@ def write_mol(mol, blocks, path):
             coefs = mol.bas_ctr_coeff(ib)[:, ic]   # for normalised primitives
             out.append(f"     {len(exps)}  1")
             for e, c in zip(exps, coefs):
-                out.append(f"  {e:20.10f}  {c:18.10f}")
+                # all digits: ten decimals limited the current to about 1e-10
+                out.append(f"  {e:24.16e}  {c:24.16e}")
     with open(path, 'w') as f:
         f.write("\n".join(out) + "\n")
 

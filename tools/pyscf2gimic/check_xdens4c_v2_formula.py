@@ -125,6 +125,9 @@ def tensor_scalar(dm1, xyz, mb, gauge):
 grids = dft.gen_grid.Grids(mol); grids.level = 5; grids.build()
 xyz, w = grids.coords, grids.weights
 print('grid', len(w))
+# HOF/6-31G with the level 5 grid; the shielding is +alpha^2 int r x T / r^3
+TOL_POINT, TOL_SIGMA = 1e-11, 2e-4      # au, ppm
+failed = []
 pts = np.array([r + s for r in mol.atom_coords() for s in ([0.31, 0.17, -0.23], [-0.42, 0.29, 0.37])])
 for mb, gauge in (('RKB', (0., 0., 0.)), ('RMB', (0.3, -0.2, 0.5)), ('RKB', None), ('RMB', None)):
     dm1, sig = response(mb, gauge)
@@ -142,5 +145,9 @@ for mb, gauge in (('RKB', (0., 0., 0.)), ('RMB', (0.3, -0.2, 0.5)), ('RKB', None
                 acc[k, b] += np.einsum('p,pm->m', w[i0:i0 + blk] / r3, np.cross(d, T[:, :, b]))
     num = acc / c ** 2 * 1e6
     print('   shieldings: analytic iso', np.einsum('kii->k', sig) / 3)
-    print('   integrated/analytic sign', np.sign((num * sig).sum()), ' max |diff| ppm, sign +: %.2e, sign -: %.2e'
-          % (abs(num - sig).max(), abs(num + sig).max()))
+    err_t, err_s = abs(t4 - ts).max(), abs(num - sig).max()
+    ok = np.isfinite(t4).all() and np.isfinite(num).all() and err_t <= TOL_POINT and err_s <= TOL_SIGMA
+    print('   integrated - analytic shieldings, all elements: max %.2e ppm   %s' % (err_s, 'ok' if ok else 'FAILED'))
+    if not ok:
+        failed.append((mb, gauge))
+sys.exit('FAILED: %s' % failed if failed else 0)
