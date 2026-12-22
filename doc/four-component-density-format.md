@@ -23,7 +23,8 @@ program.
 
 Scope of version 1:
 
-- closed-shell Dirac–Coulomb Hartree–Fock,
+- closed-shell Dirac–Coulomb Hartree–Fock (Kohn–Sham since 22 December 2026,
+  see "Kohn–Sham references"),
 - a basis that does not depend on the field: restricted kinetic balance (RKB)
   and a common gauge origin.
 
@@ -193,7 +194,7 @@ person needs to reproduce the calculation. Required keys:
 | `version` | `1` or `2`, as on the first line of `XDENS4C` |
 | `experimental` | `true` |
 | `hamiltonian` | `"Dirac-Coulomb"`; with `ssss`: `"full"` |
-| `method` | `"DHF"` |
+| `method` | `"DHF"`, or `"DKS"` with `xc` (functional), `spin_density` (`"betasigma"` or `"sigma"`) and `xc_grid`; see "Kohn–Sham references" |
 | `balance` | `"RKB"`; version 2 also `"RMB"` (μ = 1) |
 | `gauge` | `"common origin"` with `gauge_origin_bohr`: three numbers; version 2 also `"London"` (λ = 1) with `gauge_origin_bohr`: null |
 | `response` | `"coupled"` |
@@ -304,6 +305,35 @@ written as version 1, everything else as version 2. From Python,
 `xdens4c.export(mf, outdir, gauge=None, balance='RMB')` does the same for a
 converged `scf.dhf.DHF` object. (Before version 2 the default was RKB with the
 origin at (0, 0, 0): use `gauge=(0, 0, 0), balance='RKB'` for that model.)
+
+### Kohn–Sham references
+
+`--xc PBE` (with `--grid LEVEL`, default 5, and `--spin-density
+betasigma|sigma`) runs Dirac–Kohn–Sham instead of Hartree–Fock; from Python,
+`export` accepts a converged `dft.dks.DKS` object and the keyword
+`spin_density`. LDA, GGA and global hybrid functionals are supported;
+meta-GGA, range-separated and non-local functionals are refused.
+
+Nothing changes in the files or in GIMIC. The current operator cα contains no
+exchange-correlation term, so equations (1) and (2) hold as they stand; the
+functional enters only through D^(b). The response equations are those of
+`pyscf.prop.nmr.dks` (mariavd/pyscf-properties): for a closed shell the field
+induces no charge density, so there is no Coulomb term; the induced spin
+density acts through the collinear triplet kernel at zero spin density,
+applied to each of its three components; exact exchange is scaled by the
+hybrid fraction; and RMB and London orbitals add the exchange-correlation
+terms of the field-dependent basis. `spin_density` chooses βΣ (PySCF's ground
+state, default) or Σ (DIRAC's default, ReSpect) in the kernel; the two differ
+by 0.2–0.4 ppm in the Br shielding of HBr and by less than 0.001 ppm in H2O.
+
+`tools/pyscf2gimic/check_xdens4c_dks.py` integrates the current with the
+Biot–Savart kernel and compares with the analytic shieldings of
+`pyscf.prop.nmr.DKS`: for H2O/STO-3G with LDA, PBE and PBE0, RMB and RKB with
+London orbitals, all tensor elements agree within 2e-6 ppm. The analytic
+shieldings themselves agree with DIRAC 24.0 (RKB, symmetric part) and ReSpect
+5.2 (RMB, its `v2018` noncollinear scheme for GGAs) within 3e-4 ppm for H2O
+and HBr. The Kohn–Sham current has not been compared point by point with
+another program.
 
 In the GIMIC input, `xdens4c="XDENS4C"` replaces `xdens`; the file says which
 scheme it is for, and GIMIC prints it. `GIAO=on` and `spherical=on` are

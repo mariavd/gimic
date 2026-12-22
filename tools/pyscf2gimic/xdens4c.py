@@ -3,7 +3,8 @@
 xdens4c: write GIMIC input for four-component current densities (experimental).
 
 Writes MOL, XDENS4C and xdens4c.json from a closed-shell Dirac-Coulomb
-Hartree-Fock calculation with coupled response in PySCF, as specified in
+Hartree-Fock or Kohn-Sham calculation with coupled response in PySCF, as
+specified in
 doc/four-component-density-format.md. GIMIC reads the files with the
 keyword xdens4c="XDENS4C".
 
@@ -15,7 +16,11 @@ three in version 2. A common origin, above all with RKB, makes the current
 depend strongly on the origin; do not use it for ring-current strengths.
 
 Needs PySCF and pyscf-properties with the real-linear DHF response solver
-(mariavd/pyscf-properties f364feb or later). For basis sets
+(mariavd/pyscf-properties f364feb or later). A Kohn-Sham reference (--xc;
+LDA, GGA and global hybrids) needs pyscf.prop.nmr.dks of that fork, which
+has the exchange-correlation kernel of the spin-density response and the
+exchange-correlation terms of the field-dependent basis; the current
+operator and the files are the same as for Hartree-Fock. For basis sets
 whose small-component overlap has eigenvalues below 1e-6 (diffuse or
 uncontracted sets, heavy atoms), use mariavd/pyscf PR 1 or set
 pyscf.scf.hf.remove_overlap_zero_eigenvalue = False before the SCF;
@@ -26,11 +31,19 @@ Command line:
                [--balance RMB|RKB]  (default RMB)
                [--gauge X Y Z]      (common gauge origin in bohr instead of
                                      London orbitals)
+               [--xc PBE]           (Dirac-Kohn-Sham instead of Hartree-Fock)
+               [--grid LEVEL]       (PySCF grid level for --xc, default 5)
+               [--spin-density betasigma|sigma]
+                                    (spin density of the kernel, default
+                                     betasigma as in PySCF's ground state;
+                                     sigma as in DIRAC and ReSpect)
 
 From Python, after mf = scf.dhf.DHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-7):
     import xdens4c
     xdens4c.export(mf, 'outdir')                                  # RMB, London
     xdens4c.export(mf, 'outdir', gauge=(0, 0, 0), balance='RKB')  # version 1
+mf can also be a dft.dks.DKS object (not the Kramers-restricted or
+collinear-only variants that pyscf.prop.nmr.dks refuses).
 """
 import argparse
 import hashlib
@@ -59,13 +72,28 @@ p2g = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(p2g)
 
 
+def is_dks(mf):
+    from pyscf import dft
+    return isinstance(mf, dft.dks.KohnShamDFT)
+
+
 def check_reference(mf):
     """Refuse anything but a converged, closed-shell, full-rank
-    Dirac-Coulomb HF reference with tight thresholds."""
-    from pyscf import dft, lib, scf
+    Dirac-Coulomb HF or Kohn-Sham reference with tight thresholds."""
+    from pyscf import lib, scf
     mol = mf.mol
-    if not isinstance(mf, scf.dhf.DHF) or isinstance(mf, dft.dks.DKS):
-        raise NotImplementedError('xdens4c: Dirac-Hartree-Fock (scf.dhf.DHF) only')
+    if not isinstance(mf, scf.dhf.DHF):
+        raise NotImplementedError('xdens4c: Dirac-Hartree-Fock (scf.dhf.DHF) or '
+                                  'Dirac-Kohn-Sham (dft.dks.DKS) only')
+    if is_dks(mf):
+        try:
+            from pyscf.prop.nmr import dks
+        except ImportError:
+            raise NotImplementedError('xdens4c: a Kohn-Sham reference needs pyscf.prop.nmr.dks '
+                                      '(mariavd/pyscf-properties)')
+        # functional classes without a kernel or without the terms of the
+        # field-dependent basis (meta-GGA, range separation, VV10)
+        dks._check_method(mf)
     if mol.spin != 0 or mol.nelectron % 2:
         raise NotImplementedError('xdens4c: closed-shell molecules only')
     if mol.cart:
@@ -95,13 +123,18 @@ def check_reference(mf):
     return grad
 
 
-def solve_response(mf, gauge=None, balance='RMB', tol=1e-10):
+def solve_response(mf, gauge=None, balance='RMB', tol=1e-10, spin_density='betasigma'):
     """dD/dB_x,y,z in the four-component AO basis and the quality checks of
     the solution. gauge: common gauge origin (bohr), None for London
-    orbitals."""
+    orbitals. spin_density: definition used in the exchange-correlation
+    kernel of a Kohn-Sham reference."""
     from pyscf.prop import nmr
     mol = mf.mol
-    obj = nmr.DHF(mf)
+    if is_dks(mf):
+        obj = nmr.DKS(mf)
+        obj.spin_density = spin_density
+    else:
+        obj = nmr.DHF(mf)
     obj.mb = balance
     obj.gauge_orig = None if gauge is None else tuple(float(x) for x in gauge)
     obj.cphf = True
@@ -117,12 +150,14 @@ def solve_response(mf, gauge=None, balance='RMB', tol=1e-10):
     dm1 = tmp + tmp.conj().transpose(0, 2, 1)
 
     # unpreconditioned residual of the coupled equations, all virtuals
-    # including the negative-energy ones, relative to the right-hand side
-    f1 = h1 + mf.get_veff(mol, dm1, hermi=1)
+    # including the negative-energy ones, relative to the right-hand side.
+    # The induced potential is that of the method: Coulomb and exchange for
+    # Hartree-Fock, kernel and scaled exchange for Kohn-Sham.
+    v1 = obj.gen_vind(mf, c, mf.mo_occ)(mo1).reshape(mo1.shape)[:, ~occ, :]
     gaps = mf.mo_energy[~occ, None] - mf.mo_energy[occ]
     s1vo = (cv.conj().T @ s1 @ co) * mf.mo_energy[occ]
     rhs = cv.conj().T @ h1 @ co - s1vo
-    res = cv.conj().T @ f1 @ co - s1vo + gaps * mo1[:, ~occ, :]
+    res = rhs + v1 + gaps * mo1[:, ~occ, :]
     # a field direction without a right-hand side (symmetry) has no
     # relative residual: the residual itself must then be negligible
     rel = []
@@ -312,7 +347,7 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
+def export(mf, outdir='.', gauge=None, balance='RMB', programs=None, spin_density='betasigma'):
     """Write MOL, XDENS4C and xdens4c.json into outdir. gauge: common gauge
     origin in bohr, None for London orbitals. Returns the dict written to
     xdens4c.json.
@@ -332,13 +367,14 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
         if len(gauge) != 3 or not np.all(np.isfinite(gauge)):
             raise ValueError('xdens4c: the gauge origin must be three finite numbers')
     grad = check_reference(mf)
+    dks = is_dks(mf)
     outdir = Path(outdir)
     for name in ('MOL', 'XDENS4C', 'xdens4c.json', 'XDENS', 'XDENS_NUC'):
         if (outdir / name).exists():
             raise FileExistsError('xdens4c: %s exists in %s; use a new directory'
                                   % (name, outdir))
     dm0 = mf.make_rdm1()
-    dm1, checks = solve_response(mf, gauge, balance)
+    dm1, checks = solve_response(mf, gauge, balance, spin_density=spin_density)
     a_sph, b_sph = scalar_spin_matrices(mol, dm1)
 
     molc, blocks, to_gimic = p2g._to_gimic(mf)
@@ -374,7 +410,7 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
         'experimental': True,
         'hamiltonian': 'Dirac-Coulomb',
         'ssss': 'full',
-        'method': 'DHF',
+        'method': 'DKS' if dks else 'DHF',
         'balance': balance,
         'gauge': 'London' if gauge is None else 'common origin',
         'gauge_origin_bohr': None if gauge is None else [float(x) for x in gauge],
@@ -403,6 +439,16 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
             'T': t_ref.tolist(),
         },
     }
+    if dks:
+        # after 'method' for readers; none of this enters GIMIC
+        info['xc'] = str(mf.xc)
+        info['spin_density'] = spin_density
+        info['xc_grid'] = {'level': mf.grids.level, 'points': int(mf.grids.weights.size),
+                           'prune': getattr(mf.grids.prune, '__name__', None)}
+        # the density integrated on the grid; the number of electrons if
+        # the grid is adequate
+        info['checks']['xc_grid_electrons'] = float(np.dot(
+            mf._numint.get_rho(mol, dm0, mf.grids).real, mf.grids.weights))
     # nothing is left in outdir unless all three files are complete; a
     # non-finite number anywhere in the JSON data is an error
     outdir.mkdir(parents=True, exist_ok=True)
@@ -431,15 +477,28 @@ def main():
                     help='restricted magnetic (default) or kinetic balance')
     ap.add_argument('--gauge', type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'),
                     help='common gauge origin in bohr (default: London orbitals)')
+    ap.add_argument('--xc', default=None,
+                    help='exchange-correlation functional: Dirac-Kohn-Sham instead of '
+                         'Hartree-Fock (LDA, GGA or global hybrid)')
+    ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
+    ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma',
+                    help='spin density in the kernel for --xc (default betasigma)')
     args = ap.parse_args()
     from pyscf import gto, scf
     mol = gto.M(atom=args.xyz, basis=args.basis, charge=args.charge, unit='Angstrom')
-    mf = scf.dhf.DHF(mol)
+    if args.xc is None:
+        mf = scf.dhf.DHF(mol)
+    else:
+        from pyscf import dft
+        mf = dft.dks.DKS(mol)
+        mf.xc = args.xc
+        mf.grids.level = args.grid
     mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-7
     mf.kernel()
-    info = export(mf, args.outdir, args.gauge, args.balance)
-    print('EXPERIMENTAL four-component export (%s, %s, format version %d).'
-          % (info['balance'], info['gauge'], info['version']))
+    info = export(mf, args.outdir, args.gauge, args.balance, spin_density=args.spin_density)
+    print('EXPERIMENTAL four-component export (%s%s, %s, %s, format version %d).'
+          % (info['method'], ' ' + info['xc'] if 'xc' in info else '',
+             info['balance'], info['gauge'], info['version']))
     print('E = %.10f Eh, response residual %.1e, format check %.1e au'
           % (info['checks']['scf_energy'],
              max(info['checks']['response_relative_residual']),
