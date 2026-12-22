@@ -473,3 +473,22 @@ London orbitals must approach GIMIC's non-relativistic GIAO current (RHF) as
 largest difference is 0.0912, 0.0856, 0.0844 and 0.0841 for k = 1, 2, 4 and 8,
 and the extrapolation from the last two differs from the non-relativistic
 current by 7e-6 a.u.
+On copper (PR 44, 22 December 2026) the extrapolated difference was
+3.1e-6 a.u. for HOF/6-31G* and 3.7e-6 a.u. for uncontracted cc-pVDZ.
+
+The current was also compared with DIRAC 24.0 (RKB, 30 points, all nine
+components), which has its own wave function, response and visualisation. T is
+minus DIRAC's current with a common origin, and plus DIRAC's current with
+London orbitals, where DIRAC uses the opposite sign of the field.
+
+| a.u. | H2O, common origin | H2O, London | HOF, common origin | HOF, London |
+|---|---:|---:|---:|---:|
+| largest element of T | 0.225 | 0.140 | 1.850 | 1.705 |
+| largest difference | 7.5e-8 | 8.1e-8 | 1.7e-5 | 1.3e-4 |
+| DIRAC, different thresholds | 7.4e-7 | 2.1e-7 | 1.1e-5 | 1.8e-5 |
+
+The Hartree-Fock state of HOF is unstable (three response eigenvalues of about
+-0.0015 hartree), which amplifies small numerical errors about 650 times;
+these three modes contain 99-100 % of the difference. Use H2O, not HOF, to
+compare programs. The current with RMB has not been compared point by point
+with another relativistic program.
