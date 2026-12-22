@@ -1958,6 +1958,7 @@ contains
                 call print_tensor('M', 'F16.6')
                 call print_electronic('sigma - sigma_dia(nucleus), ppm', &
                     'sigma_p', escale, 'F16.6')
+                call print_constants(k)
                 write (filename,'(a,i0,a)') "nsr_", k, ".vtu"
                 if (elements_exists .and. electronic) then
                     call write_vtk_scalars_unstructuredgrid(trim(filename), &
@@ -2025,6 +2026,91 @@ contains
             end do
             write(*,"(A10,3"//fmt//")") "sum ", sum(acont(:,1)), &
                 sum(apos(:,1)), sum(aneg(:,1))
+        end subroutine
+
+        ! The spin-rotation constants as they are usually tabulated:
+        ! C = -M, for the energy +I.C.J, in the principal axes of inertia.
+        ! Equal moments of inertia leave these axes open; they are then
+        ! chosen for the nucleus k, see nucleus_axes.
+        subroutine print_constants(k)
+            integer, intent(in) :: k
+
+            real(DP), dimension(3,3) :: uk, c
+            integer :: l, how
+
+            call nucleus_axes(k, uk, how)
+            c = -matmul(transpose(uk), matmul(ttot, uk))
+            write(*,*) "spin-rotation constants C = -M in kHz (energy +I.C.J)"
+            select case (how)
+            case (1)
+                write(*,*) "IB = IC: B points from the axis A to this &
+                    &nucleus, C is perpendicular to both"
+            case (2)
+                write(*,*) "IA = IB: A points from the axis C to this &
+                    &nucleus, B is perpendicular to both"
+            case (3)
+                write(*,*) "IA = IB = IC: A points from the centre of mass &
+                    &to this nucleus"
+            case default
+                write(*,*) "in the principal axes of inertia"
+            end select
+            if (how /= 0) then
+                do l=1, 3
+                    write(*,"(X,A,A1,3F12.6)") "C axis ", axis(l), uk(:,l)
+                end do
+            end if
+            do l=1, 3
+                write(*,"(X,A,A1,3F16.6)") "C row ", axis(l), c(l,:)
+            end do
+            write(*,"(X,A,4F16.6)") "CAA, CBB, CCC, mean: ", &
+                (c(l,l), l=1, 3), (c(1,1) + c(2,2) + c(3,3))/3.d0
+        end subroutine
+
+        ! The principal axes of inertia for the constants of nucleus k.
+        ! With two equal moments of inertia (symmetric top) the two axes
+        ! are any pair perpendicular to the third; the first of them is
+        ! taken from the third axis to the nucleus. With three equal
+        ! moments (spherical top) the first axis is taken from the centre
+        ! of mass to the nucleus. A nucleus on the axis or at the centre
+        ! keeps the axes u. how: 0 = u, 1 = B and C chosen, 2 = A and B
+        ! chosen, 3 = all three chosen.
+        subroutine nucleus_axes(k, uk, how)
+            integer, intent(in) :: k
+            real(DP), dimension(3,3), intent(out) :: uk
+            integer, intent(out) :: how
+
+            real(DP), parameter :: same = 1.d-5, off_axis = 1.d-4
+            real(DP), dimension(3) :: d, p
+            logical :: ab, bc
+            integer :: l
+
+            uk = u
+            how = 0
+            d = coord(k,:) - cm
+            ab = abs(w(2) - w(1)) <= same*maxval(w)
+            bc = abs(w(3) - w(2)) <= same*maxval(w)
+            if (ab .and. bc) then
+                if (sqrt(sum(d*d)) <= off_axis) return
+                uk(:,1) = d/sqrt(sum(d*d))
+                ! the old axis that is least parallel to the new A
+                l = minloc(abs(matmul(uk(:,1), u)), 1)
+                p = u(:,l) - sum(u(:,l)*uk(:,1))*uk(:,1)
+                uk(:,2) = p/sqrt(sum(p*p))
+                uk(:,3) = cross3(uk(:,1), uk(:,2))
+                how = 3
+            else if (bc) then
+                p = d - sum(d*u(:,1))*u(:,1)
+                if (sqrt(sum(p*p)) <= off_axis) return
+                uk(:,2) = p/sqrt(sum(p*p))
+                uk(:,3) = cross3(u(:,1), uk(:,2))
+                how = 1
+            else if (ab) then
+                p = d - sum(d*u(:,3))*u(:,3)
+                if (sqrt(sum(p*p)) <= off_axis) return
+                uk(:,1) = p/sqrt(sum(p*p))
+                uk(:,2) = cross3(u(:,3), uk(:,1))
+                how = 2
+            end if
         end subroutine
 
         ! dcur + dden without I^-1 and the nuclear factors, times scale, in

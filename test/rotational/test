@@ -21,6 +21,14 @@ come from gimic-prepare --mode shielding --angular 50 194
     tensors in the input frame those of PySCF for that orientation.
   * HDO through isotope_masses and nuclear_g: PySCF with the same mass.
   * The contributions of the atoms must add up to the electronic part.
+  * The spin-rotation constants C must be -M in the principal axes of
+    inertia. CH4, CH3D and CHD3 (the last two through isotope_masses) test
+    the axes that are chosen for a nucleus when moments of inertia are
+    equal. The CH4 density is RHF/cc-pVDZ from PySCF too, on the smaller
+    grid of gimic-prepare --mode shielding --angular 50 110
+    --radial-precision 1e-8: M and C must agree with PySCF to 2e-2 kHz. For the
+    isotopologues the reference is the PySCF tensor of CH4 times
+    I(CH4) I^-1, which is exact because only I^-1 contains the masses.
 
 Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
 """
@@ -121,16 +129,27 @@ def results(text):
     of total, nuclei, current, density, 'signs': {mean/AA/BB/CC: total,
     positive, negative}, 'atoms': [mean, AA, BB, CC] per atom, 'atom_signs':
     [mean, positive, negative] per atom, 'sum', 'sign_sum'}}"""
-    res, cur = {}, None
+    res, cur, note = {}, None, False
     for line in text.splitlines():
         w = line.split()
         t = line.strip()
         if t == 'rotational g tensor':
             cur = res.setdefault('g', {'input': [], 'principal': [], 'parts': [], 'atoms': [], 'atom_signs': [], 'signs': {}})
         elif t.startswith('spin-rotation tensor of atom'):
-            cur = res.setdefault(int(w[4]), {'input': [], 'principal': [], 'parts': [], 'atoms': [], 'atom_signs': [], 'signs': {}})
+            cur = res.setdefault(int(w[4]), {'input': [], 'principal': [], 'parts': [], 'atoms': [], 'atom_signs': [], 'signs': {},
+                                             'C': [], 'C_axes': []})
         elif cur is None:
             continue
+        elif t.startswith('spin-rotation constants C = -M'):
+            note = True
+        elif note:
+            cur['C_note'], note = t, False
+        elif len(w) == 6 and w[:2] == ['C', 'row']:
+            cur['C'].append([float(x) for x in w[3:]])
+        elif len(w) == 6 and w[:2] == ['C', 'axis']:
+            cur['C_axes'].append([float(x) for x in w[3:]])
+        elif len(w) == 8 and w[0] == 'CAA,':
+            cur['C_diag'] = [float(x) for x in w[4:]]
         elif len(w) == 6 and w[0] in 'gM' and w[1] == 'row':
             cur['input'].append([float(x) for x in w[3:]])
         elif len(w) == 7 and w[1:3] == ['principal', 'row']:
@@ -150,6 +169,8 @@ def results(text):
         elif len(w) == 4 and w[0] == 'sum':
             cur['sign_sum'] = [float(x) for x in w[1:]]
     for key, val in res.items():
+        if key != 'g':
+            check_constants(key, val)
         if [len(val['input']), len(val['principal']), len(val['parts'])] != [3, 3, 3] \
                 or 'sum' not in val or 'sign_sum' not in val \
                 or sorted(val['signs']) != ['AA', 'BB', 'CC', 'mean'] \
@@ -177,6 +198,93 @@ def results(text):
             if abs(sum(val['parts'][i][1:]) - val['parts'][i][0]) > 2.0e-6*max(1.0, abs(val['parts'][i][0])):
                 fail('{0}: nuclei + current + density is not the total'.format(key))
     return res
+
+
+def transpose(a):
+    return [[a[j][i] for j in range(3)] for i in range(3)]
+
+
+def check_constants(key, val):
+    '''the spin-rotation constants of one nucleus: C = -M in the axes that
+    GIMIC says it used, which are the principal axes of M unless moments
+    of inertia are equal; C_axes has the axes as rows'''
+    if len(val['C']) != 3 or len(val.get('C_diag', [])) != 4 or 'C_note' not in val:
+        fail('{0}: the spin-rotation constants are incomplete'.format(key))
+    c = val['C']
+    if val['C_note'] == 'in the principal axes of inertia':
+        if val['C_axes']:
+            fail('{0}: axes printed for the principal axes'.format(key))
+        ref = [[-x for x in row] for row in val['principal']]
+    else:
+        ax = val['C_axes']
+        if len(ax) != 3:
+            fail('{0}: the axes of the constants are missing'.format(key))
+        unit = matmul(ax, transpose(ax))
+        if max(abs(unit[i][j] - (i == j)) for i in range(3) for j in range(3)) > 2.0e-6:
+            fail('{0}: the axes of the constants are not orthonormal'.format(key))
+        ref = matmul(ax, matmul([[-x for x in row] for row in val['input']], transpose(ax)))
+    worst = max(abs(c[i][j] - ref[i][j]) for i in range(3) for j in range(3))
+    if worst > 2.0e-4:
+        fail('{0}: C is not -M in its axes, largest deviation {1}'.format(key, worst))
+    diag = [c[0][0], c[1][1], c[2][2]]
+    if max(abs(a - b) for a, b in zip(diag + [sum(diag)/3.0], val['C_diag'])) > 2.0e-6:
+        fail('{0}: CAA, CBB, CCC and their mean do not match the tensor'.format(key))
+
+
+# CH4 of test/rotational/ch4 (bohr), the masses of 12C, 1H and 2H (u), and
+# the direction of the first C-H bond, the symmetry axis of CH3D and CHD3
+CH4_X = 1.185953834856
+CH4 = [[0.0, 0.0, 0.0], [CH4_X, CH4_X, CH4_X], [CH4_X, -CH4_X, -CH4_X], [-CH4_X, CH4_X, -CH4_X], [-CH4_X, -CH4_X, CH4_X]]
+M_C, M_H, M_D = 12.0, 1.00782503223, 2.01410178
+BOND = [3.0**-0.5]*3
+
+
+def inertia(masses):
+    tot = sum(masses)
+    cm = [sum(m*x[i] for m, x in zip(masses, CH4))/tot for i in range(3)]
+    t = [[0.0]*3 for _ in range(3)]
+    for m, x in zip(masses, CH4):
+        r = [x[i] - cm[i] for i in range(3)]
+        for i in range(3):
+            for j in range(3):
+                t[i][j] += m*((sum(q*q for q in r) if i == j else 0.0) - r[i]*r[j])
+    return t, cm
+
+
+def inverse(a):
+    det = sum(a[0][i]*(a[1][(i+1) % 3]*a[2][(i+2) % 3] - a[1][(i+2) % 3]*a[2][(i+1) % 3]) for i in range(3))
+    return [[(a[(j+1) % 3][(i+1) % 3]*a[(j+2) % 3][(i+2) % 3] - a[(j+1) % 3][(i+2) % 3]*a[(j+2) % 3][(i+1) % 3])/det
+             for j in range(3)] for i in range(3)]
+
+
+def check_top(res, name, masses, m_ch4, note, towards, perpendicular, axis):
+    '''CH3D or CHD3: M of the off-axis nuclei against PySCF for CH4 times
+    I(CH4) I^-1, the note on the axes, and the axes themselves: the one
+    called towards points from the symmetry axis to the nucleus, the
+    other chosen one is perpendicular to the nucleus, the third is the
+    symmetry axis. The nuclei on the axis keep the principal axes.'''
+    i0 = inertia([M_C] + [M_H]*4)[0]
+    i1, cm = inertia(masses)
+    scale = matmul(i0, inverse(i1))
+    for k in range(2, 6):
+        val = res[k]
+        on_axis = (k == 2)
+        ref = matmul(m_ch4[k], scale)
+        close('{0}, M of atom {1} against PySCF'.format(name, k), val['input'], ref, 2.0e-2)
+        if on_axis:
+            if val['C_note'] != 'in the principal axes of inertia':
+                fail('{0}, atom {1} on the axis: {2}'.format(name, k, val['C_note']))
+            continue
+        if not val['C_note'].startswith(note):
+            fail('{0}, atom {1}: {2}'.format(name, k, val['C_note']))
+        ax = val['C_axes']
+        r = [CH4[k-1][i] - cm[i] for i in range(3)]
+        dot = [sum(a[i]*r[i] for i in range(3)) for a in ax]
+        par = abs(sum(ax[axis][i]*BOND[i] for i in range(3)))
+        if dot[towards] <= 0.1 or abs(dot[perpendicular]) > 1.0e-5 or abs(par - 1.0) > 1.0e-5:
+            fail('{0}, atom {1}: wrong axes {2}'.format(name, k, ax))
+        cref = matmul(ax, matmul([[-x for x in row] for row in ref], transpose(ax)))
+        close('{0}, C of atom {1} against PySCF'.format(name, k), val['C'], cref, 2.0e-2)
 
 
 def check_electronic(res, text):
@@ -286,6 +394,36 @@ def main():
     res, text = run(args, 'h2o', 'no-moment', 'nuclear_g=[0.0, 0.0, 0.0]\n    nuclei=[1, 2]')
     if sorted(k for k in res if k != 'g') != [1, 2]:
         fail('nuclei=[1, 2]: tensors for {0}'.format(sorted(k for k in res if k != 'g')))
+
+    # H2O and HF above: C = -M in the principal axes, checked in results().
+    # CH4, a spherical top: for a hydrogen the axis A is its C-H bond
+    pyscf_c = [[-13.811698, 0, 0], [0, -13.811698, 0], [0, 0, -13.811698]]
+    pyscf_h = [[11.426035, -6.614059, -6.614059], [-6.614059, 11.426035, -6.614059], [-6.614059, -6.614059, 11.426035]]
+    # the other hydrogens by symmetry: C2 rotations about x, y and z
+    m_ch4 = {1: pyscf_c, 2: pyscf_h}
+    for k, s in ((3, (1, -1, -1)), (4, (-1, 1, -1)), (5, (-1, -1, 1))):
+        m_ch4[k] = [[s[i]*s[j]*pyscf_h[i][j] for j in range(3)] for i in range(3)]
+    res, text = run(args, 'ch4', 'ch4')
+    for k in range(1, 6):
+        close('CH4, M of atom {0} against PySCF'.format(k), res[k]['input'], m_ch4[k], 2.0e-2)
+    if res[1]['C_note'] != 'in the principal axes of inertia':
+        fail('CH4, the carbon at the centre of mass: ' + res[1]['C_note'])
+    for k in range(2, 6):
+        if not res[k]['C_note'].startswith('IA = IB = IC'):
+            fail('CH4, atom {0}: {1}'.format(k, res[k]['C_note']))
+        bond = [x/(CH4_X*3.0**0.5) for x in CH4[k-1]]
+        close('CH4, axis A of atom {0} along its bond'.format(k), [res[k]['C_axes'][0]], [bond], 2.0e-6)
+        # along the bond and perpendicular to it
+        close('CH4, C of atom {0} against PySCF'.format(k), [res[k]['C_diag'][:3]],
+              [[1.802083, -18.040094, -18.040094]], 2.0e-2)
+
+    # CH3D, a prolate top (IB = IC), and CHD3, an oblate top (IA = IB);
+    # the deuterons keep the g factor of the proton, as only the axes are
+    # tested
+    res, text = run(args, 'ch4', 'ch3d', 'isotope_masses=[0.0, %r, 0.0, 0.0, 0.0]' % M_D)
+    check_top(res, 'CH3D', [M_C, M_D, M_H, M_H, M_H], m_ch4, 'IB = IC', 1, 2, 0)
+    res, text = run(args, 'ch4', 'chd3', 'isotope_masses=[0.0, 0.0, %r, %r, %r]' % (M_D, M_D, M_D))
+    check_top(res, 'CHD3', [M_C, M_H, M_D, M_D, M_D], m_ch4, 'IA = IB', 0, 1, 2)
 
     # open-shell input must stop
     work = os.path.join(args.work_dir, 'open-shell')
