@@ -47,6 +47,7 @@ coord (Turbomole, bohr), coord.xyz (Angstrom) or, failing both, from MOL.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -194,17 +195,7 @@ def four_c_setting(args, rec, quiet=False):
         return False
     if not os.path.isfile('XDENS4C'):
         sys.exit('--four-component needs XDENS4C (tools/pyscf2gimic/xdens4c.py)')
-    with open('XDENS4C') as f:
-        head = f.readline().split()
-        f.readline()
-        model = f.readline().split()      # version 2: London orbitals, magnetic balance
-    if head == ['GIMIC-XDENS4C', '1']:
-        model = 'RKB, common gauge origin of the export'
-    elif head == ['GIMIC-XDENS4C', '2'] and len(model) == 2:
-        model = '%s, %s' % ('RMB' if model[1] == '1' else 'RKB', 'London orbitals' if model[0] == '1'
-                            else 'common gauge origin of the export')
-    else:
-        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1" or "GIMIC-XDENS4C 2"')
+    model = four_c_model()
     for opt, given in (('--openshell', args.openshell or (rec and rec.get('openshell'))),
                        ('--nucleus', args.nucleus is not None or (rec and rec.get('nucleus'))),
                        ('--rotational-g', getattr(args, 'rotational_g', False) or (rec and rec.get('rotational_g'))),
@@ -214,6 +205,56 @@ def four_c_setting(args, rec, quiet=False):
     if not quiet:
         print('Four-component current from XDENS4C (experimental): %s' % model)
     return True
+
+
+def four_c_model():
+    """The model of XDENS4C, from its header: the checks of GIMIC's reader.
+    When the exporter's xdens4c.json is there, MOL and XDENS4C must be the
+    files it was written with: a density with the basis set of another
+    calculation gives a wrong current without any other sign."""
+    with open('XDENS4C') as f:
+        head = f.readline().split()
+        size = f.readline().split()
+        flags = f.readline().split()      # version 2: London orbitals, magnetic balance
+        origin = f.readline().split()     # version 2: common gauge origin
+    if head not in (['GIMIC-XDENS4C', '1'], ['GIMIC-XDENS4C', '2']):
+        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1" or "GIMIC-XDENS4C 2"')
+    version = int(head[1])
+    if len(size) != 1 or not size[0].isdigit() or int(size[0]) < 1:
+        sys.exit('XDENS4C: the second line is not the number of basis functions')
+    london = rmb = False
+    if version == 2:
+        try:
+            ok = len(origin) == 3 and all(math.isfinite(float(x.replace('D', 'E').replace('d', 'e'))) for x in origin)
+        except ValueError:
+            ok = False
+        if len(flags) != 2 or not set(flags) <= {'0', '1'} or not ok:
+            sys.exit('XDENS4C: version 2 needs a line with two switches, each 0 or 1 (London orbitals, magnetic '
+                     'balance), and a line with the three coordinates of the gauge origin')
+        london, rmb = flags[0] == '1', flags[1] == '1'
+    model = '%s, %s' % ('RMB' if rmb else 'RKB', 'London orbitals' if london else 'common gauge origin of the export')
+    if not os.path.isfile('xdens4c.json'):
+        print('XDENS4C: no xdens4c.json here, so it is not verified that MOL and XDENS4C belong together')
+        return model
+    try:
+        with open('xdens4c.json') as f:
+            info = json.load(f)
+        found = (info['version'], int(info['nbas_cart']), info['gauge'] == 'London', info['balance'] == 'RMB')
+    except (ValueError, KeyError, TypeError) as e:
+        sys.exit('xdens4c.json cannot be read: %r' % e)
+    if found != (version, int(size[0]), london, rmb):
+        sys.exit('xdens4c.json describes another calculation than XDENS4C (version, basis size, gauge or balance)')
+    files = info.get('files')
+    if not files:
+        print('xdens4c.json has no checksums (written before 22 December 2026): it is not verified that MOL and '
+              'XDENS4C belong together')
+        return model
+    for name in ('MOL', 'XDENS4C'):
+        with open(name, 'rb') as f:
+            if hashlib.sha256(f.read()).hexdigest() != files.get(name, {}).get('sha256'):
+                sys.exit('%s is not the file that xdens4c.json was written with: MOL, XDENS4C and xdens4c.json '
+                         'must come from one export' % name)
+    return model
 
 
 def four_c_input(text):

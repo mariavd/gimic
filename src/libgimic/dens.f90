@@ -6,6 +6,7 @@ module dens_class
     use reorder_class
     use textread_module
     use, intrinsic :: iso_fortran_env, only: int64
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
 
     public new_dens, read_dens, set_dens, set_pdens
@@ -14,7 +15,7 @@ module dens_class
 
     type dens_t
         type(molecule_t), pointer :: mol
-        real(DP), dimension(:,:,:), pointer :: da, db
+        real(DP), dimension(:,:,:), pointer :: da => null(), db => null()
         logical :: pdens_p=.true.
         integer(I4) :: spin
         ! xdens4c (experimental): s4c(:,:,q,b) for the field component b
@@ -227,6 +228,7 @@ contains
 
         character(64) :: tag
         integer(I4) :: version, n, ncgto, b, q, ios, lambda, mu, nmat, imat
+        real(DP) :: extra
         type(reorder_t) :: order
 
         ncgto=get_ncgto(this%mol)
@@ -235,6 +237,11 @@ contains
             call msg_critical('xdens4c: cannot open ' // trim(fname))
             stop 1
         end if
+        ! list-directed input leaves an item unchanged when the line ends
+        ! with a slash: start from values that are refused
+        tag=''
+        version=-1
+        n=-1
         read(XDFD, *, iostat=ios) tag, version
         if (ios /= 0 .or. trim(tag) /= 'GIMIC-XDENS4C') then
             call msg_error('xdens4c: ' // trim(fname) // ' does not start &
@@ -260,8 +267,14 @@ contains
         this%rmb4c=.false.
         this%gauge4c=D0
         if (this%four_c_v2) then
+            lambda=-1
+            mu=-1
+            this%gauge4c=huge(D1)
             read(XDFD, *, iostat=ios) lambda, mu
             if (ios == 0) read(XDFD, *, iostat=ios) this%gauge4c
+            if (ios == 0) then
+                if (.not.all_set(this%gauge4c)) ios=1
+            end if
             if (ios /= 0 .or. lambda < 0 .or. lambda > 1 .or. &
                 mu < 0 .or. mu > 1) then
                 call msg_error('xdens4c: the header of ' // trim(fname) // &
@@ -289,6 +302,14 @@ contains
                 call read_matrix(this%s4c(:,:,q,b))
             end do
         end do
+        ! more numbers mean another basis set or another format version
+        read(XDFD, *, iostat=ios) extra
+        if (ios == 0) then
+            write(str_g, '(a,i0,a)') 'xdens4c: ' // trim(fname) // &
+                ' has more data than the ', nmat, ' matrices of its header'
+            call msg_error(str_g)
+            stop 1
+        end if
         close(XDFD)
         this%four_c=.true.
         this%da=D0
@@ -312,7 +333,19 @@ contains
             real(DP), dimension(:,:), intent(out) :: m
 
             imat=imat+1
+            ! an element that the read leaves out (a slash in the file)
+            ! must not pass
+            m=huge(D1)
             read(XDFD, *, iostat=ios) m
+            if (ios == 0) then
+                if (.not.all_set(reshape(m, [size(m)]))) then
+                    write(str_g, '(a,i0,a,i0)') 'xdens4c: ' // trim(fname) // &
+                        ' has missing or non-finite numbers in matrix ', &
+                        imat, ' of ', nmat
+                    call msg_error(str_g)
+                    stop 1
+                end if
+            end if
             if (ios /= 0) then
                 write(str_g, '(a,i0,a,i0,a,i0,a)') 'xdens4c: ' // &
                     trim(fname) // ' ends or is unreadable in matrix ', &
@@ -321,6 +354,16 @@ contains
                 stop 1
             end if
         end subroutine
+
+        ! finite, and not the value that marks an element as not read. A
+        ! NaN is never compared: that would trap in a debug build
+        function all_set(x) result(ok)
+            real(DP), dimension(:), intent(in) :: x
+            logical :: ok
+
+            ok=all(ieee_is_finite(x))
+            if (ok) ok=all(abs(x) < huge(D1))
+        end function
 
         subroutine reorder_matrix(m)
             real(DP), dimension(:,:), intent(inout) :: m

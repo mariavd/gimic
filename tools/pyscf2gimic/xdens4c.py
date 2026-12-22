@@ -33,9 +33,12 @@ From Python, after mf = scf.dhf.DHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-7)
     xdens4c.export(mf, 'outdir', gauge=(0, 0, 0), balance='RKB')  # version 1
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +50,8 @@ EPS[0, 1, 2] = EPS[1, 2, 0] = EPS[2, 0, 1] = 1
 EPS[0, 2, 1] = EPS[2, 1, 0] = EPS[1, 0, 2] = -1
 MAX_SCF_GRAD = 1e-7
 MAX_RESIDUAL = 1e-8   # relative residual of the response equations
+ZERO_RHS = 1e-12      # below this norm of the right-hand side the residual is absolute
+MAX_FORMAT_ERROR = 1e-10
 
 _spec = importlib.util.spec_from_file_location(
     'pyscf2gimic', Path(__file__).resolve().parent / 'pyscf2gimic.py')
@@ -118,7 +123,12 @@ def solve_response(mf, gauge=None, balance='RMB', tol=1e-10):
     s1vo = (cv.conj().T @ s1 @ co) * mf.mo_energy[occ]
     rhs = cv.conj().T @ h1 @ co - s1vo
     res = cv.conj().T @ f1 @ co - s1vo + gaps * mo1[:, ~occ, :]
-    rel = [float(np.linalg.norm(res[b]) / np.linalg.norm(rhs[b])) for b in range(3)]
+    # a field direction without a right-hand side (symmetry) has no
+    # relative residual: the residual itself must then be negligible
+    rel = []
+    for b in range(3):
+        norm = float(np.linalg.norm(rhs[b]))
+        rel.append(float(np.linalg.norm(res[b])) / (norm if norm > ZERO_RHS else 1.0))
 
     s = mf.get_ovlp()
     dm0 = mf.make_rdm1()
@@ -131,9 +141,12 @@ def solve_response(mf, gauge=None, balance='RMB', tol=1e-10):
                               for b in range(3)],
         'hermiticity_error': float(abs(dm1 - dm1.conj().transpose(0, 2, 1)).max()),
     }
-    if max(rel) > MAX_RESIDUAL:
+    if not np.all(np.isfinite(dm1)):
+        raise RuntimeError('xdens4c: the first-order density is not finite')
+    # written so that a NaN fails
+    if not all(x <= MAX_RESIDUAL for x in rel):
         raise RuntimeError('xdens4c: response equations not converged '
-                           '(relative residual %.1e)' % max(rel))
+                           '(relative residuals %s)' % ' '.join('%.1e' % x for x in rel))
     return dm1, checks
 
 
@@ -238,14 +251,36 @@ def reference_points(mol):
     return np.array(pts)
 
 
+def format_version(gauge, balance):
+    """1 for RKB with a common gauge origin, 2 for the field-dependent
+    basis sets (London orbitals, RMB or both)."""
+    if balance not in ('RMB', 'RKB'):
+        raise ValueError('xdens4c: balance must be RMB or RKB')
+    return 1 if balance == 'RKB' and gauge is not None else 2
+
+
 def write_xdens4c(path, a, b, m0=None, gauge=None, balance='RKB'):
-    """Version 1 without m0 (RKB, common origin), else version 2: two more
-    header lines and N, S^x, S^y, S^z. Then the 12 matrices, field x, y, z;
-    per field A, B^x, B^y, B^z. Column by column, one number per line, a
-    blank line after each matrix."""
+    """Version 1 (RKB, common origin) has no m0. Version 2 has two more
+    header lines and N, S^x, S^y, S^z in m0. Then the 12 matrices, field x,
+    y, z; per field A, B^x, B^y, B^z. Column by column, one number per line,
+    a blank line after each matrix. The version follows from gauge and
+    balance, and m0 must be there exactly when it is needed."""
+    version = format_version(gauge, balance)
+    if (m0 is None) != (version == 1):
+        raise ValueError('xdens4c: %s, %s is format version %d, which %s N and S'
+                         % (balance, 'London' if gauge is None else 'common origin', version,
+                            'has no' if version == 1 else 'needs'))
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    n = a.shape[1]
+    if a.shape != (3, n, n) or b.shape != (3, 3, n, n) or (m0 is not None and np.shape(m0) != (4, n, n)):
+        raise ValueError('xdens4c: unexpected matrix shapes')
+    if gauge is not None and (np.shape(gauge) != (3,) or not np.all(np.isfinite(gauge))):
+        raise ValueError('xdens4c: the gauge origin must be three finite numbers')
     mats = [m for fld in range(3) for m in (a[fld], *b[fld])]
+    if not all(np.all(np.isfinite(m)) for m in mats + ([] if m0 is None else list(m0))):
+        raise ValueError('xdens4c: a matrix has non-finite elements')
     with open(path, 'w') as f:
-        f.write('%s %d\n%d\n' % (FORMAT, 1 if m0 is None else 2, a.shape[1]))
+        f.write('%s %d\n%d\n' % (FORMAT, version, n))
         if m0 is not None:
             f.write('%d %d\n' % (gauge is None, balance == 'RMB'))
             f.write('%.15g %.15g %.15g\n' % tuple((0, 0, 0) if gauge is None else gauge))
@@ -255,17 +290,47 @@ def write_xdens4c(path, a, b, m0=None, gauge=None, balance='RKB'):
             f.write('\n')
 
 
+def properties_revision():
+    """What identifies the pyscf-properties code that solved the response
+    equations: the Git commit of its checkout, else a digest of nmr/dhf.py."""
+    import pyscf.prop.nmr.dhf as mod
+    path = Path(mod.__file__).resolve()
+    try:
+        rev = subprocess.run(['git', '-C', str(path.parent), 'rev-parse', 'HEAD'], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+        dirty = subprocess.run(['git', '-C', str(path.parent), 'status', '--porcelain', '--', str(path)],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+                               timeout=30)
+        if rev.returncode == 0 and rev.stdout.strip():
+            return rev.stdout.strip() + (' (nmr/dhf.py modified)' if dirty.stdout.strip() else '')
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return 'nmr/dhf.py sha256 ' + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
     """Write MOL, XDENS4C and xdens4c.json into outdir. gauge: common gauge
     origin in bohr, None for London orbitals. Returns the dict written to
-    xdens4c.json."""
+    xdens4c.json.
+
+    Until 22 December 2026 the default was RKB with the gauge origin at
+    (0, 0, 0), and programs was the fourth argument: for that model, call
+    export(mf, outdir, gauge=(0, 0, 0), balance='RKB')."""
     from pyscf import lib
     import pyscf
     mol = mf.mol
+    if not isinstance(balance, str):
+        raise TypeError("xdens4c: balance must be 'RMB' or 'RKB'; pass programs by keyword")
     balance = balance.upper()
-    if balance not in ('RMB', 'RKB'):
-        raise ValueError('xdens4c: balance must be RMB or RKB')
-    version = 1 if balance == 'RKB' and gauge is not None else 2
+    version = format_version(gauge, balance)
+    if gauge is not None:
+        gauge = [float(x) for x in gauge]
+        if len(gauge) != 3 or not np.all(np.isfinite(gauge)):
+            raise ValueError('xdens4c: the gauge origin must be three finite numbers')
     grad = check_reference(mf)
     outdir = Path(outdir)
     for name in ('MOL', 'XDENS4C', 'xdens4c.json', 'XDENS', 'XDENS_NUC'):
@@ -295,7 +360,8 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
         centre[p0:p1] = mol.atom_coord(ia)
     t = tensor_from_matrices(phi[0], phi[1:], xyz, a, b, m0, centre[order], gauge, balance)
     err = float(abs(t - t_ref).max())
-    if err > 1e-10 * max(1.0, float(abs(t_ref).max())):
+    # in memory, before anything is written; written so that a NaN fails
+    if not (np.all(np.isfinite(t_ref)) and err <= MAX_FORMAT_ERROR * max(1.0, float(abs(t_ref).max()))):
         raise RuntimeError('xdens4c: the matrices do not reproduce the '
                            'four-component current (%.1e)' % err)
     checks['format_vs_spinors_max_error'] = err
@@ -321,7 +387,8 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
         'basis': mol.basis if isinstance(mol.basis, str) else 'custom',
         'geometry_bohr': [[mol.atom_symbol(i)] + [float(x) for x in mol.atom_coord(i)]
                           for i in range(mol.natm)],
-        'programs': dict({'pyscf': pyscf.__version__}, **(programs or {})),
+        'programs': dict({'pyscf': pyscf.__version__, 'pyscf-properties': properties_revision()},
+                         **(programs or {})),
         'checks': dict({
             'scf_energy': float(mf.e_tot),
             'scf_conv_tol': float(mf.conv_tol),
@@ -336,12 +403,20 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None):
             'T': t_ref.tolist(),
         },
     }
+    # nothing is left in outdir unless all three files are complete; a
+    # non-finite number anywhere in the JSON data is an error
     outdir.mkdir(parents=True, exist_ok=True)
-    p2g.write_mol(molc, blocks, outdir / 'MOL')
-    write_xdens4c(outdir / 'XDENS4C', a, b, m0, gauge, balance)
-    with open(outdir / 'xdens4c.json', 'w') as f:
-        json.dump(info, f, indent=1)
-        f.write('\n')
+    with tempfile.TemporaryDirectory(dir=outdir) as tmp:
+        tmp = Path(tmp)
+        p2g.write_mol(molc, blocks, tmp / 'MOL')
+        write_xdens4c(tmp / 'XDENS4C', a, b, m0, gauge, balance)
+        # gimic-prepare compares these with the files it finds
+        info['files'] = {'MOL': {'sha256': sha256(tmp / 'MOL')},
+                         'XDENS4C': {'sha256': sha256(tmp / 'XDENS4C')}}
+        text = json.dumps(info, indent=1, allow_nan=False) + '\n'
+        (tmp / 'xdens4c.json').write_text(text)
+        for name in ('MOL', 'XDENS4C', 'xdens4c.json'):
+            os.replace(tmp / name, outdir / name)
     return info
 
 
