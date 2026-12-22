@@ -85,9 +85,7 @@ Conventions
   axes of inertia, A, B and C in the order of increasing moment of inertia.
   For a linear molecule the axis A is the molecular axis; it has no moment
   of inertia and its elements are zero.
-* The molecule is rigid at the geometry given. Vibrational corrections and
-  the Thomas precession term (zero at an equilibrium geometry) are not
-  included. Closed-shell molecules only.
+* The molecule is rigid at the geometry given, see `Not available`_.
 
 Isotopes
 --------
@@ -110,6 +108,9 @@ with 0 for the default. HDO with the deuteron as the second atom::
 
 To reproduce the spin-rotation constant of :sup:`17`\ O in
 :sup:`12`\ C\ :sup:`17`\ O exactly, give the mass of :sup:`17`\ O as well.
+Published spin-rotation constants are those of the isotopologue that was
+measured or calculated, usually the one with the NMR isotope of the nucleus
+in question, so a comparison needs one run per isotopologue.
 
 Accuracy
 --------
@@ -168,6 +169,48 @@ electronic part of the diagonal elements in the principal axes, per
 bohr\ :sup:`3`; ``rotg`` (``nsr``) is their mean. The contribution of the
 nuclei is not a density and is only printed.
 
+Spin-rotation constants
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Tables of spin-rotation constants give :math:`\mathbf{C}_K =
+-\mathbf{M}_K`, for the energy :math:`+\mathbf{I}_K\cdot\mathbf{C}_K
+\cdot\mathbf{J}`, in the principal axes of inertia. GIMIC prints this
+tensor after each :math:`\mathbf{M}_K` (``C row A``, ``C row B``, ``C row
+C``) and its diagonal elements with their mean (``CAA, CBB, CCC, mean``),
+in kHz::
+
+    spin-rotation constants C = -M in kHz (energy +I.C.J)
+    in the principal axes of inertia
+    C row A      -24.781015        0.000000        0.000000
+    C row B        0.000000      -19.519750       -0.000000
+    C row C        0.000000       -0.000000      -13.257279
+    CAA, CBB, CCC, mean:       -24.781015      -19.519750      -13.257279      -19.186015
+
+For a linear molecule ``CBB`` and ``CCC`` are the constant, and the mean is
+two thirds of it.
+
+When moments of inertia are equal, the principal axes are not unique, and
+the diagonal elements of a nucleus that is not on the symmetry axis depend
+on the choice. GIMIC then chooses the axes for each nucleus, says so and
+prints them (``C axis A``, ..., in the frame of the input):
+
+* symmetric top with :math:`I_B = I_C` (prolate, as CH\ :sub:`3`\ F): B
+  points from the axis A to the nucleus, C is perpendicular to both;
+* symmetric top with :math:`I_A = I_B` (oblate, as NH\ :sub:`3`): A points
+  from the axis C to the nucleus, B is perpendicular to both;
+* spherical top (CH\ :sub:`4`): A points from the centre of mass to the
+  nucleus, so ``CAA`` is the constant along that line and ``CBB`` and
+  ``CCC`` those perpendicular to it.
+
+A nucleus on the symmetry axis or at the centre of mass keeps the axes of
+:math:`\mathbf{M}_K`. Moments of inertia count as equal when they differ by
+less than :math:`10^{-5}` of the largest. Papers do not all use these axes
+for symmetric and spherical tops; with the printed tensor and axes the
+constants can be turned into any other.
+
+Only the sign and the axes differ from :math:`\mathbf{M}_K`. The densities
+and the contributions of the atoms are those of :math:`\mathbf{M}_K`.
+
 Mass-free densities
 ~~~~~~~~~~~~~~~~~~~
 
@@ -199,6 +242,25 @@ factors above they give the electronic part of g and M. Because
 component has the same shape in both modes and only the isovalue changes;
 the mean differs, because :math:`\mathbf{I}^{-1}` weights the axis with
 the smallest moment of inertia most.
+
+Not available
+-------------
+
+* **Open-shell molecules.** GIMIC stops when ``rotational_g`` or
+  ``spin_rotation`` is asked for with ``openshell=true``, and
+  ``gimic-prepare`` refuses ``--openshell`` with these options. The
+  formulas above hold for closed shells; with unpaired electrons the
+  electron spin contributes as well.
+* **Vibrational corrections.** The molecule is rigid at the geometry given:
+  there is no vibrational averaging and no temperature dependence, and the
+  Thomas precession term (zero at an equilibrium geometry) is left out. A
+  comparison with experiment needs these corrections from elsewhere; a
+  comparison with other calculations at the same geometry does not.
+* **Relativistic effects.** GIMIC stops when these properties are asked for
+  with four-component densities (``xdens4c``). The formulas use the
+  non-relativistic relations between g and the magnetizability and between
+  the spin-rotation and shielding tensors, which do not hold in
+  relativistic theory.
 
 How to read the densities
 -------------------------
