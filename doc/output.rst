@@ -58,6 +58,7 @@ shieldings and magnetizability (``prop=on``, see ``gimic-prepare --mode shieldin
 * ``intchi.vtu``: the integrands of the diagonal elements of the magnetizability, as the arrays ``intchi_xx``, ``intchi_yy`` and ``intchi_zz`` in atomic units
 * ``jvec.vtu``: the current density vector on the same mesh, array ``vectors``
 * ``hfc_<N>.vtu`` (open shells with ``hyperfine=on``): the spin density and the integrands of the diagonal of the dipolar hyperfine tensor of nucleus *N*, arrays ``spin_density``, ``hfc_dip_xx``, ``hfc_dip_yy`` and ``hfc_dip_zz`` (MHz per bohr\ :sup:`3`), see :doc:`hyperfine`
+* ``gshift.vtu`` (open shells with ``gtensor=on``): the integrands of the diagonal of the spin-orbit part of the g shift, arrays ``gshift_xx``, ``gshift_yy`` and ``gshift_zz``, and of the mass correction, ``gshift_mc`` (ppm per bohr\ :sup:`3`), see :doc:`gtensor`
 
 The ".vtu" files are binary unless ``vtu_format=ascii`` is set in the Advanced section. Earlier versions wrote four text files per nucleus (``sigma<N>.vtu`` with the sum, ``sigma_xx<N>.vtu``, ``sigma_yy<N>.vtu``, ``sigma_zz<N>.vtu``) and likewise four ``intchi`` files; the three components are now arrays of one file and the sum is left to ParaView. The per-nucleus files were later renamed from ``sigma<N>.vtu`` to ``sigma_<N>.vtu`` (and ``nsr_<N>.vtu`` for the spin-rotation densities), so that the atom number stands apart.
 

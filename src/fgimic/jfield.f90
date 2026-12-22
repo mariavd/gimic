@@ -37,11 +37,15 @@ module jfield_class
         ! for the total printed by hyperfine_property
         real(DP), allocatable :: sigiso(:)
         logical, allocatable :: have_sigiso(:)
+        ! the g tensor of gtensor_property (row = field, column = spin)
+        real(DP) :: gtens(3,3)
+        logical :: have_g = .false.
     end type
 
     public new_jfield, del_jfield, calc_jtensors, calc_jvectors
     public jfield_t, jvector_plots, jfield_eta, compute_jvectors
     public tropicity_plots, check_property_files, hyperfine_property
+    public gtensor_property
     private
 
 
@@ -96,7 +100,8 @@ contains
         ! the electron density and the nuclei
         want_rho = settings%prop .and. &
             (settings%rotational_g .or. settings%spin_rotation .or. &
-             settings%nucleus /= 0 .or. settings%hyperfine)
+             settings%nucleus /= 0 .or. settings%hyperfine .or. &
+             settings%gtensor)
         if (want_rho) then
             if (.not.allocated(this%rho)) then
                 allocate(this%rho(size(this%tens,2)))
@@ -963,6 +968,204 @@ contains
         end if
     end subroutine
 
+    ! Effective nuclear charge of the one-electron spin-orbit operator that
+    ! stands in for the two-electron spin-orbit terms: Koseki, Schmidt and
+    ! Gordon, J. Phys. Chem. 96, 10768 (1992) for H to Ar. Heavier elements
+    ! keep the nuclear charge (the published values there belong to
+    ! effective core potentials).
+    function so_effective_charge(z) result(zeff)
+        real(DP), intent(in) :: z
+        real(DP) :: zeff
+
+        if (z <= 2.5d0) then
+            zeff = z
+        else if (z <= 10.5d0) then
+            zeff = z*(0.3d0 + 0.05d0*z)
+        else if (z <= 18.5d0) then
+            zeff = z*(1.05d0 - 0.0125d0*z)
+        else
+            zeff = z
+        end if
+    end function
+
+    ! The EPR g tensor of an open-shell molecule from the spin current
+    ! j_s = j_alpha - j_beta that the field induces (atomic units):
+    !
+    !   Delta g(b,a) = alpha^2/(2S) sum_N Z_N
+    !                  int [r_N x T_s(:,b)]_a / r_N^3 d^3r
+    !                  - alpha^2/S (<T>_alpha - <T>_beta) delta_ab
+    !
+    ! with T_s(:,b) the spin current density of the field component b as
+    ! GIMIC stores it and r_N from nucleus N. The first term is the
+    ! one-electron spin-orbit/orbital-Zeeman cross term together with its
+    ! one-electron gauge correction (the diamagnetic part of the current);
+    ! Z_N is an effective charge by default, which stands in for the
+    ! two-electron spin-orbit terms. The second is the relativistic mass
+    ! correction. g = g_e + Delta g, row = component of the field, column =
+    ! component of the spin. Called after the spin-density current.
+    subroutine gtensor_property(this, mol, xdens)
+        use vtkplot_module
+        type(jfield_t) :: this
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+
+        real(DP), parameter :: G_ELECTRON = 2.00231930436256d0
+        character(len=9), dimension(4), parameter :: names = &
+            (/ 'gshift_xx', 'gshift_yy', 'gshift_zz', 'gshift_mc' /)
+        real(DP), allocatable :: wg(:), coord(:,:), zso(:), tau(:), &
+            vdata(:,:), dgat(:,:,:)
+        integer(int32), allocatable :: cells(:,:)
+        real(DP), dimension(3,3) :: dg, t
+        real(DP), dimension(3) :: r, c
+        real(DP) :: nspin, s, fac, r3, rmc, f
+        integer :: i, k, a, b, npts, natoms, ncells, dummy
+        logical :: elements_exists, user_charges
+        type(jtensor_t) :: jt
+
+        natoms = get_natoms(mol)
+        npts = size(this%tens, 2)
+        if (.not.allocated(this%rho)) then
+            call msg_error('gtensor_property(): the spin density on the &
+                &grid is missing')
+            stop 1
+        end if
+        allocate(coord(natoms,3), wg(npts))
+        open(unit=15, file="coord.au")
+        do i=1, natoms
+            read(15,*) coord(i,1:3)
+        end do
+        close(15)
+        open(unit=15, file="grid_w.grd")
+        do i=1, npts
+            read(15,*) wg(i)
+        end do
+        close(15)
+        inquire(FILE='grid.1.ele', EXIST=elements_exists)
+        if (elements_exists) then
+            open(GRIDELE, file='grid.1.ele')
+            read(GRIDELE, *) ncells, dummy, dummy
+            allocate(cells(4,ncells))
+            do i=1, ncells
+                read(GRIDELE, *) dummy, cells(1:4,i)
+            end do
+            close(GRIDELE)
+        end if
+
+        ! the charges of the spin-orbit operator
+        allocate(zso(natoms))
+        do k=1, natoms
+            if (settings%so_effective_charges) then
+                zso(k) = so_effective_charge(this%zcharge(k))
+            else
+                zso(k) = this%zcharge(k)
+            end if
+        end do
+        user_charges = .false.
+        if (allocated(settings%so_charges)) then
+            if (size(settings%so_charges) /= natoms) then
+                call msg_error('Properties.so_charges needs one number per &
+                    &atom (0 for the default)')
+                stop 1
+            end if
+            do k=1, natoms
+                if (settings%so_charges(k) /= 0.d0) then
+                    zso(k) = settings%so_charges(k)
+                    user_charges = .true.
+                end if
+            end do
+        end if
+
+        nspin = sum(wg*this%rho)
+        s = 0.5d0*real(nint(nspin), DP)
+        write(*,*) ""
+        write(*,*) "EPR g tensor from the spin current"
+        write(*,"(X,A,F14.8)") "unpaired electrons on the grid: ", nspin
+        write(*,"(X,A,F6.1)") "S = ", s
+        if (nint(nspin) < 1 .or. abs(nspin - nint(nspin)) > 1.d-2) then
+            call msg_error('gtensor: the spin density does not integrate &
+                &to a whole, positive number of unpaired electrons')
+            stop 1
+        end if
+        if (settings%so_effective_charges) then
+            write(*,*) "one-electron spin-orbit operator with effective &
+                &nuclear charges (H to Ar)"
+        else
+            write(*,*) "one-electron spin-orbit operator with the nuclear &
+                &charges (no two-electron terms)"
+        end if
+        do k=1, natoms
+            write(*,"(X,A,I0,X,A2,A,F10.4)") "spin-orbit charge of atom ", k, &
+                this%symbols(k), " = ", zso(k)
+        end do
+
+        ! relativistic mass correction
+        allocate(tau(npts))
+        call new_jtensor(jt, mol, xdens)
+        call spin_kinetic_batch(jt, this%grid%xdata, tau)
+        call del_jtensor(jt)
+        rmc = -ALPHA_FS**2/s*sum(wg*tau)
+
+        fac = 1.d6*ALPHA_FS**2/(2.d0*s)
+        allocate(vdata(npts,4), dgat(3,3,natoms))
+        vdata = 0.d0
+        dgat = 0.d0
+        do i=1, npts
+            t = reshape(this%tens(:,i), (/3,3/))
+            do k=1, natoms
+                r = this%grid%xdata(:,i) - coord(k,:)
+                r3 = sum(r*r)**1.5d0
+                f = fac*zso(k)/r3
+                do b=1, 3
+                    c(1) = r(2)*t(3,b) - r(3)*t(2,b)
+                    c(2) = r(3)*t(1,b) - r(1)*t(3,b)
+                    c(3) = r(1)*t(2,b) - r(2)*t(1,b)
+                    dgat(b,:,k) = dgat(b,:,k) + wg(i)*f*c
+                    vdata(i,b) = vdata(i,b) + f*c(b)
+                end do
+            end do
+            vdata(i,4) = -1.d6*ALPHA_FS**2/s*tau(i)
+        end do
+        dg = sum(dgat, dim=3)
+
+        write(*,*) ""
+        write(*,*) "g shifts in ppm; tensors: row = component of the field,"
+        write(*,*) "column = component of the spin"
+        do a=1, 3
+            write(*,"(X,A,I1,3F16.4)") "Delta g spin-orbit row ", a, dg(a,:)
+        end do
+        write(*,"(X,A,F16.4)") "Delta g mass correction (isotropic) = ", &
+            1.d6*rmc
+        do a=1, 3
+            dg(a,a) = dg(a,a) + 1.d6*rmc
+            write(*,"(X,A,I1,3F16.4)") "Delta g row ", a, dg(a,:)
+        end do
+        write(*,"(X,A,F16.4)") "Delta g isotropic = ", &
+            (dg(1,1) + dg(2,2) + dg(3,3))/3.d0
+        this%gtens = 1.d-6*dg
+        do a=1, 3
+            this%gtens(a,a) = this%gtens(a,a) + G_ELECTRON
+            write(*,"(X,A,I1,3F16.8)") "g row ", a, this%gtens(a,:)
+        end do
+        write(*,"(X,A,F16.8)") "g isotropic = ", (this%gtens(1,1) + &
+            this%gtens(2,2) + this%gtens(3,3))/3.d0
+        this%have_g = .true.
+        write(*,*) "spin-orbit part by the nucleus of the spin-orbit &
+            &operator (isotropic, ppm)"
+        do k=1, natoms
+            write(*,"(X,A,I0,X,A2,F16.4)") "Delta g of atom ", k, &
+                this%symbols(k), (dgat(1,1,k) + dgat(2,2,k) + dgat(3,3,k))/3.d0
+        end do
+
+        if (elements_exists) then
+            call write_vtk_scalars_unstructuredgrid('gshift.vtu', &
+                this%grid%xdata, names, vdata, cells)
+            write(*,*) 'written gshift.vtu'
+        end if
+        write(*,*) "****************************************************"
+        deallocate(wg, coord, zso, tau, vdata, dgat)
+        if (allocated(cells)) deallocate(cells)
+    end subroutine
+
     ! Hyperfine coupling tensors and the spin part of the shielding of an
     ! open-shell molecule from the spin density rho_s = rho_alpha - rho_beta
     ! (first order, non-relativistic), in atomic units:
@@ -1002,7 +1205,7 @@ contains
         logical, allocatable :: nmr_default(:)
         real(DP), dimension(3,3) :: sd, a, sig
         real(DP), dimension(3) :: r
-        real(DP) :: nspin, s, pk, fc, r2, r5, to_mhz, sfac, siso
+        real(DP) :: nspin, s, pk, fc, r2, r5, to_mhz, sfac, siso, gfc
         integer :: i, k, n, l, m, npts, natoms, ncells, dummy, z
         logical :: elements_exists
         type(jtensor_t) :: jt
@@ -1153,6 +1356,26 @@ contains
                 write(*,"(X,A,I1,3F16.4)") "sigma spin row ", l, sig(l,:)
             end do
             write(*,"(X,A,F16.4)") "sigma spin (isotropic)          = ", siso
+            if (this%have_g) then
+                ! sigma(nuclear moment, field) = factor * A g^T with the g
+                ! tensor of gtensor_property in place of g_e
+                sig = sfac/G_ELECTRON*sd
+                do l=1, 3
+                    sig(l,l) = sig(l,l) + sfac/G_ELECTRON*fc
+                end do
+                sig = matmul(sig, transpose(this%gtens))
+                write(*,*) "spin part of the shielding with the g tensor (ppm)"
+                do l=1, 3
+                    write(*,"(X,A,I1,3F16.4)") "sigma spin (g) row ", l, sig(l,:)
+                end do
+                gfc = sfac/G_ELECTRON*fc*(this%gtens(1,1) + this%gtens(2,2) &
+                    + this%gtens(3,3))/3.d0
+                siso = (sig(1,1) + sig(2,2) + sig(3,3))/3.d0
+                write(*,"(X,A,F16.4)") "sigma contact (g isotropic)     = ", gfc
+                write(*,"(X,A,F16.4)") "sigma pseudocontact (g, dipolar)= ", &
+                    siso - gfc
+                write(*,"(X,A,F16.4)") "sigma spin with g (isotropic)   = ", siso
+            end if
             if (allocated(this%have_sigiso)) then
                 if (this%have_sigiso(k)) then
                     write(*,"(X,A,F16.4)") "sigma orbital (isotropic)       = ", &

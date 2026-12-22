@@ -142,6 +142,17 @@ contains
         call getkw(input, 'Properties.rotational_g', settings%rotational_g)
         call getkw(input, 'Properties.spin_rotation', settings%spin_rotation)
         call getkw(input, 'Properties.hyperfine', settings%hyperfine)
+        call getkw(input, 'Properties.gtensor', settings%gtensor)
+        call getkw(input, 'Properties.so_effective_charges', &
+            settings%so_effective_charges)
+        if (keyword_is_set(input, 'Properties.so_charges')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Properties.so_charges', dptr)
+            if (associated(dptr)) then
+                allocate(settings%so_charges(size(dptr)))
+                settings%so_charges = dptr
+            end if
+        end if
         call getkw(input, 'Properties.temperature', settings%temperature)
         settings%rotational_density_electronic = read_rotational_density()
         if (keyword_is_set(input, 'Properties.isotope_masses')) then
@@ -163,10 +174,21 @@ contains
         if (settings%prop .and. .not.settings%shielding .and. &
             .not.settings%magnetizability .and. .not.settings%anapole .and. &
             .not.settings%rotational_g .and. .not.settings%spin_rotation &
-            .and. .not.settings%hyperfine) then
+            .and. .not.settings%hyperfine .and. .not.settings%gtensor) then
             call msg_error('prop=on with shielding=off, magnetizability=off &
                 &and anapole=off: nothing to compute')
             stop 1
+        end if
+        if (settings%prop .and. settings%gtensor) then
+            if (.not.settings%is_uhf) then
+                call msg_error('Properties.gtensor needs an open-shell &
+                    &density (openshell=true)')
+                stop 1
+            end if
+            if (settings%nucleus /= 0) then
+                call msg_error('Properties.gtensor does not go with nucleus')
+                stop 1
+            end if
         end if
         if (settings%prop .and. settings%hyperfine) then
             if (.not.settings%is_uhf) then
@@ -536,6 +558,9 @@ contains
 
             call calc_jvectors(jf, mol, xdens, 'spindens')
             call jvector_plots(jf, 'spindens')
+            if (settings%prop .and. settings%gtensor) then
+                call gtensor_property(jf, mol, xdens)
+            end if
             if (settings%prop .and. settings%hyperfine) then
                 call hyperfine_property(jf, mol, xdens)
             end if

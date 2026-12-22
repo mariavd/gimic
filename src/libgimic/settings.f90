@@ -74,6 +74,12 @@ module settings_module
         ! shells), see hyperfine_property; the temperature in K
         logical :: hyperfine=.false.
         real(DP) :: temperature=298.15d0
+        ! EPR g tensor from the spin current (open shells), see
+        ! gtensor_property: effective charges of the one-electron spin-orbit
+        ! operator, or one charge per atom (0 for the default)
+        logical :: gtensor=.false.
+        logical :: so_effective_charges=.true.
+        real(DP), allocatable :: so_charges(:)
         logical :: spin_rotation=.false.
         ! Properties.rotational_density=electronic: write xi - xi_dia and
         ! sigma - sigma_dia densities instead of those of g and M

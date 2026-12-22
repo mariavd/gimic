@@ -411,6 +411,13 @@ Options, each with its default:
     spin part of their shieldings at the temperature ``T`` (K, default
     298.15), and write the dipolar densities to ``hfc_<N>.vtu`` (see
     :doc:`hyperfine`). ``--nuclear-g`` sets other isotopes.
+``--gtensor``, ``--nuclear-so-charges``, ``--so-charges Z [Z ...]``
+    With ``--openshell``: also compute the EPR g tensor from the spin
+    current and write its density to ``gshift.vtu`` (see :doc:`gtensor`).
+    The one-electron spin-orbit operator uses effective nuclear charges
+    unless ``--nuclear-so-charges`` is given; ``--so-charges`` sets one
+    charge per atom, 0 for the default. Together with ``--hyperfine`` the
+    spin part of the shieldings is also printed with this g tensor.
 ``--rotational-density tensor|electronic``
     What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain: the densities of g and of
     the spin-rotation tensors (``tensor``, the default), or those of

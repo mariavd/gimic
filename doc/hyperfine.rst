@@ -46,6 +46,20 @@ shift, its anisotropy comes from the dipolar coupling. GIMIC prints the
 tensor, its isotropic part, and the sum with the isotropic orbital
 shielding when the shieldings are computed in the same run.
 
+With ``gtensor=on`` in the same run (see :doc:`gtensor`) the g tensor
+computed from the spin current replaces :math:`g_e`:
+
+.. math::
+
+   \sigma^S_{K} = -\frac{\mu_B\, S(S+1)}{3 k T}\,
+   \frac{\mathbf{g} \cdot \mathbf{A}_K}{g_K \mu_N}
+
+Its isotropic part is then printed in two pieces: the contact shift with
+the isotropic g value, and the pseudocontact shift, which comes from the
+anisotropy of g together with the dipolar coupling. Both versions are
+printed, and the sum with the orbital shielding uses the one with the g
+tensor.
+
 Input
 -----
 
@@ -89,11 +103,12 @@ Limits
 * First order and non-relativistic. The spin-orbit correction to the
   coupling (second order, needs the response of the wave function) is not
   included; it matters for heavier elements.
-* The shielding formula holds for an isolated spin multiplet with
-  :math:`g = g_e`. The deviation of the g tensor from :math:`g_e`, its
-  anisotropy (the pseudocontact shift) and zero-field splitting for
-  :math:`S > 1/2` are not included. Programs that compute the g tensor
-  give slightly different numbers for this reason.
+* The shielding formula holds for an isolated spin multiplet without
+  zero-field splitting, which matters for :math:`S > 1/2`. Without
+  ``gtensor=on`` it also assumes :math:`g = g_e`, which leaves out the
+  deviation of the g tensor and its anisotropy (the pseudocontact shift).
+  Programs that compute the g tensor give slightly different numbers for
+  this reason.
 * The spin density is that of the unrestricted determinant with
   :math:`M_S = S`. Spin contamination enters as it is.
 * The contact term depends on the basis set at the nucleus much more
@@ -114,7 +129,7 @@ of PySCF (``pyscf.prop.hfc``, Fermi contact and spin dipole) to
 isotropic spin shieldings at 298 K agree with the hyperfine part printed by
 TURBOMOLE's ``mpshift`` (UHF/def2-TZVP) to 0.1 % for N (−18717 against
 −18736 ppm) and 0.02 % for H (2782.7 against 2782 ppm); ``mpshift`` uses
-its computed g tensor. The test ``prepare-tool`` checks the PySCF numbers.
+its computed g tensor, which differs from the one of :doc:`gtensor`. The test ``prepare-tool`` checks the PySCF numbers.
 
 The picture of hyperfine couplings and paramagnetic shieldings as
 Biot–Savart integrals over a spin current, the curl of the spin density,
