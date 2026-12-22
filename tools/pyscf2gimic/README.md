@@ -45,8 +45,15 @@ from the field response. Agreement for HF and B3LYP: 1e-7 or better.
 
 ## Scope
 
-- Closed-shell RHF and RKS (pure and hybrid functionals). Open-shell (UHF/UKS)
-  is not done yet.
+- Closed-shell RHF and RKS, and unrestricted UHF and UKS (pure and hybrid
+  functionals). ROHF/ROKS is not done. For an open shell give `--spin N`
+  (N unpaired electrons), or pass a UHF/UKS object to `run(mf)`. XDENS then
+  holds the alpha block (density and three perturbed densities) followed by
+  the beta block, which GIMIC reads with `openshell=true`
+  (`gimic-prepare --openshell`). Checked on the NH2 radical in a general
+  orientation (UHF and UKS/B3LYP, def2-SVP): the full shielding tensors that
+  GIMIC integrates agree with `pyscf.prop.nmr` UHF/UKS to 1e-4 ppm. The
+  nuclear-moment densities (`--nuclei`) are closed-shell only.
 - Spherical or Cartesian basis sets. GIMIC reads Cartesian functions, so
   spherical densities are written in the equivalent Cartesian basis.
 - Up to h functions.

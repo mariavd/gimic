@@ -410,3 +410,71 @@ if r.returncode == 0 or 'MOL is not the file that xdens4c.json was written with'
         or '0.8000000000' not in mol_text:
     sys.exit('gimic-prepare with a MOL of another basis set: not refused\n' + r.stdout)
 print('gimic-prepare with XDENS4C: shieldings within %.1e ppm of the analytic DHF values' % worst)
+
+# open shell from PySCF (pyscf2gimic.py --spin): NH2 doublet, UHF/6-31G, in a
+# general orientation. The orbital shieldings are those of pyscf.prop.nmr.UHF,
+# the hyperfine tensors (--hyperfine) those of pyscf.prop.hfc (Fermi contact
+# and spin dipole), and the spin part of the shieldings follows from them:
+# sigma = -g_e mu_B S(S+1)/(3kT) A/(g_K mu_N).
+wo = os.path.join(a.work_dir, 'open-shell')
+os.makedirs(wo)
+for n in ('MOL', 'XDENS'):
+    shutil.copy(os.path.join(here, '..', 'open-shell', 'nh2-uhf', n), os.path.join(wo, n))
+TEMP = 310.0
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--openshell', '--hyperfine',
+       '--temperature', repr(TEMP), '--no-vtu', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=wo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0 or 'hyperfine couplings (Fermi contact' not in r.stdout:
+    sys.exit('gimic-prepare --mode shielding --openshell --hyperfine failed')
+with open(os.path.join(wo, 'shielding', 'gimic.inp')) as f:
+    text = f.read()
+if 'hyperfine=on' not in text or 'temperature=310.0' not in text or 'openshell=true' not in text:
+    sys.exit('gimic.inp of --hyperfine lacks its keywords')
+ref_a = [[[49.78322, -32.93369, 20.73007], [-32.93369, 109.44218, -43.91158], [20.73007, -43.91158, 61.87577]],
+         [[-185.86479, -18.16817, -7.23084], [-18.16817, -139.12593, 40.30325], [-7.23084, 40.30325, -82.53699]],
+         [[-86.75059, 43.7782, 21.67747], [43.7782, -139.12593, -6.15653], [21.67747, -6.15653, -181.65119]]]
+ref_orb = [-237.3842, 14.6280, 14.6280]
+GK = [0.403761, 5.58569468, 5.58569468]            # 14N, 1H
+G_E, M_P, KB, HARTREE_MHZ = 2.00231930436256, 1836.15267343, 3.166811563e-6, 6.579683920502e9
+atot, sspin, sorb, ssum, stens = [], [], [], [], []
+with open(os.path.join(wo, 'shielding', 'shieldings.txt')) as f:
+    for line in f:
+        w = line.split()
+        if line.startswith('A total row'):
+            atot.append([float(x) for x in w[-3:]])
+        elif line.startswith('sigma spin row'):
+            stens.append([float(x) for x in w[-3:]])
+        elif line.startswith('sigma spin (isotropic)'):
+            sspin.append(float(w[-1]))
+        elif line.startswith('sigma orbital (isotropic)'):
+            sorb.append(float(w[-1]))
+        elif line.startswith('sigma orbital + spin'):
+            ssum.append(float(w[-1]))
+if len(atot) != 9 or len(stens) != 9 or len(sspin) != 3 or len(sorb) != 3 or len(ssum) != 3:
+    sys.exit('shieldings.txt of --hyperfine lacks the tensors of the three nuclei')
+worst_a = worst_s = 0.0
+for k in range(3):
+    # S = 1/2: S(S+1) = 3/4
+    fac = -1e6*G_E*0.75*M_P/(3.0*KB*TEMP*GK[k]*HARTREE_MHZ)
+    for i in range(3):
+        for j in range(3):
+            worst_a = max(worst_a, abs(atot[3*k + i][j] - ref_a[k][i][j]))
+            worst_s = max(worst_s, abs(stens[3*k + i][j]/(fac*ref_a[k][i][j]) - 1.0))
+    iso = fac*sum(ref_a[k][i][i] for i in range(3))/3.0
+    if abs(sspin[k]/iso - 1.0) > 2e-4 or abs(sorb[k] - ref_orb[k]) > 5e-3 or abs(ssum[k] - sorb[k] - sspin[k]) > 2e-4:
+        sys.exit('atom %d: spin part %s (expected %.3f), orbital part %s (expected %.4f), sum %s'
+                 % (k + 1, sspin[k], iso, sorb[k], ref_orb[k], ssum[k]))
+if worst_a > 0.03 or worst_s > 1e-3:
+    sys.exit('hyperfine tensors off by %.3g MHz, spin shieldings by a factor of 1 + %.3g' % (worst_a, worst_s))
+# refused without an open-shell density, and --temperature without --hyperfine
+for extra, word in ((['--hyperfine'], '--hyperfine needs an open-shell density'),
+                    (['--openshell', '--temperature', '300'], '--temperature needs --hyperfine')):
+    r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--suffix', 'x',
+                        '--yes'] + extra, cwd=wo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    if r.returncode == 0 or word not in r.stdout or os.path.exists(os.path.join(wo, 'shielding_x')):
+        sys.exit('gimic-prepare --mode shielding %s: not refused\n%s' % (' '.join(extra), r.stdout))
+print('gimic-prepare --openshell --hyperfine: hyperfine tensors within %.1e MHz of PySCF, orbital shieldings within '
+      '%.1e ppm' % (worst_a, max(abs(sorb[k] - ref_orb[k]) for k in range(3))))

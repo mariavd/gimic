@@ -33,11 +33,15 @@ module jfield_class
         ! nuclei in the order of MOL
         real(DP), allocatable :: rho(:), zcharge(:)
         character(2), allocatable :: symbols(:)
+        ! isotropic orbital shieldings of get_property (ppm), per atom,
+        ! for the total printed by hyperfine_property
+        real(DP), allocatable :: sigiso(:)
+        logical, allocatable :: have_sigiso(:)
     end type
 
     public new_jfield, del_jfield, calc_jtensors, calc_jvectors
     public jfield_t, jvector_plots, jfield_eta, compute_jvectors
-    public tropicity_plots, check_property_files
+    public tropicity_plots, check_property_files, hyperfine_property
     private
 
 
@@ -67,6 +71,8 @@ contains
         if (allocated(this%rho)) deallocate(this%rho)
         if (allocated(this%zcharge)) deallocate(this%zcharge)
         if (allocated(this%symbols)) deallocate(this%symbols)
+        if (allocated(this%sigiso)) deallocate(this%sigiso)
+        if (allocated(this%have_sigiso)) deallocate(this%have_sigiso)
     end subroutine
 
     subroutine calc_jtensors(this, mol, xdens, spin, z)
@@ -90,7 +96,7 @@ contains
         ! the electron density and the nuclei
         want_rho = settings%prop .and. &
             (settings%rotational_g .or. settings%spin_rotation .or. &
-             settings%nucleus /= 0)
+             settings%nucleus /= 0 .or. settings%hyperfine)
         if (want_rho) then
             if (.not.allocated(this%rho)) then
                 allocate(this%rho(size(this%tens,2)))
@@ -932,7 +938,8 @@ contains
                 end if
             end if
         end if
-        if (settings%spin_rotation .or. settings%rotational_g .or. settings%nucleus /= 0) then
+        if (settings%spin_rotation .or. settings%rotational_g .or. &
+            settings%nucleus /= 0 .or. settings%hyperfine) then
             if (allocated(settings%nuclear_g)) then
                 if (size(settings%nuclear_g) /= natoms) then
                     write(str_g, '(a,i0,a,i0,a)') 'Properties.nuclear_g: ', &
@@ -954,6 +961,224 @@ contains
                 end if
             end do
         end if
+    end subroutine
+
+    ! Hyperfine coupling tensors and the spin part of the shielding of an
+    ! open-shell molecule from the spin density rho_s = rho_alpha - rho_beta
+    ! (first order, non-relativistic), in atomic units:
+    !
+    !   A_K(a,b) = alpha^2 g_e g_K / (8 S m_p)
+    !              * [ 8 pi/3 rho_s(R_K) delta_ab
+    !                  + int rho_s(r) (3 r_a r_b - r^2 delta_ab)/r^5 d^3r ]
+    !
+    ! with r from nucleus K: the Fermi-contact term, which is the spin
+    ! density at the nucleus, and the spin-dipole term, which is integrated
+    ! on the grid of get_property. S = (N_alpha - N_beta)/2 and rho_s is
+    ! that of the component M_S = S. The spin-orbit correction is not
+    ! included.
+    !
+    ! The spin (Curie) part of the shielding at the temperature T, for an
+    ! isotropic g = g_e and without zero-field splitting, is
+    !
+    !   sigma_K^S = - g_e mu_B S(S+1) / (3 k T) * A_K / (g_K mu_N)
+    !
+    ! which does not depend on g_K. Called after the spin-density current:
+    ! this%rho then holds rho_s on the grid.
+    subroutine hyperfine_property(this, mol, xdens)
+        use vtkplot_module
+        type(jfield_t) :: this
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+
+        real(DP), parameter :: G_ELECTRON = 2.00231930436256d0
+        real(DP), parameter :: KBOLTZ_AU = 3.166811563d-6
+        real(DP), parameter :: PI_C = 3.14159265358979324d0
+        character(len=12), dimension(4), parameter :: names = &
+            (/ 'spin_density', 'hfc_dip_xx  ', 'hfc_dip_yy  ', 'hfc_dip_zz  ' /)
+        real(DP), allocatable :: wg(:), coord(:,:), rnuc(:,:), tnuc(:,:), &
+            rhonuc(:), gnuc(:), vdata(:,:)
+        integer(int32), allocatable :: cells(:,:)
+        integer, allocatable :: nuclei(:)
+        logical, allocatable :: nmr_default(:)
+        real(DP), dimension(3,3) :: sd, a, sig
+        real(DP), dimension(3) :: r
+        real(DP) :: nspin, s, pk, fc, r2, r5, to_mhz, sfac, siso
+        integer :: i, k, n, l, m, npts, natoms, ncells, dummy, z
+        logical :: elements_exists
+        type(jtensor_t) :: jt
+        character(len=70) :: filename
+
+        natoms = get_natoms(mol)
+        npts = size(this%tens, 2)
+        if (.not.allocated(this%rho)) then
+            call msg_error('hyperfine_property(): the spin density on the &
+                &grid is missing')
+            stop 1
+        end if
+
+        allocate(coord(natoms,3), wg(npts))
+        open(unit=15, file="coord.au")
+        do i=1, natoms
+            read(15,*) coord(i,1:3)
+        end do
+        close(15)
+        open(unit=15, file="grid_w.grd")
+        do i=1, npts
+            read(15,*) wg(i)
+        end do
+        close(15)
+
+        if (allocated(settings%nuclei)) then
+            allocate(nuclei(size(settings%nuclei)))
+            nuclei = settings%nuclei
+        else
+            allocate(nuclei(natoms))
+            nuclei = (/ (i, i=1,natoms) /)
+        end if
+
+        inquire(FILE='grid.1.ele', EXIST=elements_exists)
+        if (elements_exists) then
+            open(GRIDELE, file='grid.1.ele')
+            read(GRIDELE, *) ncells, dummy, dummy
+            allocate(cells(4,ncells))
+            do i=1, ncells
+                read(GRIDELE, *) dummy, cells(1:4,i)
+            end do
+            close(GRIDELE)
+        end if
+
+        ! nuclear g factors
+        allocate(gnuc(natoms), nmr_default(natoms))
+        nmr_default = .true.
+        do k=1, natoms
+            z = element_number(this%symbols(k))
+            if (z == 0) z = nint(this%zcharge(k))
+            if (z >= 1 .and. z <= NUCDATA_MAX) then
+                gnuc(k) = nuc_g(z)
+            else
+                gnuc(k) = 0.d0
+            end if
+        end do
+        if (allocated(settings%nuclear_g)) then
+            where (settings%nuclear_g /= 0.d0)
+                gnuc = settings%nuclear_g
+                nmr_default = .false.
+            end where
+        end if
+
+        ! the spin density at the nuclei
+        allocate(rnuc(3,natoms), tnuc(9,natoms), rhonuc(natoms))
+        rnuc = transpose(coord)
+        call new_jtensor(jt, mol, xdens)
+        call ctensor_batch(jt, rnuc, tnuc, 'spindens', rhonuc)
+        call del_jtensor(jt)
+
+        nspin = sum(wg*this%rho)
+        s = 0.5d0*real(nint(nspin), DP)
+        to_mhz = HARTREE_KHZ*1.d-3
+
+        write(*,*) ""
+        write(*,*) "hyperfine coupling (first order, non-relativistic)"
+        write(*,"(X,A,F14.8)") "unpaired electrons on the grid: ", nspin
+        write(*,"(X,A,F6.1)") "S = ", s
+        if (nint(nspin) < 1 .or. abs(nspin - nint(nspin)) > 1.d-2) then
+            call msg_error('hyperfine: the spin density does not integrate &
+                &to a whole, positive number of unpaired electrons')
+            stop 1
+        end if
+        write(*,"(X,A,F10.2,A)") "temperature of the spin part of the &
+            &shielding: ", settings%temperature, " K"
+        write(*,*) "tensors: row = component of the nuclear spin, column ="
+        write(*,*) "component of the electron spin (A) or of the field (sigma)"
+
+        allocate(vdata(npts,4))
+        do n=1, size(nuclei)
+            k = nuclei(n)
+            sd = 0.d0
+            vdata(:,1) = this%rho
+            do i=1, npts
+                r = this%grid%xdata(:,i) - coord(k,:)
+                r2 = sum(r*r)
+                r5 = r2*r2*sqrt(r2)
+                do l=1, 3
+                    do m=1, 3
+                        sd(l,m) = sd(l,m) + wg(i)*this%rho(i)*3.d0*r(l)*r(m)/r5
+                    end do
+                    sd(l,l) = sd(l,l) - wg(i)*this%rho(i)*r2/r5
+                    vdata(i,l+1) = this%rho(i)*(3.d0*r(l)*r(l) - r2)/r5
+                end do
+            end do
+            fc = 8.d0*PI_C/3.d0*rhonuc(k)
+
+            write(*,*) ""
+            write(*,"(X,A,I0,X,A2)") "hyperfine coupling of atom ", k, &
+                this%symbols(k)
+            write(*,"(X,A,F18.8)") "spin density at the nucleus (a.u.) = ", &
+                rhonuc(k)
+            if (gnuc(k) == 0.d0) then
+                write(*,*) "no nuclear g factor: give Properties.nuclear_g &
+                    &for the coupling in MHz"
+            else
+                pk = ALPHA_FS**2*G_ELECTRON*gnuc(k)/(8.d0*s*PROTON_MASS_AU)
+                a = pk*sd*to_mhz
+                if (nmr_default(k)) then
+                    write(*,"(X,A,F12.8,A,I0,A)") "nuclear g factor = ", &
+                        gnuc(k), " (", nuc_nmr_isotope(element_number( &
+                        this%symbols(k))), trim(this%symbols(k))//")"
+                else
+                    write(*,"(X,A,F12.8)") "nuclear g factor = ", gnuc(k)
+                end if
+                write(*,"(X,A,F16.6)") "A Fermi contact (MHz) = ", &
+                    pk*fc*to_mhz
+                do l=1, 3
+                    write(*,"(X,A,I1,3F16.6)") "A dipolar row ", l, a(l,:)
+                end do
+                do l=1, 3
+                    a(l,l) = a(l,l) + pk*fc*to_mhz
+                    write(*,"(X,A,I1,3F16.6)") "A total row ", l, a(l,:)
+                end do
+                vdata(:,2:4) = vdata(:,2:4)*pk*to_mhz
+            end if
+
+            ! spin part of the shielding
+            sfac = -1.d6*G_ELECTRON**2*ALPHA_FS**2*(s + 1.d0) &
+                /(24.d0*KBOLTZ_AU*settings%temperature)
+            sig = sfac*sd
+            do l=1, 3
+                sig(l,l) = sig(l,l) + sfac*fc
+            end do
+            siso = (sig(1,1) + sig(2,2) + sig(3,3))/3.d0
+            write(*,*) "spin part of the shielding (ppm)"
+            do l=1, 3
+                write(*,"(X,A,I1,3F16.4)") "sigma spin row ", l, sig(l,:)
+            end do
+            write(*,"(X,A,F16.4)") "sigma spin (isotropic)          = ", siso
+            if (allocated(this%have_sigiso)) then
+                if (this%have_sigiso(k)) then
+                    write(*,"(X,A,F16.4)") "sigma orbital (isotropic)       = ", &
+                        this%sigiso(k)
+                    write(*,"(X,A,F16.4)") "sigma orbital + spin            = ", &
+                        this%sigiso(k) + siso
+                end if
+            end if
+
+            if (elements_exists) then
+                write (filename,'(a,i0,a)') "hfc_", k, ".vtu"
+                call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                    this%grid%xdata, names, vdata, cells)
+                if (gnuc(k) == 0.d0) then
+                    write(*,*) 'written ', trim(filename), &
+                        ' (dipolar densities in a.u., no g factor)'
+                else
+                    write(*,*) 'written ', trim(filename)
+                end if
+            end if
+            write(*,*) "****************************************************"
+        end do
+
+        deallocate(wg, coord, nuclei, gnuc, nmr_default, rnuc, tnuc, rhonuc, &
+            vdata)
+        if (allocated(cells)) deallocate(cells)
     end subroutine
 
     ! Shielding constants and magnetizability by integrating the current
@@ -1190,6 +1415,12 @@ contains
           write(*,"(X,A10,2X,F14.6)") "sigma_zz ", sigma(3)
           tmp = (sigma(1) + sigma(2) + sigma(3))/3.0d0
           write(*,"(A30,2X,F14.6)") "shielding constant    = ", tmp
+          if (.not.allocated(this%sigiso)) then
+            allocate(this%sigiso(natoms), this%have_sigiso(natoms))
+            this%have_sigiso = .false.
+          end if
+          this%sigiso(k) = tmp
+          this%have_sigiso(k) = .true.
           write(*,"(A30,2X,F14.6)") "positive contribution = ", spos/3.0d0
           write(*,"(A30,2X,F14.6)") "negative contribution = ", sneg/3.0d0
           write(*,"(A30,2X,F14.6)") "sum = ", (spos + sneg)/3.0d0

@@ -383,8 +383,9 @@ written outside the run directory. For an open-shell density add
 ``--openshell``: the shieldings and the magnetizability are then those of the
 total (alpha + beta) current, which is the orbital part only. The
 temperature-dependent hyperfine part of the shielding of a paramagnetic
-molecule, usually much the larger one, is not computed. ``--nucleus``,
-``--rotational-g`` and ``--spin-rotation`` are for closed shells only.
+molecule, usually much the larger one, is added with ``--hyperfine``.
+``--nucleus``, ``--rotational-g`` and ``--spin-rotation`` are for closed
+shells only.
 
 Options, each with its default:
 
@@ -404,6 +405,12 @@ Options, each with its default:
 ``--isotope-masses M [M ...]``, ``--nuclear-g G [G ...]``
     For these two: the isotope mass (u) and the nuclear g factor of each
     atom in the order of ``MOL``, 0 for the default.
+``--hyperfine``, ``--temperature T``
+    With ``--openshell``: also compute the hyperfine coupling tensors of
+    the chosen nuclei (Fermi contact and spin-dipole part, MHz) and the
+    spin part of their shieldings at the temperature ``T`` (K, default
+    298.15), and write the dipolar densities to ``hfc_<N>.vtu`` (see
+    :doc:`hyperfine`). ``--nuclear-g`` sets other isotopes.
 ``--rotational-density tensor|electronic``
     What ``rotg.vtu`` and ``nsr_<N>.vtu`` contain: the densities of g and of
     the spin-rotation tensors (``tensor``, the default), or those of
