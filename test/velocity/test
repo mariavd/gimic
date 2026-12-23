@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""
+Essential.velocity=on, the electron velocity v = J/rho, without reference
+files.
+
+Requires:
+  * a neon atom away from the origin (HF/6-31G* from pyscf2gimic, GIAOs),
+    field not along an axis: v = 1/2 B x (r - R) in every point where the
+    density is above the cut-off, i.e. rigid rotation with the Larmor
+    frequency about the nucleus, and the local angular velocity
+    velocity_rotation = 1; v = 0 below the cut-off;
+  * benzene on an evenly spaced grid: the binary velocity.vti,
+    velocity_rotation.vti and velocity_edens.vti hold the numbers of
+    velocity.txt to single precision; v rho is the current density of
+    jvec.vti; a paratropic vortex at the centre of the ring
+    (velocity_rotation < 0);
+  * calc=edens with velocity=on: the keyword is ignored with a warning.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TEST = os.path.join(HERE, '..')
+
+# 1 au of velocity per au of magnetic field in m/s per tesla
+AU2MST = 2.18769126364e6/2.35051756758e5
+BOHR = 0.529177210903
+
+INPUT = '''calc={calc}
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell=false
+{magnet}
+
+{grid}
+
+Advanced {{
+    spherical=off
+    screening=off
+}}
+
+Essential {{
+    velocity=on
+}}
+'''
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def run(binary_dir, work, case, grid, magnet='', calc='cdens'):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for name in ['MOL', 'XDENS']:
+        shutil.copy(os.path.realpath(os.path.join(case, name)),
+                    os.path.join(work, name))
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(grid=grid, magnet=magnet, calc=calc))
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'],
+                             cwd=work, env=env, stdout=out,
+                             stderr=subprocess.STDOUT)
+    with open(os.path.join(work, 'stdout'), errors='replace') as f:
+        text = f.read()
+    if rc != 0:
+        print(text)
+        fail('{0}: exit code {1}'.format(work, rc))
+    return text
+
+
+def table(work):
+    """velocity.txt: x, y, z, v_x, v_y, v_z, rotation, rho"""
+    with open(os.path.join(work, 'velocity.txt')) as f:
+        return [[float(x) for x in l.split()] for l in f if l.strip()]
+
+
+def field(text):
+    """the magnetic field as GIMIC used it"""
+    m = re.search(r'Magnetic field <x,y,z> =\s+(\S+)\s+(\S+)\s+(\S+)', text)
+    if m is None:
+        fail('no magnetic field in the output')
+    return [float(x) for x in m.groups()]
+
+
+def appended_arrays(path):
+    """the arrays of a binary .vti file: {name: values}"""
+    with open(path, 'rb') as f:
+        data = f.read()
+    mark = data.index(b'<AppendedData encoding="raw">')
+    head = data[:mark].decode()
+    base = data.index(b'_', mark) + 1
+    arrays = {}
+    for m in re.finditer(r'<DataArray (?:Name="(\w+)" )?type="(\w+)" '
+                         r'NumberOfComponents="(\d+)" format="appended" '
+                         r'offset="(\d+)"/>', head):
+        name, typ, offset = m.group(1), m.group(2), int(m.group(4))
+        code, size = {'Float32': ('f', 4), 'Int32': ('i', 4),
+                      'UInt8': ('B', 1)}[typ]
+        nbytes = struct.unpack_from('<Q', data, base + offset)[0]
+        arrays[name] = struct.unpack_from('<{0}{1}'.format(nbytes // size, code),
+                                          data, base + offset + 8)
+    return arrays
+
+
+def same_single(a, b, what, scale=0.0):
+    if len(a) != len(b):
+        fail('{0}: {1} values, expected {2}'.format(what, len(a), len(b)))
+    for x, y in zip(a, b):
+        if abs(x - y) > 2e-6*abs(y) + 2e-6*scale + 1e-30:
+            fail('{0}: {1} against {2}'.format(what, x, y))
+
+
+def cross(a, b):
+    return [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2],
+            a[0]*b[1] - a[1]*b[0]]
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--binary-dir', required=True)
+    p.add_argument('--work-dir', required=True)
+    p.add_argument('--verbose', action='store_true')
+    a = p.parse_args()
+
+    # the atom: Larmor rotation
+    cutoff = 1e-4
+    work = os.path.join(a.work_dir, 'neon')
+    text = run(a.binary_dir, work, os.path.join(HERE, 'neon'),
+               '''Grid(base) {
+    type=even
+    origin=[-3.0, -3.0, -3.0]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[6.0, 6.0, 6.0]
+    grid_points=[9, 9, 9]
+}''', magnet='magnet=[0.0, 0.6, 0.8]')
+    b = field(text)
+    centre = [0.3/BOHR, -0.2/BOHR, 0.1/BOHR]
+    inside = 0
+    for row in table(work):
+        r = [row[i] - centre[i] for i in range(3)]
+        if row[7] < cutoff:
+            if any(x != 0.0 for x in row[3:7]):
+                fail('neon: v not zero where rho = {0}'.format(row[7]))
+            continue
+        inside += 1
+        ref = [0.5*x*AU2MST for x in cross(b, r)]
+        for i in range(3):
+            if abs(row[3 + i] - ref[i]) > 1e-4:
+                fail('neon: v = {0}, Larmor rotation {1} m/s per T at {2}'
+                     .format(row[3:6], ref, row[0:3]))
+        if abs(row[6] - 1.0) > 1e-4:
+            fail('neon: angular velocity {0} Larmor frequencies at {1}'
+                 .format(row[6], row[0:3]))
+    if inside < 100:
+        fail('neon: only {0} points above the cut-off'.format(inside))
+
+    # benzene: the files belong together
+    work = os.path.join(a.work_dir, 'benzene')
+    run(a.binary_dir, work, os.path.join(TEST, 'benzene'),
+        '''Grid(base) {
+    type=even
+    origin=[-4.0, -4.0, -1.0]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[8.0, 8.0, 2.0]
+    grid_points=[9, 9, 3]
+}''', magnet='magnet=[0.0, 0.0, 1.0]')
+    rows = table(work)
+    vel = appended_arrays(os.path.join(work, 'velocity.vti'))['vectors']
+    vmax = max(abs(x) for x in vel)
+    same_single(vel, [x for row in rows for x in row[3:6]], 'velocity.vti',
+                vmax)
+    rot = appended_arrays(os.path.join(work, 'velocity_rotation.vti'))['scalars']
+    same_single(rot, [row[6] for row in rows], 'velocity_rotation.vti',
+                max(abs(x) for x in rot))
+    rho = appended_arrays(os.path.join(work, 'velocity_edens.vti'))['scalars']
+    same_single(rho, [row[7] for row in rows], 'velocity_edens.vti')
+    jvec = appended_arrays(os.path.join(work, 'jvec.vti'))['vectors']
+    jmax = max(abs(x) for x in jvec)
+    same_single([x*row[7]/AU2MST for row in rows for x in row[3:6]], jvec,
+                'v rho against jvec.vti', jmax)
+    for row in rows:
+        if abs(row[0]) + abs(row[1]) + abs(row[2]) < 1e-9:
+            if row[6] > -1.0:
+                fail('benzene: angular velocity {0} at the ring centre, '
+                     'expected a paratropic vortex'.format(row[6]))
+            break
+    else:
+        fail('benzene: no grid point at the ring centre')
+
+    # other kinds of calculation ignore the keyword
+    work = os.path.join(a.work_dir, 'edens')
+    text = run(a.binary_dir, work, os.path.join(TEST, 'benzene'),
+               '''Grid(base) {
+    type=even
+    origin=[-1.0, -1.0, -1.0]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[2.0, 2.0, 2.0]
+    grid_points=[3, 3, 3]
+}''', calc='edens')
+    if 'velocity=on needs calc=cdens' not in text:
+        fail('calc=edens: no warning about velocity=on')
+    if os.path.exists(os.path.join(work, 'velocity.txt')):
+        fail('calc=edens: velocity.txt written')
+
+    print('OK')
+
+
+if __name__ == '__main__':
+    main()

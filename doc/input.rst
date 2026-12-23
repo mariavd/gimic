@@ -567,6 +567,63 @@ vorticity=off
     magnetic field and the Q criterion, see "Vorticity and Q criterion"
     above. Ignored with a warning for other kinds of calculation.
 
+Electron velocity
+~~~~~~~~~~~~~~~~~
+velocity=off
+    With ``calc=cdens``: also write the velocity field of the electrons,
+
+    .. math::
+
+       \mathbf{v}(\mathbf{r}) = \frac{\mathbf{J}(\mathbf{r})}{\rho(\mathbf{r})},
+
+    the current density divided by the electron density of the unperturbed
+    molecule. This is the mean velocity of the electrons to first order in
+    the magnetic field, in m/s per tesla. In GIMIC's sign convention
+    :math:`\mathbf{J}` points the way the electrons move, so no sign is
+    changed. With GIAOs the velocity does not depend on the gauge origin.
+
+    In a closed-shell atom the current is purely diamagnetic,
+    :math:`\mathbf{J} = \tfrac{1}{2} \rho\, \mathbf{B} \times \mathbf{r}` in
+    atomic units, and the density cancels:
+    :math:`\mathbf{v} = \tfrac{1}{2} \mathbf{B} \times \mathbf{r}`, a rigid
+    rotation about the field with the Larmor frequency
+    :math:`\omega_L = eB/2m_e` (8.79·10\ :sup:`10` rad/s per tesla, or
+    4.65 m/s per tesla for each bohr of distance from the axis). The speed
+    therefore grows with the distance from the centre of every vortex and
+    says little by itself. What is characteristic of a molecule is the
+    deviation from that rotation, which is written as the local angular
+    velocity about the field in units of the Larmor frequency,
+
+    .. math::
+
+       \Omega(\mathbf{r}) = \frac{(\nabla \times \mathbf{v}) \cdot \mathbf{B}}{B^2}.
+
+    :math:`\Omega = 1` where the electrons rotate as in a free atom,
+    :math:`\Omega > 1` where they circulate faster, and :math:`\Omega < 0`
+    where they circulate in the paratropic sense. Like the vorticity of the
+    current density, :math:`\Omega` is a local quantity and not a tropicity:
+    it also responds to shear.
+
+    The curl is taken by central differences around every grid point with
+    the step ``Advanced.divj_step``, as for ``calc=divj``, so it does not
+    depend on the grid spacing. The current density and the density are
+    evaluated in seven points per grid point, on the CPU, which takes about
+    seven times as long as the current density itself.
+
+    The files are listed in :doc:`output`. For open-shell molecules the
+    total current and the total density are used. Not available with
+    ``xdens4c``. Ignored with a warning for other kinds of calculation.
+
+    Where the density is small the velocity is the ratio of two small
+    numbers and is determined by the most diffuse basis functions. Check
+    the outer regions with a basis set that has diffuse functions before
+    interpreting them.
+
+velocity_cutoff=1.0e-4
+    In the Advanced section: the electron density, in electrons per
+    bohr\ :sup:`3`, below which the velocity and :math:`\Omega` are set to
+    zero.
+
 Tropicity by streamline tracing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The tropicity is a non-local property of the current density: it is the sense

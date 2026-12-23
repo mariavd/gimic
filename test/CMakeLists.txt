@@ -98,6 +98,15 @@ add_test(
           --binary-dir=${PROJECT_BINARY_DIR}/bin
           --work-dir=${PROJECT_BINARY_DIR}/test/edens
   )
+# Essential.velocity=on: Larmor rotation in an atom, the files of benzene;
+# see test/velocity/test
+add_test(
+  NAME velocity
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/velocity/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/velocity
+  )
+
 # calc=divj against itself and against calc=cdens; see test/divj-consistency/test
 add_test(
   NAME
