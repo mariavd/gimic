@@ -97,6 +97,7 @@ densities cannot be mistaken for this one.
 ## Using it
 
     xdens2c.py hbr.xyz hbr --basis cc-pvdz-dk --producer x2c
+    xdens2c.py hbr.xyz hbr --basis unc-cc-pvdz --producer x2c-giao --xc PBE0
     xdens2c.py hbr.xyz hbr --basis unc-cc-pvdz --producer 4c
 
 and in `gimic.inp`, instead of `xdens`:
@@ -113,6 +114,14 @@ Producers:
 - `x2c`: Hartree–Fock with PySCF's one-electron spin–orbit X2C core, common
   gauge origin, with an X2C transformation that does not respond to the field.
   For development and tests. The currents depend on the gauge origin.
+- `x2c-giao`: closed-shell Hartree–Fock or Kohn–Sham with the one-electron
+  spin–orbit X2C Hamiltonian and London orbitals. The transformation is that
+  of the one-electron Dirac equation with restricted magnetic balance and
+  follows the field. The two-electron interaction is the untransformed Coulomb
+  interaction, so the spin–orbit coupling is that of the bare nuclei, without
+  the screening by the other electrons. The spin-density response of a
+  functional is the noncollinear (triplet) kernel. `--spin-free` leaves
+  spin–orbit coupling out. The basis set must be uncontracted.
 - `4c`: a four-component Dirac–Hartree–Fock or Dirac–Kohn–Sham calculation
   with coupled response, brought to two-component form with its converged Fock
   matrix (as in molecular mean-field X2C) and including the response of the
@@ -123,6 +132,8 @@ Producers:
 
 ## Limits
 
+- The producers `x2c-giao` and `4c` take LDA, GGA and global hybrid
+  functionals; meta-GGA and range-separated ones are refused.
 - Closed shells only. `openshell`, `calc=edens`, `diamag=off` and
   `paramag=off` are refused.
 - `rotational_g` and `spin_rotation` are refused: they use non-relativistic
@@ -147,4 +158,10 @@ Producers:
   the spin current.
 - `tools/pyscf2gimic/check_xdens2c.py` compares the two currents in shells
   around the nuclei and through half planes that cut a bond, from one
-  four-component calculation.
+  four-component calculation. With `--x2c` it adds the `x2c-giao` calculation.
+  Its difference from the current of the `4c` producer is the error of the
+  X2C Hamiltonian; the picture-change error of the current operator cancels.
+- `tools/pyscf2gimic/check_x2c_giao.py` checks the `x2c-giao` producer: exact
+  results without electron–electron interaction, the energy of PySCF's X2C,
+  the exchange–correlation kernel, a shifted and rotated molecule, and the
+  non-relativistic limit.

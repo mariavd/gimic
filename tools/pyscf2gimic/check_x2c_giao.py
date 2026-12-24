@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""
+Checks of the X2C producer with London orbitals of xdens2c.py (x2c-giao),
+for a small molecule in a general orientation. Needs PySCF and the
+pyscf-properties of mariavd/pyscf-properties, not GIMIC.
+
+    check_x2c_giao.py [--xc PBE0] [--grid 3]
+
+1. Without electron-electron interaction X2C is exact: orbital energies,
+   density and first-order density against those of the Dirac equation.
+2. The SCF energy against scf.GHF(mol).x2c1e() (Hartree-Fock only).
+3. The exchange-correlation kernel for a spin density along z against finite
+   differences of the unrestricted Kohn-Sham potential (with --xc only).
+4. The current density tensor of the shifted and rotated molecule.
+5. The non-relativistic limit: the difference from the London-orbital
+   RHF/RKS current goes to zero as 1/c^2.
+"""
+import argparse
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+
+_spec = importlib.util.spec_from_file_location('xdens2c', Path(__file__).resolve().parent / 'xdens2c.py')
+x2c = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(x2c)
+dagger = x2c.dagger
+
+BASIS = 'unc-sto-3g'
+GEOMETRY = np.array([[0.1, -0.2, 0.3], [0.5, 0.4, 0.85]])      # H, F in angstrom
+
+
+def molecule(coords=GEOMETRY, symbols=('H', 'F')):
+    from pyscf import gto
+    return gto.M(atom=[[s, tuple(x)] for s, x in zip(symbols, coords)], basis=BASIS, verbose=0)
+
+
+def report(what, value, limit):
+    print('%-66s %8.1e  (limit %.0e) %s' % (what, value, limit, 'ok' if value <= limit else 'FAILED'), flush=True)
+    return value <= limit
+
+
+def response_without_interaction(h, s, h1, s1, occ):
+    from scipy.linalg import eigh
+    e, c = eigh(h, s)
+    o = np.zeros(len(e), bool)
+    o[occ] = True
+    co, d1 = c[:, o], []
+    for hb, sb in zip(h1, s1):
+        hmo, smo = dagger(c) @ hb @ co, dagger(c) @ sb @ co
+        u = -0.5 * smo
+        u[~o] = -((hmo - smo * e[o])[~o]) / (e[~o, None] - e[o])
+        t = c @ u @ dagger(co)
+        d1.append(t + dagger(t))
+    return e, c, co @ dagger(co), d1
+
+
+def check_core():
+    mol = molecule(symbols=('H', 'Br'), coords=GEOMETRY * 1.4)
+    n, nocc = mol.nao_2c(), mol.nelectron
+    h, s, h1, s1 = x2c._dirac_one_electron(mol)
+    e4, c4, d4, d41 = response_without_interaction(h, s, h1, s1, slice(n, n + nocc))
+    core, core1 = x2c.x2c_core(mol)
+    sph = np.vstack(mol.sph2spinor_coeff())
+    ovl = np.kron(np.eye(2), mol.intor('int1e_ovlp'))
+    ovl1 = np.array([sph @ x @ dagger(sph) for x in mol.intor('int1e_govlp_spinor', 3)])
+    e2, _, d2, d21 = response_without_interaction(core, ovl, core1, ovl1, slice(0, nocc))
+    u, du = x2c.decouple(e4, c4, s, h1, s1)
+    p, p1 = dagger(sph) @ d2 @ sph, [dagger(sph) @ x @ sph for x in d21]
+    err1 = 0.0
+    for q, w, ref in zip(p1, du, d41):
+        t = w @ p @ dagger(u)
+        err1 = max(err1, abs(t + dagger(t) + u @ q @ dagger(u) - ref).max())
+    ok = report('no interaction, HBr: orbital energies / largest', abs(e2 - e4[n:]).max() / abs(e2).max(), 1e-11)
+    ok &= report('no interaction, HBr: density, 4c - transformed 2c', abs(u @ p @ dagger(u) - d4).max(), 1e-7)
+    return report('no interaction, HBr: dD/dB, 4c - transformed 2c', err1, 1e-9) and ok
+
+
+def check_energy(mf):
+    from pyscf import scf
+    ref = scf.GHF(mf.mol).x2c1e()
+    ref.conv_tol = 1e-12
+    ref.kernel(dm0=mf.make_rdm1())
+    return report('SCF energy against scf.GHF(mol).x2c1e()', abs(ref.e_tot - mf.e_tot), 1e-8)
+
+
+def check_kernel(mf):
+    from pyscf import dft
+    from pyscf.prop.nmr import dks
+    mol, n = mf.mol, mf.mol.nao_2c()
+    sph = np.vstack(mol.sph2spinor_coeff())
+
+    def large(p0, pz):
+        d = 0.5 * (np.kron(np.eye(2), p0) + np.kron(np.diag([1, -1]), pz))
+        out = np.zeros((2 * n, 2 * n), complex)
+        out[:n, :n] = dagger(sph) @ d @ sph
+        return out
+    p0 = x2c.pauli_parts(mf.make_rdm1())[0].real
+    rng = np.random.default_rng(1)
+    pz = rng.normal(size=p0.shape) * 0.1
+    pz += pz.T
+    ref = dft.dks.DKS(mol)
+    ref.xc, ref.grids = mf.xc, mf.grids
+    kern = dks.closed_shell_kernel(ref._numint, mol, mf.grids, mf.xc, large(p0, 0 * p0), 2000, with_vxc=True)[1]
+    d = large(0 * p0, pz)
+    v = dks.kernel_response(ref._numint, mol, mf.grids, mf.xc, kern, np.array([d] * 3), 'sigma', 2000)[0]
+    got = x2c.pauli_parts(sph @ v[:n, :n] @ dagger(sph)) / 2
+    ni, h, pot = dft.numint.NumInt(), 1e-4, []
+    for step in (h, -h):
+        va, vb = ni.nr_uks(mol, mf.grids, mf.xc, 0.5 * np.array([p0 + step * pz, p0 - step * pz]))[2]
+        pot.append(0.5 * (va - vb))
+    want = (pot[0] - pot[1]) / (2 * h)
+    err = max(abs(got[3] - want).max(), abs(got[:3]).max())
+    return report('XC kernel against finite differences (largest %.2f)' % abs(want).max(), err, 1e-5)
+
+
+def tensor(mf, points):
+    d0, d1, _ = x2c.x2c_giao_response(mf)
+    p = np.array([x2c.pauli_parts(d) for d in (d0, *d1)])
+    return x2c.tensor_from_spinors(mf.mol, p, points)
+
+
+def check_frame(mf, a, limit):
+    from scipy.spatial.transform import Rotation
+    from pyscf import lib
+    rot = Rotation.from_rotvec([0.4, -0.9, 0.6]).as_matrix()
+    shift = np.array([1.1, -0.7, 0.5])
+    pts = x2c.x4c.reference_points(mf.mol)
+    t = tensor(mf, pts)
+    moved = x2c.x2c_scf(molecule(GEOMETRY @ rot.T + shift), a.xc, a.grid)
+    t2 = tensor(moved, pts @ rot.T + shift / lib.param.BOHR)
+    return report('current, shifted and rotated molecule (largest %.2f au)' % abs(t).max(),
+                  abs(t2 - np.einsum('ij,pjk,lk->pil', rot, t, rot)).max(), limit)
+
+
+def check_limit(mol, a):
+    from pyscf import dft, lib, scf
+    ref = scf.RHF(mol) if a.xc is None else dft.RKS(mol)
+    if a.xc is not None:
+        ref.xc = a.xc
+        ref.grids.level = a.grid
+    ref.conv_tol, ref.conv_tol_grad = 1e-13, 1e-8
+    ref.kernel()
+    p1 = x2c.p2g.perturbed_densities(ref, x2c.p2g.solve_giao_response(ref))
+    p = np.zeros((4, 4, mol.nao, mol.nao), complex)
+    p[0, 0], p[1:, 0] = ref.make_rdm1(), 1j * np.asarray(p1)
+    pts = x2c.x4c.reference_points(mol)
+    want = x2c.tensor_from_spinors(mol, p, pts)
+    c0, err = lib.param.LIGHT_SPEED, []
+    try:
+        for scale in (5, 10):
+            lib.param.LIGHT_SPEED = scale * c0
+            err.append(abs(tensor(x2c.x2c_scf(mol, a.xc, a.grid), pts) - want).max())
+    finally:
+        lib.param.LIGHT_SPEED = c0
+    ok = report('current for 10 c against non-relativistic', err[1], 1e-3)
+    return report('  ratio of the differences for 5 c and 10 c, minus 4', abs(err[0] / err[1] - 4), 0.1) and ok
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--xc', default=None)
+    ap.add_argument('--grid', type=int, default=3)
+    a = ap.parse_args()
+    ok = [check_core()]
+    mf = x2c.x2c_scf(molecule(), a.xc, a.grid)
+    ok.append(check_energy(mf) if a.xc is None else check_kernel(mf))
+    # the grid does not rotate with the molecule
+    ok.append(check_frame(mf, a, 1e-7 if a.xc is None else 1e-4))
+    ok.append(check_limit(mf.mol, a))
+    if not all(ok):
+        raise SystemExit('FAILED')
+    print('passed')
+
+
+if __name__ == '__main__':
+    main()
