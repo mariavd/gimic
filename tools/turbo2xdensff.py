@@ -258,8 +258,14 @@ def read_occupations(control):
             raise InputError('$spinor shells: cannot read the line %r' % line)
         if m.group(1) != 'a':
             raise InputError('$spinor shells: irrep %s; only calculations without symmetry (c1) are read' % m.group(1))
-        x = float(m.group(3)) / float(m.group(4) or 1)
+        denominator = float(m.group(4) or 1)
+        if denominator == 0:
+            raise InputError('$spinor shells: division by zero in the line %r' % line)
+        x = float(m.group(3)) / denominator
         for k in index_list(m.group(2)):
+            if k in occ:
+                raise InputError('$spinor shells: spinor %d has two occupation numbers; the number of electrons '
+                                 'would depend on which one is taken' % k)
             occ[k] = x
     occ = {k: x for k, x in occ.items() if x > 0}
     if not occ or max(occ.values()) > 1:
@@ -300,7 +306,11 @@ def read_spinors(control, part, wanted, n):
 
 
 def check_run(directory, control, options, ecp, force):
-    """What makes the result wrong stops the run (a warning with --force)."""
+    """What makes the result wrong stops the run. --force, for diagnosis
+    only, overrides two of the refusals: effective core potentials and a
+    calculation that did not finish. A relativistic Hamiltonian is always
+    refused: orthonormal spinors do not make the non-relativistic operator of
+    the current the right one."""
     problems, notes = [], []
     symmetry = data_group(control, 'symmetry')
     if symmetry and symmetry[0].split()[:1] != ['c1']:
@@ -309,7 +319,8 @@ def check_run(directory, control, options, ecp, force):
         raise InputError('control has no $soghf: calculations in a field are two-component')
     for name in ('rx2c', 'rbss', 'rdkh', 'dkhorder'):
         if data_group(control, name) is not None:
-            problems.append('$%s: the operator of the current belongs to the non-relativistic Hamiltonian' % name)
+            raise InputError('$%s: the operator of the current in GIMIC belongs to the non-relativistic '
+                             'Hamiltonian; spinors of a relativistic calculation are not converted' % name)
     if ecp:
         problems.append('effective core potentials: ridft of TURBOMOLE 8.0.1 seems to leave them out in a magnetic '
                         'field (the energy of HI changes from -297 to -701 Eh). Compare the energies in a very weak field '
@@ -318,7 +329,7 @@ def check_run(directory, control, options, ecp, force):
         problems.append('the last Turbomole step did not finish or did not converge '
                         '($actual step in control, or a file dscf_problem)')
     if problems and not force:
-        raise InputError('\n  '.join(problems) + '\n  (--force writes the files anyway)')
+        raise InputError('\n  '.join(problems) + '\n  (--force writes the files anyway, for diagnosis only)')
     if 'spin' in options:
         notes.append('"spin" under $magnetic field scales the spin Zeeman term during the iterations: '
                      'converge again without it')

@@ -11,7 +11,7 @@ module dens_class
 
     public new_dens, read_dens, set_dens, set_pdens
     public get_dens, get_pdens, del_dens, dens_t
-    public read_modens, read_dens4c, read_dens2c, read_densff
+    public read_modens, read_dens4c, read_dens2c, read_densff, read_densff_field
 
     type dens_t
         type(molecule_t), pointer :: mol
@@ -547,6 +547,39 @@ contains
                 stop 1
             end if
         end subroutine
+    end subroutine
+
+    ! xdensff in a dry run: the density is not read, but the direction of
+    ! the field is that of the file. Reads the header only.
+    subroutine read_densff_field(fname)
+        character(*), intent(in) :: fname
+
+        character(64) :: tag
+        integer(I4) :: version, n, ios, lambda
+        real(DP), dimension(3) :: origin, field
+
+        open(XDFD, file=fname, status='old', iostat=ios)
+        if (ios /= 0) then
+            call msg_critical('xdensff: cannot open ' // trim(fname))
+            stop 1
+        end if
+        tag=''
+        version=-1
+        field=D0
+        read(XDFD, *, iostat=ios) tag, version
+        if (ios == 0) read(XDFD, *, iostat=ios) n
+        if (ios == 0) read(XDFD, *, iostat=ios) lambda
+        if (ios == 0) read(XDFD, *, iostat=ios) origin
+        if (ios == 0) read(XDFD, *, iostat=ios) field
+        close(XDFD)
+        if (ios /= 0 .or. trim(tag) /= 'GIMIC-XDENSFF' .or. version /= 1 &
+            .or. .not.sum(field**2) > D0 .or. .not.sum(field**2) < huge(D1)) then
+            call msg_error('xdensff: ' // trim(fname) // ' has no valid &
+                &GIMIC-XDENSFF 1 header with a non-zero field')
+            stop 1
+        end if
+        settings%ff_field=field
+        settings%ff_field_known=.true.
     end subroutine
 
     ! Read an XDENS_FF file (doc/finite-field-density-format.md): the line

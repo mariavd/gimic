@@ -111,6 +111,9 @@ def check_current(args, case):
         fail('existing files are overwritten')
 
 
+OCC = ' a       1-9                                    ( 1 )\n'
+
+
 def changed(args, case, name, edits):
     """a copy of the Turbomole directory with (file, old, new) replaced once"""
     d = fresh(args.work_dir, 'edit-' + name)
@@ -140,7 +143,11 @@ def check_refusals(args):
             ('basis', 'has no basis set "n def2-TZVP"', [('control', 'basis =def2-SVP', 'basis =def2-TZVP')]),
             ('exponent', wrong, [('basis', '1712.8415853', '1812.8415853')]),
             ('symmetry', 'only c1', [('control', '$symmetry c1', '$symmetry c2v')]),
-            ('relativistic', '--force', [('control', '$soghf\n', '$soghf\n$rx2c\n')]),
+            ('relativistic', 'relativistic calculation are not converted',
+             [('control', '$soghf\n', '$soghf\n$rx2c\n')]),
+            ('occupied-twice', 'spinor 9 has two occupation numbers', [('control', OCC, OCC + ' a 9 ( 0 )\n')]),
+            ('occupied-half', 'spinor 9 has two occupation numbers', [('control', OCC, OCC + ' a 9 ( 1/2 )\n')]),
+            ('occupied-zero', 'division by zero', [('control', OCC, OCC.replace('( 1 )', '( 1/0 )'))]),
             ('ecp', 'effective core', [('control', 'basis =def2-SVP\n', 'basis =def2-SVP\n    ecp   =n ecp-2\n')]),
             ('unfinished', 'did not converge', [('control', '$soghf\n', '$soghf\n$actual step ridft\n')]),
             ('one-component', 'no $soghf', [('control', '$soghf\n', '')]),
@@ -159,10 +166,15 @@ def check_refusals(args):
         rc, text = convert(d, out)
         if rc == 0 or message not in text or 'Traceback' in text or os.path.exists(out):
             fail('{0}: not refused\n{1}'.format(name, text))
+    # --force overrides an unfinished calculation, never a relativistic one
     out = fresh(args.work_dir, 'out-forced')
-    rc, text = convert(os.path.join(args.work_dir, 'edit-relativistic'), out, '--force')
-    if rc != 0 or 'WARNING: $rx2c' not in text:
+    rc, text = convert(os.path.join(args.work_dir, 'edit-unfinished'), out, '--force')
+    if rc != 0 or 'WARNING: the last Turbomole step' not in text:
         fail('--force: ' + text)
+    out = fresh(args.work_dir, 'out-forced-relativistic')
+    rc, text = convert(os.path.join(args.work_dir, 'edit-relativistic'), out, '--force')
+    if rc == 0 or 'are not converted' not in text or os.path.exists(out):
+        fail('--force with $rx2c: not refused\n' + text)
     if args.verbose:
         print('wrong and unsupported inputs are refused')
 
