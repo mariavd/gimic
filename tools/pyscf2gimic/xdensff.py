@@ -15,11 +15,18 @@ enters the one-electron Hamiltonian as
     1/2 B.L_G + 1/8 [B x (r - G)]^2        (--spin off, the default)
     ... + 1/2 B.sigma                      (--spin on)
 
-PySCF has no integrals over London orbitals at finite field, so the current
-depends on the gauge origin G and is not divergence free in a finite basis.
-Use large basis sets and check both. The format and GIMIC also take
-densities in London orbitals (see export_orbitals), from programs that
-have them.
+Released PySCF has no integrals over London orbitals at finite field, so
+this script uses a common gauge origin: the current depends on G and is not
+divergence free in a finite basis. Use large basis sets and check both. The
+format and GIMIC also take densities in London orbitals (see
+export_orbitals), from programs that have them. One is the pyscf.london
+module on the branch "london" of https://github.com/mariavd/pyscf: for a
+converged calculation mf of that module,
+
+    export_orbitals(mol, mf.mo_coeff[:, mf.mo_occ > 0], mf.B, outdir,
+                    mf.origin, london=True)
+
+writes files whose current does not depend on the gauge origin.
 
 --spin off  complex restricted Hartree-Fock or Kohn-Sham (LDA, GGA and their
             hybrids; these functionals do not depend on the current). Closed

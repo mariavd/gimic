@@ -134,13 +134,29 @@ the field-free solution:
   is lowest in energy for +½ **B**·**σ**.
 
 **It uses a common gauge origin** (`--gauge`, default the origin of the
-coordinates), because PySCF has no integrals over London orbitals at finite
-field. As for any common-origin current, the result depends on the origin and
+coordinates), because released PySCF has no integrals over London orbitals at
+finite field. As for any common-origin current, the result depends on the origin and
 is not divergence free in a finite basis set: use large basis sets, compare
 two origins, and look at `calc=divj`. The format and the GIMIC code take
 London orbitals too; `xdensff.export_orbitals(mol, c, field, outdir, gauge,
 london=True)` writes the files for complex orbital coefficients from a
 program that has them.
+
+One such program is the `pyscf.london` module on the branch `london` of
+<https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global hybrids
+with density fitting). For a converged calculation `mf` of that module,
+
+    xdensff.export_orbitals(mol, mf.mo_coeff[:, mf.mo_occ > 0], mf.B, outdir,
+                            mf.origin, london=True)
+
+gives a current that does not depend on the gauge origin. With these files
+GIMIC reproduces the current computed in PySCF to 5·10⁻¹¹ au per unit field
+for benzene (RHF and GHF, 0.001 to 0.023 au, also with a tilted field and a
+moved origin) and water (PBE0/def2-TZVP), and to 4·10⁻⁹ for the OH radical
+and triplet O₂ including the spin current. For benzene the largest
+difference from GIAO linear response is 4·10⁻⁶ at 0.001 au and 3·10⁻⁴ at
+0.01 au. `calc=divj` and the tropicity split have not been run with London
+files.
 
 The functionals used here do not depend on the current density. That is
 enough for LDA and GGA; meta-GGAs need a gauge-invariant kinetic energy
