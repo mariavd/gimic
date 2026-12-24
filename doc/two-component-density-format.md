@@ -145,3 +145,6 @@ Producers:
   the current is up to 0.70 au and its spin part up to 0.09 au. Without the
   spin part the difference is 0.09 au. This fixes the sign and the factor of
   the spin current.
+- `tools/pyscf2gimic/check_xdens2c.py` compares the two currents in shells
+  around the nuclei and through half planes that cut a bond, from one
+  four-component calculation.
