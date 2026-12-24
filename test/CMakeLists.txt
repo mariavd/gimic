@@ -191,6 +191,18 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/finite-field
            --verbose
   )
+# the same from Turbomole's spinors (turbo2xdensff.py): against pyscf.london
+# for the same spinors; skipped without numpy
+add_test(
+  NAME
+    turbomole-finite-field
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/turbomole-finite-field/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/turbomole-finite-field
+           --verbose
+  )
+set_tests_properties(turbomole-finite-field PROPERTIES SKIP_RETURN_CODE 77)
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)

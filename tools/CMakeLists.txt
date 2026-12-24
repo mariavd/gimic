@@ -25,6 +25,7 @@ install(PROGRAMS
     ${CMAKE_CURRENT_BINARY_DIR}/grd2node.sh
     ${CMAKE_CURRENT_BINARY_DIR}/quesys.sh
     ${CMAKE_CURRENT_BINARY_DIR}/turbo2gimic.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/turbo2xdensff.py
     ${CMAKE_CURRENT_BINARY_DIR}/sortorbitals.py
     ${CMAKE_CURRENT_BINARY_DIR}/unstructured_grid_gen.py
     ${CMAKE_CURRENT_BINARY_DIR}/gimic-prepare

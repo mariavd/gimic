@@ -85,7 +85,8 @@ xdens2c\_current=total
 xdensff=XDENS\_FF
     Experimental. Compute the current density in a finite magnetic field
     from the complex density matrix of a calculation in that field, in the
-    ``XDENS_FF`` format, written by ``tools/pyscf2gimic/xdensff.py``; see
+    ``XDENS_FF`` format, written by ``tools/pyscf2gimic/xdensff.py`` or,
+    from a TURBOMOLE calculation, by ``turbo2xdensff.py``; see
     ``doc/finite-field-density-format.md``. The field is that of the file:
     ``magnet`` and ``magnet_axis`` can be left out and must agree with it
     if given. All currents are j/\|B\|, the current in that field per unit

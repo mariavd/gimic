@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+Current density in a finite magnetic field from Turbomole's spinors
+(tools/turbo2xdensff.py, see doc/finite-field-density-format.md).
+
+The directories nh2 and hf-qzvp hold the Turbomole files; see generate.py.
+
+  * The converted files give the current j/|B| that pyscf.london computes
+    from the same spinors with its own integrals and phases: total, orbital
+    and spin part.
+  * A wrong sign of any f or g function, a wrong field, geometry, basis set
+    or spinor file, and what the converter cannot handle, stop it.
+  * The forms of $magnetic field and $atoms.
+
+Needs numpy; without it the test is skipped.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+try:
+    import numpy as np
+except ImportError:
+    print('SKIPPED: turbo2xdensff.py needs numpy')
+    sys.exit(77)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(HERE, '..', '..', 'tools', 'turbo2xdensff.py')
+TOL = 1e-8     # au; the vtu file has 10 significant digits
+
+INPUT = """calc=cdens
+title="finite-field current, Turbomole"
+basis="MOL"
+xdensff="XDENS_FF"
+xdensff_current={part}
+Grid(file) {{
+    file=points.grd
+}}
+Advanced {{
+    vtu_format=ascii
+    screening=off
+}}
+"""
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def fresh(*path):
+    d = os.path.join(*path)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    return d
+
+
+def convert(source, target, *options):
+    p = subprocess.run([sys.executable, TOOL, source, target] + list(options),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.returncode, p.stdout.decode()
+
+
+def gimic(args, directory, part, points):
+    with open(os.path.join(directory, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(part=part))
+    np.savetxt(os.path.join(directory, 'points.grd'), points, fmt='%.12f')
+    # one dummy cell, so that jvec.vtu is written
+    with open(os.path.join(directory, 'grid.1.ele'), 'w') as f:
+        f.write('1 4 0\n1 1 2 3 4\n')
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    p = subprocess.run([os.path.join(args.binary_dir, 'gimic'), 'gimic.inp'], cwd=directory, env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if p.returncode != 0:
+        fail('gimic returned {0}\n{1}'.format(p.returncode, p.stdout.decode(errors='replace')[-2000:]))
+    with open(os.path.join(directory, 'jvec.vtu')) as f:
+        block = f.read().split('Name="vectors"')[1].split('>', 1)[1].split('</DataArray>')[0]
+    return np.array(block.split(), dtype=float).reshape(-1, 3)
+
+
+def check_current(args, case):
+    out = fresh(args.work_dir, case)
+    rc, text = convert(os.path.join(HERE, case), out)
+    if rc != 0:
+        fail('{0}: {1}'.format(case, text))
+    with open(os.path.join(HERE, case, 'reference.json')) as f:
+        ref = json.load(f)
+    with open(os.path.join(out, 'xdensff.json')) as f:
+        info = json.load(f)
+    if abs(info['checks']['electrons'] - ref['orbitals']) > 1e-9:
+        fail('{0}: {1} electrons'.format(case, info['checks']['electrons']))
+    if np.abs(np.subtract(info['field_au'], ref['field_au'])).max() > 1e-12:
+        fail('{0}: field {1}'.format(case, info['field_au']))
+    for part in ('total', 'orbital', 'spin'):
+        want = np.array(ref[part])
+        size = np.abs(want).max()
+        error = np.abs(gimic(args, out, part, ref['points_bohr']) - want).max()
+        if not error <= TOL * max(1.0, size) or size < 1e-3:
+            fail('{0}, {1} current: largest difference {2:.1e}, largest element {3:.1e}'
+                 .format(case, part, error, size))
+        if args.verbose:
+            print('{0}, {1} current: j/|B| within {2:.1e} au (largest {3:.2f})'.format(case, part, error, size))
+    rc, text = convert(os.path.join(HERE, case), out)
+    if rc == 0 or 'use a new directory' not in text:
+        fail('existing files are overwritten')
+
+
+def changed(args, case, name, edits):
+    """a copy of the Turbomole directory with (file, old, new) replaced once"""
+    d = fresh(args.work_dir, 'edit-' + name)
+    shutil.copytree(os.path.join(HERE, case), d)
+    for fname, old, new in edits:
+        path = os.path.join(d, fname)
+        with open(path) as f:
+            text = f.read()
+        if old not in text:
+            fail('{0}: {1!r} is not in {2}'.format(name, old, fname))
+        with open(path, 'w') as f:
+            f.write(text.replace(old, new, 1))
+    return d
+
+
+def check_refusals(args):
+    wrong = 'are not orthonormal in the basis of London orbitals'
+    field = ' 0.03 -0.02 0.05\n'
+    for name, message, edits in (
+            ('field-size', wrong, [('control', field, ' 0.03 -0.02 0.051\n')]),
+            ('field-sign', wrong, [('control', field, ' -0.03 0.02 -0.05\n')]),
+            ('no-field', 'not a calculation in a magnetic field', [('control', '$magnetic field\n' + field, '')]),
+            ('zero-field', 'the field is zero', [('control', field, ' 0 0 0\n')]),
+            ('short-field', 'must start with', [('control', field, ' 0.03 0.05\n')]),
+            ('geometry', wrong, [('coord', '1.5', '1.6')]),
+            ('ghost', 'is not an element', [('coord', '  n\n', '  q\n')]),
+            ('basis', 'has no basis set "n def2-TZVP"', [('control', 'basis =def2-SVP', 'basis =def2-TZVP')]),
+            ('exponent', wrong, [('basis', '1712.8415853', '1812.8415853')]),
+            ('symmetry', 'only c1', [('control', '$symmetry c1', '$symmetry c2v')]),
+            ('relativistic', '--force', [('control', '$soghf\n', '$soghf\n$rx2c\n')]),
+            ('ecp', 'effective core', [('control', 'basis =def2-SVP\n', 'basis =def2-SVP\n    ecp   =n ecp-2\n')]),
+            ('unfinished', 'did not converge', [('control', '$soghf\n', '$soghf\n$actual step ridft\n')]),
+            ('one-component', 'no $soghf', [('control', '$soghf\n', '')]),
+            ('occupied', 'spinor 10', [('control', '1-9 ', '1-10')]),
+            ('short', 'expected 2 x 24', [])):
+        if name == 'short':
+            d = changed(args, 'nh2', name, [])
+            path = os.path.join(d, 'spinor.i')
+            with open(path) as f:
+                lines = f.readlines()
+            with open(path, 'w') as f:
+                f.writelines(lines[:-3] + ['$end\n'])
+        else:
+            d = changed(args, 'nh2', name, edits)
+        out = fresh(args.work_dir, 'out-' + name)
+        rc, text = convert(d, out)
+        if rc == 0 or message not in text or 'Traceback' in text or os.path.exists(out):
+            fail('{0}: not refused\n{1}'.format(name, text))
+    out = fresh(args.work_dir, 'out-forced')
+    rc, text = convert(os.path.join(args.work_dir, 'edit-relativistic'), out, '--force')
+    if rc != 0 or 'WARNING: $rx2c' not in text:
+        fail('--force: ' + text)
+    if args.verbose:
+        print('wrong and unsupported inputs are refused')
+
+
+def check_forms(args):
+    """other ways to write the same input give the same files"""
+    with open(os.path.join(args.work_dir, 'nh2', 'XDENS_FF')) as f:
+        want = f.read().split('\n')
+    b = np.array([0.03, -0.02, 0.05])
+    tesla = '%.12f %.12f %.12f\n tesla\n' % tuple(b * 2.35051757077e5)
+    atoms = '    basis =def2-SVP\n    jkbas =def2-SVP\n'
+    for name, edits in (
+            ('direction', [('control', ' 0.03 -0.02 0.05\n', ' 0.3 -0.2 0.5 %.16f\n' % np.linalg.norm(b))]),
+            ('tesla', [('control', ' 0.03 -0.02 0.05\n', tesla)]),
+            ('atoms', [('control', atoms, 'n  1\n    basis =n def2-SVP\n    jkbas =n def2-SVP\nh  2-3\n'
+                                          '    basis =h def2-SVP\n')]),
+            ('atoms-old', [('control', atoms, 'n  1    \\\n   basis =n def2-SVP   \\\n   jkbas =n def2-SVP\n'
+                                              'h  2,3  \\\n   basis =h def2-SVP\n')])):
+        out = fresh(args.work_dir, 'out-' + name)
+        rc, text = convert(changed(args, 'nh2', name, edits), out)
+        if rc != 0:
+            fail('{0}: {1}'.format(name, text))
+        with open(os.path.join(out, 'XDENS_FF')) as f:
+            have = f.read().split('\n')
+        head = np.abs(np.subtract([float(x) for x in have[4].split()], [float(x) for x in want[4].split()])).max()
+        if have[:4] + have[5:] != want[:4] + want[5:] or head > 1e-14:
+            fail('{0}: the files differ'.format(name))
+    if args.verbose:
+        print('all forms of $magnetic field and $atoms are read')
+
+
+def check_order(args):
+    """the orthonormality of the spinors depends on every sign of the f and g functions"""
+    spec = importlib.util.spec_from_file_location('turbo2xdensff', TOOL)
+    tool = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(tool)
+    for l in (2, 3, 4):
+        right = tool.SPHERICAL[l]
+        for i, (m, s) in enumerate(right):
+            tool.SPHERICAL[l] = right[:i] + [(m, -s)] + right[i + 1:]
+            try:
+                tool.convert(os.path.join(HERE, 'hf-qzvp'), fresh(args.work_dir, 'out-order'))
+            except tool.InputError:
+                continue
+            fail('a wrong sign of the function l = {0}, m = {1} is not noticed'.format(l, m))
+        tool.SPHERICAL[l] = right
+    if args.verbose:
+        print('a wrong sign of any d, f or g function is noticed')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    args = ap.parse_args()
+    for case in ('nh2', 'hf-qzvp'):
+        check_current(args, case)
+    check_forms(args)
+    check_refusals(args)
+    check_order(args)
+    print('passed')
+
+
+if __name__ == '__main__':
+    main()

@@ -167,6 +167,57 @@ divided by it too. The SCF is converged to a gradient of 10⁻⁷ |B| (at most
 10⁻⁹) for that reason; with 10⁻⁹ at |B| = 0.001 au the currents were only
 good to 10⁻⁶.
 
+### The Turbomole producer
+
+`tools/turbo2xdensff.py` (numpy only) converts the spinors of a finished
+`ridft` calculation with `$soghf` and `$magnetic field`, Hartree–Fock or DFT,
+closed or open shell, and always writes four matrices, λ = 1 and **G** = 0:
+
+    turbo2xdensff.py TURBOMOLE_DIRECTORY OUTPUT_DIRECTORY
+
+The input for Turbomole is described in `doc/usage.rst`. What the script had
+to know about the files of TURBOMOLE 8.0.1:
+
+- The numbers in `spinor.r` and `spinor.i` are the complex conjugates of the
+  C_{sμ,i} above, with all α and then all β coefficients.
+- The functions run atom by atom and within an atom by l. The spherical
+  components are x, y, z for p; m = 0, 1, −1, −2, 2 for d; 0, 1, −1, −2, 2,
+  3, −3 for f; 0, 1, −1, −2, 2, 3, −3, −4, 4 for g, where m > 0 goes with
+  cos mφ and m < 0 with sin |m|φ. The f function −3 and the g functions 2
+  and −3 have the opposite sign. The order for h is not known: refused.
+
+The occupied spinors must be orthonormal in the overlap matrix of the London
+orbitals, which the script computes, to 10⁻¹⁰ (found: 10⁻¹⁴). A wrong sign of
+a single g function of fluorine shows as 10⁻⁷.
+
+Comparisons, largest difference of j/|B| in au at 400 points:
+
+| Case | Same spinors, `pyscf.london` | Own SCF of `pyscf.london` |
+|---|---|---|
+| Benzene HF/def2-SVP, 0.001 au | 4·10⁻¹¹ | 2·10⁻⁷ |
+| HF molecule HF/def2-QZVP, 0.05 au | 5·10⁻¹¹ | 5·10⁻⁶ |
+| Water PBE0/def2-TZVP, 0.062 au | 5·10⁻¹¹ | 4·10⁻⁷ |
+| HBr HF/def2-TZVP (all electrons), 0.062 au | 4·10⁻¹⁰ | 9·10⁻⁶ |
+| NH2 radical HF/def2-TZVP, 0.062 au | 5·10⁻¹⁰ | 1.9·10⁻⁵ |
+| OH radical HF/def2-TZVP, 0.05 au | 5·10⁻¹⁰ | 3·10⁻⁷ |
+
+Turbomole was converged with `$scfconv 13` and `$denconv 1d-11` (water: 9 and
+1d-9). With the looser values the last column was up to 4·10⁻⁴. The field is
+tilted, except for benzene (perpendicular) and OH (along the bond).
+
+Against Turbomole's own linear response (`mpshift` with `$gimic`), benzene
+HF/def2-SVP with exact integrals (`$coulex`, no `$rik`) at 0.001 au differs by
+4·10⁻⁶. With RI-JK in both the difference is 1.3·10⁻⁴; most of it is the RI
+error of the response density.
+
+`calc=integral` with and without the tropicity split, `calc=cdens` with
+`tropicity=on` and `calc=divj` run with these files. For benzene the
+C–C bond current is 12.965 (mpshift), 12.969 (0.001 au) and 12.973 nA/T
+(0.01 au), its diatropic part 16.266, 16.269 and 16.272 nA/T, and on a plane
+1 bohr above the ring the same numbers of points are diatropic, paratropic and
+undefined. The divergence for benzene at 0.01 au agrees with that of the
+linear-response density to 0.5 %.
+
 ## Limits
 
 - One field per file. ACID and everything under `Essential.prop=on`
