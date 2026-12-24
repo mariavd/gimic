@@ -11,7 +11,7 @@ module dens_class
 
     public new_dens, read_dens, set_dens, set_pdens
     public get_dens, get_pdens, del_dens, dens_t
-    public read_modens, read_dens4c
+    public read_modens, read_dens4c, read_dens2c
 
     type dens_t
         type(molecule_t), pointer :: mol
@@ -31,9 +31,20 @@ module dens_class
         logical :: london4c=.false., rmb4c=.false.
         real(DP), dimension(3) :: gauge4c=D0
         real(DP), dimension(:,:,:), pointer :: s4c0 => null()
+        ! xdens2c (experimental, doc/two-component-density-format.md): the
+        ! spin-free matrices are in da as for a closed-shell XDENS file.
+        ! s2c(:,:,k,b) = Re dP^k/dB_b and, for London orbitals only,
+        ! s2c0(:,:,k) = Im P^k, for the spin components k = x, y, z
+        logical :: two_c=.false., london2c=.false.
+        real(DP), dimension(:,:,:,:), pointer :: s2c => null()
+        real(DP), dimension(:,:,:), pointer :: s2c0 => null()
     end type
 
     private
+
+    ! allowed deviation from the symmetry of the matrices of XDENS_2C,
+    ! relative to the largest element of the block (at least 1)
+    real(DP), parameter :: SYM_TOL_2C=1.d-6
 
 contains
     subroutine new_dens(this, mol, modens_p)
@@ -354,9 +365,9 @@ contains
             call msg_info('Reordering densities [TURBOMOLE]')
             call turbo_reorder(order)
             do q=0,3
-                if (this%four_c_v2) call reorder_matrix(this%s4c0(:,:,q))
+                if (this%four_c_v2) call reorder_matrix(order, this%s4c0(:,:,q))
                 do b=1,3
-                    call reorder_matrix(this%s4c(:,:,q,b))
+                    call reorder_matrix(order, this%s4c(:,:,q,b))
                 end do
             end do
             call del_reorder(order)
@@ -367,48 +378,218 @@ contains
             real(DP), dimension(:,:), intent(out) :: m
 
             imat=imat+1
-            ! an element that the read leaves out (a slash in the file)
-            ! must not pass
-            m=huge(D1)
-            read(XDFD, *, iostat=ios) m
-            if (ios == 0) then
-                if (.not.all_set(reshape(m, [size(m)]))) then
-                    write(str_g, '(a,i0,a,i0)') 'xdens4c: ' // trim(fname) // &
-                        ' has missing or non-finite numbers in matrix ', &
-                        imat, ' of ', nmat
-                    call msg_error(str_g)
-                    stop 1
-                end if
+            call read_checked_matrix('xdens4c', fname, imat, nmat, m)
+        end subroutine
+    end subroutine
+
+    ! Read an XDENS_2C file (doc/two-component-density-format.md): the line
+    ! 'GIMIC-XDENS2C 1', the density type '2c_pauli', the number of
+    ! Cartesian basis functions, lambda (1: London orbitals, 0: common gauge
+    ! origin), the gauge origin, and 32 n x n matrices in column order: for
+    ! zero field and the derivatives with respect to B_x, B_y, B_z, the
+    ! matrices P^0, P^x, P^y, P^z, each as real part and imaginary part.
+    ! Hermiticity and the time-reversal symmetry of a closed shell leave one
+    ! part of each: the other one is checked to be zero and dropped.
+    subroutine read_dens2c(this, fname)
+        type(dens_t), intent(inout) :: this
+        character(*), intent(in) :: fname
+
+        character(64) :: tag, dtype
+        integer(I4) :: version, n, ncgto, b, k, ios, lambda
+        real(DP) :: extra
+        real(DP), dimension(3) :: origin
+        real(DP), dimension(:,:,:), allocatable :: re, im
+        type(reorder_t) :: order
+
+        ncgto=get_ncgto(this%mol)
+        open(XDFD, file=fname, status='old', iostat=ios)
+        if (ios /= 0) then
+            call msg_critical('xdens2c: cannot open ' // trim(fname))
+            stop 1
+        end if
+        tag=''
+        version=-1
+        read(XDFD, *, iostat=ios) tag, version
+        if (ios /= 0 .or. trim(tag) /= 'GIMIC-XDENS2C') then
+            call msg_error('xdens2c: ' // trim(fname) // ' does not start &
+                &with GIMIC-XDENS2C')
+            stop 1
+        end if
+        if (version /= 1) then
+            write(str_g, '(a,i0,a)') 'xdens2c: format version ', version, &
+                ' is not supported (only 1)'
+            call msg_error(str_g)
+            stop 1
+        end if
+        dtype=''
+        read(XDFD, *, iostat=ios) dtype
+        if (ios /= 0 .or. trim(dtype) /= '2c_pauli') then
+            call msg_error('xdens2c: density type ' // trim(dtype) // &
+                ' is not supported (only 2c_pauli)')
+            stop 1
+        end if
+        n=-1
+        read(XDFD, *, iostat=ios) n
+        if (ios /= 0 .or. n /= ncgto) then
+            write(str_g, '(a,i0,a,i0,a)') 'xdens2c: the file is for ', n, &
+                ' basis functions, MOL has ', ncgto, ' Cartesian ones'
+            call msg_error(str_g)
+            stop 1
+        end if
+        lambda=-1
+        origin=huge(D1)
+        read(XDFD, *, iostat=ios) lambda
+        if (ios == 0) read(XDFD, *, iostat=ios) origin
+        if (ios == 0) then
+            if (.not.all_set(origin)) ios=1
+        end if
+        if (ios /= 0 .or. lambda < 0 .or. lambda > 1) then
+            call msg_error('xdens2c: the header of ' // trim(fname) // &
+                ' has no valid lambda (0 or 1) and gauge origin')
+            stop 1
+        end if
+        this%london2c=(lambda == 1)
+
+        if (associated(this%s2c)) deallocate(this%s2c)
+        if (associated(this%s2c0)) deallocate(this%s2c0)
+        allocate(this%s2c(n,n,3,3))
+        if (this%london2c) allocate(this%s2c0(n,n,3))
+        allocate(re(n,n,0:3), im(n,n,0:3))
+        do b=0,3
+            do k=0,3
+                call read_checked_matrix('xdens2c', fname, 8*b+2*k+1, 32, &
+                    re(:,:,k))
+                call read_checked_matrix('xdens2c', fname, 8*b+2*k+2, 32, &
+                    im(:,:,k))
+            end do
+            call check_symmetry(b, max(D1, maxval(abs(re)), maxval(abs(im))))
+            if (b == 0) then
+                this%da(:,:,0)=re(:,:,0)
+                if (this%london2c) this%s2c0=im(:,:,1:3)
+            else
+                ! the convention of XDENS for a perturbed density
+                this%da(:,:,b)=-D2*im(:,:,0)
+                this%s2c(:,:,:,b)=re(:,:,1:3)
             end if
-            if (ios /= 0) then
-                write(str_g, '(a,i0,a,i0,a,i0,a)') 'xdens4c: ' // &
-                    trim(fname) // ' ends or is unreadable in matrix ', &
-                    imat, ' of ', nmat, ' (', ios, ')'
+        end do
+        deallocate(re, im)
+        read(XDFD, *, iostat=ios) extra
+        if (ios == 0) then
+            call msg_error('xdens2c: ' // trim(fname) // ' has more data &
+                &than the 32 matrices of its header')
+            stop 1
+        end if
+        close(XDFD)
+
+        this%two_c=.true.
+        ! the orbital current is that of the code for XDENS
+        settings%use_giao=this%london2c
+        settings%gauge_origin=D0
+        if (.not.this%london2c) settings%gauge_origin=origin
+
+        if (is_turbomole) then
+            call new_reorder(order, this%mol)
+            call msg_info('Reordering densities [TURBOMOLE]')
+            call turbo_reorder(order)
+            do b=0,3
+                call reorder_matrix(order, this%da(:,:,b))
+                do k=1,3
+                    if (b > 0) call reorder_matrix(order, this%s2c(:,:,k,b))
+                    if (b == 0 .and. this%london2c) then
+                        call reorder_matrix(order, this%s2c0(:,:,k))
+                    end if
+                end do
+            end do
+            call del_reorder(order)
+        end if
+
+    contains
+        ! P^0 and P^k are Hermitian. Time reversal makes P^0 real and P^k
+        ! imaginary at zero field, and the other way round to first order
+        subroutine check_symmetry(b, scal)
+            integer(I4), intent(in) :: b
+            real(DP), intent(in) :: scal
+
+            integer(I4) :: k
+            real(DP) :: herm, zero
+
+            herm=D0
+            zero=D0
+            do k=0,3
+                herm=max(herm, maxval(abs(re(:,:,k)-transpose(re(:,:,k)))), &
+                    maxval(abs(im(:,:,k)+transpose(im(:,:,k)))))
+                if ((b == 0) .eqv. (k == 0)) then
+                    zero=max(zero, maxval(abs(im(:,:,k))))
+                else
+                    zero=max(zero, maxval(abs(re(:,:,k))))
+                end if
+            end do
+            if (herm > SYM_TOL_2C*scal) then
+                write(str_g, '(a,i0,a,es9.2)') 'xdens2c: the matrices of &
+                    &block ', b, ' (0: no field) are not Hermitian: ', herm
+                call msg_error(str_g)
+                stop 1
+            end if
+            if (zero > SYM_TOL_2C*scal) then
+                write(str_g, '(a,i0,a,es9.2)') 'xdens2c: block ', b, &
+                    ' (0: no field) lacks the time-reversal symmetry of a &
+                    &closed shell: ', zero
                 call msg_error(str_g)
                 stop 1
             end if
         end subroutine
+    end subroutine
 
-        ! finite, and not the value that marks an element as not read. A
-        ! NaN is never compared: that would trap in a debug build
-        function all_set(x) result(ok)
-            real(DP), dimension(:), intent(in) :: x
-            logical :: ok
+    ! the next matrix of an XDENS4C or XDENS_2C file, number imat of nmat
+    subroutine read_checked_matrix(what, fname, imat, nmat, m)
+        character(*), intent(in) :: what, fname
+        integer(I4), intent(in) :: imat, nmat
+        real(DP), dimension(:,:), intent(out) :: m
 
-            ok=all(ieee_is_finite(x))
-            if (ok) ok=all(abs(x) < huge(D1))
-        end function
+        integer(I4) :: ios
 
-        subroutine reorder_matrix(m)
-            real(DP), dimension(:,:), intent(inout) :: m
+        ! an element that the read leaves out (a slash in the file)
+        ! must not pass
+        m=huge(D1)
+        read(XDFD, *, iostat=ios) m
+        if (ios == 0) then
+            if (.not.all_set(reshape(m, [size(m)]))) then
+                write(str_g, '(a,i0,a,i0)') what // ': ' // trim(fname) // &
+                    ' has missing or non-finite numbers in matrix ', &
+                    imat, ' of ', nmat
+                call msg_error(str_g)
+                stop 1
+            end if
+        end if
+        if (ios /= 0) then
+            write(str_g, '(a,i0,a,i0,a,i0,a)') what // ': ' // &
+                trim(fname) // ' ends or is unreadable in matrix ', &
+                imat, ' of ', nmat, ' (', ios, ')'
+            call msg_error(str_g)
+            stop 1
+        end if
+    end subroutine
 
-            integer(I4) :: i
+    ! finite, and not the value that marks an element as not read. A
+    ! NaN is never compared: that would trap in a debug build
+    function all_set(x) result(ok)
+        real(DP), dimension(:), intent(in) :: x
+        logical :: ok
 
-            call reorder_cols(order, m)
-            do i=1,n
-                call reorder_vec(order, m(:,i))
-            end do
-        end subroutine
+        ok=all(ieee_is_finite(x))
+        if (ok) ok=all(abs(x) < huge(D1))
+    end function
+
+    subroutine reorder_matrix(order, m)
+        type(reorder_t) :: order
+        real(DP), dimension(:,:), intent(inout) :: m
+
+        integer(I4) :: i
+
+        call reorder_cols(order, m)
+        do i=1,size(m,2)
+            call reorder_vec(order, m(:,i))
+        end do
     end subroutine
 
     subroutine read_array(iunit,n,array)
@@ -448,6 +629,9 @@ contains
         if (associated(this%s4c)) deallocate(this%s4c)
         if (associated(this%s4c0)) deallocate(this%s4c0)
         this%four_c=.false.
+        if (associated(this%s2c)) deallocate(this%s2c)
+        if (associated(this%s2c0)) deallocate(this%s2c0)
+        this%two_c=.false.
 
     end subroutine
 
