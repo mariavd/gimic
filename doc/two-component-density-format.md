@@ -132,6 +132,8 @@ Producers:
 
 ## Limits
 
+- The producers `x2c-giao` and `4c` take LDA, GGA and global hybrid
+  functionals; meta-GGA and range-separated ones are refused.
 - Closed shells only. `openshell`, `calc=edens`, `diamag=off` and
   `paramag=off` are refused.
 - `rotational_g` and `spin_rotation` are refused: they use non-relativistic

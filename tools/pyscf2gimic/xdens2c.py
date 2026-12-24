@@ -148,6 +148,16 @@ def x2c_response(mf, gauge=(0, 0, 0), tol=1e-11):
 
 # ----------------------------------------------------------------- 4c
 
+def xc_type(mf):
+    """Type of the semilocal part of the functional and the fraction of exact
+    exchange. Meta-GGA and range-separated functionals are not done here."""
+    from pyscf.prop.nmr import dks
+    found = dks._xc_type(mf)      # two values before pyscf-properties PR 12
+    if found[0] == 'MGGA' or any(x is not None for x in found[2:]):
+        raise NotImplementedError('xdens2c: meta-GGA and range-separated functionals (%s)' % mf.xc)
+    return found[0], found[1]
+
+
 def first_order_fock(mf, obj, dm1):
     """dF/dB and dS/dB of the four-component calculation, AO basis; obj is
     the NMR object with the balance and gauge."""
@@ -157,7 +167,7 @@ def first_order_fock(mf, obj, dm1):
         from pyscf import lib
         from pyscf.prop.nmr import dks
         ni = mf._numint
-        hyb = dks._xc_type(mf)[1]
+        hyb = xc_type(mf)[1]
         mem = max(2000, mf.max_memory * .8 - lib.current_memory()[0])
         kern = dks.closed_shell_kernel(ni, mol, mf.grids, mf.xc, mf.make_rdm1(), mem)
         v1 = dks.kernel_response(ni, mol, mf.grids, mf.xc, kern, dm1, obj.spin_density, mem)
@@ -350,7 +360,7 @@ def x2c_giao_response(mf, tol=1e-10):
         ref = dft.dks.DKS(mol)
         ref.xc, ref.grids = mf.xc, mf.grids
         ni = ref._numint
-        xctype, hyb = dks._xc_type(ref)
+        xctype, hyb = xc_type(ref)
         mem = max(2000, mf.max_memory * .8 - lib.current_memory()[0])
         if xctype != 'HF':
             d4 = large(to_spinor(d0))
