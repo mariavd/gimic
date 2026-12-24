@@ -10,7 +10,8 @@ pyscf-properties of mariavd/pyscf-properties, not GIMIC.
    density and first-order density against those of the Dirac equation.
 2. The SCF energy against scf.GHF(mol).x2c1e() (Hartree-Fock only).
 3. The exchange-correlation kernel for a spin density along z against finite
-   differences of the unrestricted Kohn-Sham potential (with --xc only).
+   differences of the unrestricted Kohn-Sham potential, and the same result
+   for a spin density along x and y (with --xc only).
 4. The current density tensor of the shifted and rotated molecule.
 5. The non-relativistic limit: the difference from the London-orbital
    RHF/RKS current goes to zero as 1/c^2.
@@ -90,8 +91,8 @@ def check_kernel(mf):
     mol, n = mf.mol, mf.mol.nao_2c()
     sph = np.vstack(mol.sph2spinor_coeff())
 
-    def large(p0, pz):
-        d = 0.5 * (np.kron(np.eye(2), p0) + np.kron(np.diag([1, -1]), pz))
+    def large(p0, pk, k=2):
+        d = 0.5 * (np.kron(np.eye(2), p0) + np.kron(x2c.PAULI[k], pk))
         out = np.zeros((2 * n, 2 * n), complex)
         out[:n, :n] = dagger(sph) @ d @ sph
         return out
@@ -102,15 +103,18 @@ def check_kernel(mf):
     ref = dft.dks.DKS(mol)
     ref.xc, ref.grids = mf.xc, mf.grids
     kern = dks.closed_shell_kernel(ref._numint, mol, mf.grids, mf.xc, large(p0, 0 * p0), 2000, with_vxc=True)[1]
-    d = large(0 * p0, pz)
-    v = dks.kernel_response(ref._numint, mol, mf.grids, mf.xc, kern, np.array([d] * 3), 'sigma', 2000)[0]
-    got = x2c.pauli_parts(sph @ v[:n, :n] @ dagger(sph)) / 2
+    d = np.array([large(0 * p0, pz, k) for k in range(3)])
+    v = dks.kernel_response(ref._numint, mol, mf.grids, mf.xc, kern, d, 'sigma', 2000)
     ni, h, pot = dft.numint.NumInt(), 1e-4, []
     for step in (h, -h):
         va, vb = ni.nr_uks(mol, mf.grids, mf.xc, 0.5 * np.array([p0 + step * pz, p0 - step * pz]))[2]
         pot.append(0.5 * (va - vb))
     want = (pot[0] - pot[1]) / (2 * h)
-    err = max(abs(got[3] - want).max(), abs(got[:3]).max())
+    err = 0.0
+    for k in range(3):
+        got = x2c.pauli_parts(sph @ v[k][:n, :n] @ dagger(sph)) / 2
+        got[k + 1] -= want
+        err = max(err, abs(got).max())
     return report('XC kernel against finite differences (largest %.2f)' % abs(want).max(), err, 1e-5)
 
 
