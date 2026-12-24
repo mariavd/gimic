@@ -236,6 +236,14 @@ contains
         if (settings%velocity .and. settings%four_c) then
             call four_c_error('Essential.velocity')
         end if
+        if (settings%velocity .and. settings%two_c) then
+            ! not tested with the two-component current
+            call two_c_error('Essential.velocity')
+        end if
+        if (settings%velocity .and. settings%finite_field) then
+            call finite_field_error('Essential.velocity=on (the velocity is &
+                &defined per unit field)')
+        end if
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
         call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)
         call getkw(input, 'Tropicity.tolerance', settings%trop_tol)

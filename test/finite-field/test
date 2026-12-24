@@ -234,6 +234,7 @@ def check_refusals(args):
             ('xdens2c', 'xdens2c', {'more': 'xdens2c="XDENS_2C"'}),
             ('edens', 'calc=edens', {'calc': 'edens'}),
             ('prop', 'Essential.prop=on', {'sections': prop}),
+            ('velocity', 'Essential.velocity=on', {'sections': 'Essential {\n velocity=on\n}\n'}),
             ('acid', 'Essential.acid=on', {'sections': 'Essential {\n acid=on\n}\n'})):
         rc, text, _ = run(args, 'refuse-' + name, pts, case_files('h2o-cation'), **kw)
         if rc == 0 or 'xdensff cannot be used with ' + what not in text:

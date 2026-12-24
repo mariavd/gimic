@@ -643,7 +643,7 @@ velocity=off
 
     The files are listed in :doc:`output`. For open-shell molecules the
     total current and the total density are used. Not available with
-    ``xdens4c``. Ignored with a warning for other kinds of calculation.
+    ``xdens4c``, ``xdens2c`` or ``xdensff``. Ignored with a warning for other kinds of calculation.
 
     Where the density is small the velocity is the ratio of two small
     numbers and is determined by the most diffuse basis functions. Check
