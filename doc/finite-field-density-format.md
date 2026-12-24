@@ -133,22 +133,30 @@ the field-free solution:
   an open shell is started with its majority spin against the field, which
   is lowest in energy for +½ **B**·**σ**.
 
-**It uses a common gauge origin** (`--gauge`, default the origin of the
-coordinates), because released PySCF has no integrals over London orbitals at
-finite field. As for any common-origin current, the result depends on the origin and
-is not divergence free in a finite basis set: use large basis sets, compare
-two origins, and look at `calc=divj`. The format and the GIMIC code take
-London orbitals too; `xdensff.export_orbitals(mol, c, field, outdir, gauge,
-london=True)` writes the files for complex orbital coefficients from a
-program that has them.
+**By default it uses a common gauge origin** (`--gauge`, default the origin
+of the coordinates), because released PySCF has no integrals over London
+orbitals at finite field. As for any common-origin current, the result depends
+on the origin and is not divergence free in a finite basis set: use large
+basis sets, compare two origins, and look at `calc=divj`.
 
-One such program is the `pyscf.london` module on the branch `london` of
-<https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global hybrids
-with density fitting). For a converged calculation `mf` of that module,
+**With `--london` it uses London orbitals**, through the `pyscf.london` module
+of <https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global
+hybrids with density fitting), which must be installed:
 
-    xdensff.export_orbitals(mol, mf.mo_coeff[:, mf.mo_occ > 0], mf.B, outdir,
-                            mf.origin, london=True)
+    xdensff.py molecule.xyz outdir --basis def2-tzvp --field 0 0 0.01 --london
+               [--xc PBE0] [--spin on --multiplicity 3]
 
+`--spin on` is then an unrestricted calculation, Hartree–Fock or Kohn–Sham,
+with the spin quantised along the field, the multiplicity of `--multiplicity`
+and the majority spin against the field; it is written as spinors. The lowest
+orbitals are occupied. For another state (a free spin direction, occupations
+chosen with `occupy_blocks` or `follow_orbitals`) set up the calculation in
+Python and write the files with
+
+    xdensff.export_london(mf, outdir)
+
+`xdensff.export_orbitals(mol, c, field, outdir, gauge, london=True)` writes the
+files for complex orbital coefficients from any other program. This
 gives a current that does not depend on the gauge origin. With these files
 GIMIC reproduces the current computed in PySCF to 5·10⁻¹¹ au per unit field
 for benzene (RHF and GHF, 0.001 to 0.023 au, also with a tilted field and a
