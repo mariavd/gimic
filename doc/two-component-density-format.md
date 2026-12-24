@@ -120,8 +120,11 @@ Producers:
   follows the field. The two-electron interaction is the untransformed Coulomb
   interaction, so the spin–orbit coupling is that of the bare nuclei, without
   the screening by the other electrons. The spin-density response of a
-  functional is the noncollinear (triplet) kernel. `--spin-free` leaves
-  spin–orbit coupling out. The basis set must be uncontracted.
+  functional is the noncollinear (triplet) kernel. `--spin-free` drops
+  the spin-dependent part of the Hamiltonian after the decoupling. This is not
+  the usual spin-free X2C, where it is dropped before: the total energies
+  differ (0.04 hartree for HBr, 0.56 for HI, uncontracted STO-3G), the currents
+  through the bond agree within 10⁻⁴ nA/T. The basis set must be uncontracted.
 - `4c`: a four-component Dirac–Hartree–Fock or Dirac–Kohn–Sham calculation
   with coupled response, brought to two-component form with its converged Fock
   matrix (as in molecular mean-field X2C) and including the response of the
@@ -160,7 +163,8 @@ Producers:
   around the nuclei and through half planes that cut a bond, from one
   four-component calculation. With `--x2c` it adds the `x2c-giao` calculation.
   Its difference from the current of the `4c` producer is the error of the
-  X2C Hamiltonian; the picture-change error of the current operator cancels.
+  X2C Hamiltonian; the picture-change error of the current operator largely
+  cancels.
 - `tools/pyscf2gimic/check_x2c_giao.py` checks the `x2c-giao` producer: exact
   results without electron–electron interaction, the energy of PySCF's X2C,
   the exchange–correlation kernel, a shifted and rotated molecule, and the

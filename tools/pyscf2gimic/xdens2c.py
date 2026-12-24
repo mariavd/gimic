@@ -280,7 +280,8 @@ def x2c_core(mol, spin_free=False):
     orbitals, in the basis (alpha, beta) x AO. The transformation is that of
     the one-electron Dirac equation in the same basis and follows the field.
     spin_free: without the spin-dependent part (spin-orbit coupling and the
-    spin Zeeman term) of the transformed Hamiltonian."""
+    spin Zeeman term) of the transformed Hamiltonian. It is dropped after the
+    decoupling, so the energy is not that of the usual spin-free X2C."""
     from scipy.linalg import eigh
     if any(mol.bas_nprim(i) != 1 for i in range(mol.nbas)):
         raise NotImplementedError('xdens2c: the X2C transformation needs an uncontracted basis (unc-...)')

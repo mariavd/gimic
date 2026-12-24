@@ -12,8 +12,8 @@ are written to outdir/4c (XDENS4C) and outdir/2c (XDENS_2C).
 
 With --x2c the spin-orbit X2C calculation with London orbitals (producer
 x2c-giao of xdens2c.py) is done too, and its Pauli current is compared with
-both: x2c - 2c is the error of the X2C Hamiltonian, free of the picture-change
-error of the current operator. --spin-free leaves the spin-orbit
+both: x2c - 2c is the error of the X2C Hamiltonian; the picture-change error of the
+current operator largely cancels. --spin-free leaves the spin-orbit
 coupling out of the X2C calculation. --densities reads
 the four-component densities from the densities.npz of an earlier run.
 
