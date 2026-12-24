@@ -17,7 +17,8 @@ depend strongly on the origin; do not use it for ring-current strengths.
 
 Needs PySCF and pyscf-properties with the real-linear DHF response solver
 (mariavd/pyscf-properties f364feb or later). A Kohn-Sham reference (--xc;
-LDA, GGA and global hybrids) needs pyscf.prop.nmr.dks of that fork, which
+LDA, GGA and meta-GGA functionals with global or range-separated exact
+exchange) needs pyscf.prop.nmr.dks of that fork, which
 has the exchange-correlation kernel of the spin-density response and the
 exchange-correlation terms of the field-dependent basis; the current
 operator and the files are the same as for Hartree-Fock. For basis sets
@@ -33,6 +34,10 @@ Command line:
                                      London orbitals)
                [--xc PBE]           (Dirac-Kohn-Sham instead of Hartree-Fock)
                [--grid LEVEL]       (PySCF grid level for --xc, default 5)
+               [--tau-gauge dobson|ms]
+                                    (meta-GGA: kinetic energy density
+                                     tau(pi) - |j|^2/2n, the default, or
+                                     tau(pi) of Maximoff and Scuseria)
                [--spin-density betasigma|sigma]
                                     (spin density of the kernel, default
                                      betasigma as in PySCF's ground state;
@@ -77,6 +82,10 @@ def is_dks(mf):
     return isinstance(mf, dft.dks.KohnShamDFT)
 
 
+def is_meta_gga(mf):
+    return is_dks(mf) and mf._numint._xc_type(mf.xc) == 'MGGA'
+
+
 def check_reference(mf):
     """Refuse anything but a converged, closed-shell, full-rank
     Dirac-Coulomb HF or Kohn-Sham reference with tight thresholds."""
@@ -91,9 +100,9 @@ def check_reference(mf):
         except ImportError:
             raise NotImplementedError('xdens4c: a Kohn-Sham reference needs pyscf.prop.nmr.dks '
                                       '(mariavd/pyscf-properties)')
-        # functional classes without a kernel or without the terms of the
-        # field-dependent basis (meta-GGA, range separation, VV10)
+        # reference types and functional classes without a kernel (VV10)
         dks._check_method(mf)
+        dks._xc_type(mf)
     if mol.spin != 0 or mol.nelectron % 2:
         raise NotImplementedError('xdens4c: closed-shell molecules only')
     if mol.cart:
@@ -123,16 +132,22 @@ def check_reference(mf):
     return grad
 
 
-def solve_response(mf, gauge=None, balance='RMB', tol=1e-10, spin_density='betasigma'):
+def solve_response(mf, gauge=None, balance='RMB', tol=1e-10, spin_density='betasigma',
+                   tau_gauge='dobson'):
     """dD/dB_x,y,z in the four-component AO basis and the quality checks of
     the solution. gauge: common gauge origin (bohr), None for London
     orbitals. spin_density: definition used in the exchange-correlation
-    kernel of a Kohn-Sham reference."""
+    kernel of a Kohn-Sham reference; tau_gauge: gauge-invariant form of the
+    kinetic energy density of a meta-GGA ('dobson' or 'ms')."""
     from pyscf.prop import nmr
     mol = mf.mol
     if is_dks(mf):
         obj = nmr.DKS(mf)
         obj.spin_density = spin_density
+        if is_meta_gga(mf):
+            if tau_gauge not in ('dobson', 'ms'):
+                raise ValueError("xdens4c: tau_gauge must be 'dobson' or 'ms'")
+            obj.tau_gauge = tau_gauge
     else:
         obj = nmr.DHF(mf)
     obj.mb = balance
@@ -347,7 +362,8 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def export(mf, outdir='.', gauge=None, balance='RMB', programs=None, spin_density='betasigma'):
+def export(mf, outdir='.', gauge=None, balance='RMB', programs=None, spin_density='betasigma',
+           tau_gauge='dobson'):
     """Write MOL, XDENS4C and xdens4c.json into outdir. gauge: common gauge
     origin in bohr, None for London orbitals. Returns the dict written to
     xdens4c.json.
@@ -374,7 +390,8 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None, spin_densit
             raise FileExistsError('xdens4c: %s exists in %s; use a new directory'
                                   % (name, outdir))
     dm0 = mf.make_rdm1()
-    dm1, checks = solve_response(mf, gauge, balance, spin_density=spin_density)
+    dm1, checks = solve_response(mf, gauge, balance, spin_density=spin_density,
+                                 tau_gauge=tau_gauge)
     a_sph, b_sph = scalar_spin_matrices(mol, dm1)
 
     molc, blocks, to_gimic = p2g._to_gimic(mf)
@@ -443,6 +460,8 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None, spin_densit
         # after 'method' for readers; none of this enters GIMIC
         info['xc'] = str(mf.xc)
         info['spin_density'] = spin_density
+        if is_meta_gga(mf):
+            info['tau_gauge'] = tau_gauge
         info['xc_grid'] = {'level': mf.grids.level, 'points': int(mf.grids.weights.size),
                            'prune': getattr(mf.grids.prune, '__name__', None)}
         # the density integrated on the grid; the number of electrons if
@@ -479,8 +498,12 @@ def main():
                     help='common gauge origin in bohr (default: London orbitals)')
     ap.add_argument('--xc', default=None,
                     help='exchange-correlation functional: Dirac-Kohn-Sham instead of '
-                         'Hartree-Fock (LDA, GGA or global hybrid)')
+                         'Hartree-Fock (LDA, GGA or meta-GGA, also with global or '
+                         'range-separated exact exchange)')
     ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
+    ap.add_argument('--tau-gauge', choices=('dobson', 'ms'), default='dobson',
+                    help='kinetic energy density of a meta-GGA in the field: '
+                         'tau(pi) - |j|^2/2n (default) or tau(pi)')
     ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma',
                     help='spin density in the kernel for --xc (default betasigma)')
     args = ap.parse_args()
@@ -495,7 +518,8 @@ def main():
         mf.grids.level = args.grid
     mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-7
     mf.kernel()
-    info = export(mf, args.outdir, args.gauge, args.balance, spin_density=args.spin_density)
+    info = export(mf, args.outdir, args.gauge, args.balance, spin_density=args.spin_density,
+                  tau_gauge=args.tau_gauge)
     print('EXPERIMENTAL four-component export (%s%s, %s, %s, format version %d).'
           % (info['method'], ' ' + info['xc'] if 'xc' in info else '',
              info['balance'], info['gauge'], info['version']))

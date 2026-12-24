@@ -12,15 +12,18 @@ give the analytic shieldings of pyscf.prop.nmr.DKS,
 
     sigma_ba(K) = alpha^2 int eps_amn (r - R_K)_m T_nb / |r - R_K|^3 dr,
 
-for every functional class, which this script tests for H2O with LDA, PBE
-and PBE0, RMB and RKB with London orbitals. A missing term of the
+for every functional class, which this script tests for H2O with LDA, PBE,
+PBE0, CAM-B3LYP and TPSS (both gauge-invariant forms of the kinetic energy
+density), RMB and RKB with London orbitals. A missing term of the
 field-dependent basis in either code would show here.
 
     check_xdens4c_dks.py [--basis sto-3g] [--grid 6]
 
 H2O/STO-3G, level 6 grid without pruning (22 December 2026, PySCF 2.15.1,
 pyscf-properties 12ab47c): largest difference over all tensor elements
-1.6e-6 ppm (O) and 2.7e-7 ppm (H) for all six cases.
+1.6e-6 ppm (O) and 2.7e-7 ppm (H) for all six cases. The same on
+24 December 2026 (pyscf-properties f3384d9) with CAM-B3LYP and TPSS added,
+twelve cases.
 """
 import argparse
 import sys
@@ -50,7 +53,8 @@ def main():
     grid.level, grid.prune = args.grid, None
     grid.build()
     ok = True
-    for xc in ('lda,vwn', 'pbe', 'pbe0'):
+    for xc, tau_gauge in (('lda,vwn', None), ('pbe', None), ('pbe0', None), ('camb3lyp', None),
+                          ('tpss', 'dobson'), ('tpss', 'ms')):
         mf = dft.dks.DKS(mol)
         mf.xc = xc
         mf.grids.level = 3
@@ -59,8 +63,12 @@ def main():
         for balance in ('RMB', 'RKB'):
             obj = nmr.DKS(mf)
             obj.mb, obj.gauge_orig, obj.cphf, obj.conv_tol, obj.verbose = balance, None, True, 1e-10, 0
+            kw = {}
+            if tau_gauge:
+                obj.tau_gauge = tau_gauge
+                kw['tau_gauge'] = tau_gauge
             sigma = obj.kernel()
-            dm1, _ = xdens4c.solve_response(mf, None, balance)
+            dm1, _ = xdens4c.solve_response(mf, None, balance, **kw)
             t = xdens4c.tensor_from_spinors(mol, dm1, grid.coords, mf.make_rdm1(), None, balance)
             err = []
             for k in range(mol.natm):
@@ -70,8 +78,8 @@ def main():
                 err.append(float(abs(s - sigma[k]).max()))
             good = max(err) < TOL_PPM
             ok = ok and good
-            print('%-8s %s London   isotropic %s   integrated - analytic, ppm: %s   %s'
-                  % (xc, balance, ' '.join('%10.4f' % x for x in np.einsum('kii->k', sigma) / 3),
+            print('%-12s %s London   isotropic %s   integrated - analytic, ppm: %s   %s'
+                  % (xc + (' ' + tau_gauge if tau_gauge else ''), balance, ' '.join('%10.4f' % x for x in np.einsum('kii->k', sigma) / 3),
                      ' '.join('%.1e' % x for x in err), 'ok' if good else 'FAILED'))
     return 0 if ok else 1
 

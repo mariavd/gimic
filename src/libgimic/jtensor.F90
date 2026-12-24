@@ -42,8 +42,16 @@ module jtensor_class
         real(DP), dimension(JT_BLOCK) :: rhoblk
         integer(I4), dimension(:), allocatable :: act
         real(DP), dimension(:,:), allocatable :: dsub, psub
-        ! xdens4c version 2: the centre of each basis function
+        ! xdens4c version 2 and xdens2c: the centre of each basis function
         real(DP), dimension(:,:), allocatable :: centre
+        ! xdens2c with London orbitals: London factor times basis function,
+        ! and a density matrix times that
+        real(DP), dimension(:,:), allocatable :: lbfm, dlbfm
+        ! xdensff: the complex basis functions u = ffur + i ffui and their
+        ! gradients ffgr + i ffgi (the imaginary parts with London orbitals
+        ! only), and w = P conj(u) = ffwr + i ffwi
+        real(DP), dimension(:,:), allocatable :: ffur, ffui, ffwr, ffwi, fftmp
+        real(DP), dimension(:,:,:), allocatable :: ffgr, ffgi
     end type
 
     public new_jtensor, del_jtensor, jtensor, get_jvector
@@ -123,6 +131,25 @@ contains
             allocate(this%centre(3,ncgto))
             call function_centres(mol, this%centre)
         end if
+        if (xdens%london2c) then
+            allocate(this%lbfm(ncgto,JT_BLOCK))
+            allocate(this%dlbfm(ncgto,JT_BLOCK))
+            allocate(this%centre(3,ncgto))
+            call function_centres(mol, this%centre)
+        end if
+        if (xdens%ff) then
+            allocate(this%ffwr(ncgto,JT_BLOCK))
+            allocate(this%ffwi(ncgto,JT_BLOCK))
+            if (xdens%londonff) then
+                allocate(this%ffur(ncgto,JT_BLOCK))
+                allocate(this%ffui(ncgto,JT_BLOCK))
+                allocate(this%fftmp(ncgto,JT_BLOCK))
+                allocate(this%ffgr(ncgto,3,JT_BLOCK))
+                allocate(this%ffgi(ncgto,3,JT_BLOCK))
+                allocate(this%centre(3,ncgto))
+                call function_centres(mol, this%centre)
+            end if
+        end if
     end subroutine
 
     ! the position of the atom of each Cartesian basis function
@@ -159,6 +186,11 @@ contains
         if (allocated(this%dendbm)) deallocate(this%dendbm, this%dbm)
         if (allocated(this%d2m)) deallocate(this%d2m)
         if (allocated(this%centre)) deallocate(this%centre)
+        if (allocated(this%lbfm)) deallocate(this%lbfm, this%dlbfm)
+        if (allocated(this%ffwr)) deallocate(this%ffwr, this%ffwi)
+        if (allocated(this%ffur)) then
+            deallocate(this%ffur, this%ffui, this%fftmp, this%ffgr, this%ffgi)
+        end if
     end subroutine
 
 !
@@ -396,6 +428,10 @@ contains
             call contract_batch_4c(this, n, r, ct)
             return
         end if
+        if (this%xdens%ff) then
+            call contract_batch_ff(this, n, r, ct)
+            return
+        end if
 
         nv=this%na
         screened = (this%na < this%nv)
@@ -465,6 +501,257 @@ contains
             ct(3,ip)=ct(3,ip)+dpd(2,ip) ! (3,1)
             ct(6,ip)=ct(6,ip)-dpd(1,ip) ! (3,2)
         end do
+
+        if (this%xdens%two_c) then
+            if (settings%xdens2c_current == 'spin') ct(:,1:n)=D0
+            if (settings%xdens2c_current /= 'orbital') then
+                call add_spin_current(this, n, r, ct)
+            end if
+        end if
+    end subroutine
+
+!
+! xdensff (experimental, doc/finite-field-density-format.md): the current
+! density in the finite magnetic field B of the density matrix P^0 of a
+! calculation in that field,
+!
+!   j = Im sum_kl P^0_kl u_l* grad u_k + n A + 1/2 curl s,
+!   A = 1/2 B x (r - G),   n = sum_kl P^0_kl u_k u_l*,
+!
+! with the spin density s_q = sum_kl P^q_kl u_k u_l* if the file has the
+! spin matrices. The basis functions are u_k = chi_k for a common gauge
+! origin G and the London orbitals u_k = chi_k exp(-i/2 [B x (R_k - G)].r)
+! otherwise. With w^q = P^q conj(u),
+!
+!   n = Re u.w^0,   Im sum P^0 u* grad u = Im grad u . w^0,
+!   d_m s_q = 2 Re d_m u . w^q.
+!
+! Nothing is linear in B here. The rest of the program contracts a tensor
+! with the direction of the field, so the tensor returned is
+! T_ab = j_a B_b / B^2: its contraction is j/|B|, the current per unit
+! field at this field strength.
+!
+    subroutine contract_batch_ff(this, n, r, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(out) :: ct
+
+        integer(I4) :: q, m, k, ip, nv
+        logical :: london, orbital, spin
+        real(DP) :: theta, c, s, b2
+        real(DP), dimension(3) :: field, gauge, kv, a
+        real(DP), dimension(3,JT_BLOCK) :: jv
+        ! ds(m,q) = d_m s_q
+        real(DP), dimension(3,3) :: ds
+
+        nv=this%na
+        london=this%xdens%londonff
+        field=this%xdens%ff_field
+        gauge=this%xdens%ff_gauge
+        b2=sum(field**2)
+        orbital=(settings%xdensff_current /= 'spin')
+        spin=(settings%xdensff_current /= 'orbital' .and. this%xdens%nff == 4)
+
+        if (london) then
+            do ip=1,n
+                do k=1,nv
+                    ! the wave vector of the London orbital
+                    kv=DP50*cross(field, this%centre(:,this%act(k))-gauge)
+                    theta=dot_product(kv, r(:,ip))
+                    c=cos(theta)
+                    s=sin(theta)
+                    this%ffur(k,ip)=c*this%bfm(k,ip)
+                    this%ffui(k,ip)=-s*this%bfm(k,ip)
+                    ! grad u = exp(-i theta) (grad chi - i k chi)
+                    this%ffgr(k,:,ip)=c*this%drm(k,:,ip)-s*kv*this%bfm(k,ip)
+                    this%ffgi(k,:,ip)=-s*this%drm(k,:,ip)-c*kv*this%bfm(k,ip)
+                end do
+            end do
+        end if
+
+        jv(:,1:n)=D0
+        do q=0,this%xdens%nff-1
+            if (q > 0 .and. .not.spin) exit
+            ! w = P conj(u)
+            if (london) then
+                call times(this%xdens%ffre(:,:,q), this%ffur, this%ffwr)
+                call times(this%xdens%ffim(:,:,q), this%ffui, this%fftmp)
+                this%ffwr(1:nv,1:n)=this%ffwr(1:nv,1:n)+this%fftmp(1:nv,1:n)
+                call times(this%xdens%ffim(:,:,q), this%ffur, this%ffwi)
+                call times(this%xdens%ffre(:,:,q), this%ffui, this%fftmp)
+                this%ffwi(1:nv,1:n)=this%ffwi(1:nv,1:n)-this%fftmp(1:nv,1:n)
+            else
+                call times(this%xdens%ffre(:,:,q), this%bfm, this%ffwr)
+                call times(this%xdens%ffim(:,:,q), this%bfm, this%ffwi)
+            end if
+            do ip=1,n
+                if (q == 0) then
+                    if (london) then
+                        this%rhoblk(ip)= &
+                            dot_product(this%ffur(1:nv,ip), this%ffwr(1:nv,ip)) &
+                            -dot_product(this%ffui(1:nv,ip), this%ffwi(1:nv,ip))
+                    else
+                        this%rhoblk(ip)= &
+                            dot_product(this%bfm(1:nv,ip), this%ffwr(1:nv,ip))
+                    end if
+                    if (.not.orbital) cycle
+                    a=DP50*cross(field, r(:,ip)-gauge)
+                    do m=1,3
+                        ! Im grad u . w
+                        jv(m,ip)=dot_product(this%drm(1:nv,m,ip), this%ffwi(1:nv,ip))
+                        if (london) then
+                            jv(m,ip)= &
+                                dot_product(this%ffgr(1:nv,m,ip), this%ffwi(1:nv,ip)) &
+                                +dot_product(this%ffgi(1:nv,m,ip), this%ffwr(1:nv,ip))
+                        end if
+                    end do
+                    jv(:,ip)=jv(:,ip)+this%rhoblk(ip)*a
+                else
+                    do m=1,3
+                        ! 2 Re grad u . w
+                        if (london) then
+                            ds(m,q)=D2*( &
+                                dot_product(this%ffgr(1:nv,m,ip), this%ffwr(1:nv,ip)) &
+                                -dot_product(this%ffgi(1:nv,m,ip), this%ffwi(1:nv,ip)))
+                        else
+                            ds(m,q)=D2*dot_product(this%drm(1:nv,m,ip), &
+                                this%ffwr(1:nv,ip))
+                        end if
+                    end do
+                    ! 1/2 curl s, the part of the spin component q
+                    select case (q)
+                    case (1)
+                        jv(2,ip)=jv(2,ip)+DP50*ds(3,1)
+                        jv(3,ip)=jv(3,ip)-DP50*ds(2,1)
+                    case (2)
+                        jv(3,ip)=jv(3,ip)+DP50*ds(1,2)
+                        jv(1,ip)=jv(1,ip)-DP50*ds(3,2)
+                    case (3)
+                        jv(1,ip)=jv(1,ip)+DP50*ds(2,3)
+                        jv(2,ip)=jv(2,ip)-DP50*ds(1,3)
+                    end select
+                end if
+            end do
+        end do
+
+        do ip=1,n
+            do k=1,3      ! component of the field
+                ct(3*(k-1)+1:3*k,ip)=jv(:,ip)*field(k)/b2
+            end do
+        end do
+
+    contains
+        ! y = d x over the active functions
+        subroutine times(d, x, y)
+            real(DP), dimension(:,:), intent(in) :: d, x
+            real(DP), dimension(:,:), intent(inout) :: y
+
+            if (this%na < this%nv) then
+                call gather_sub(this, d, this%psub)
+                call dens_times(this, 'n', this%psub, x, y, n)
+            else
+                call dens_times(this, 'n', d, x, y, n)
+            end if
+        end subroutine
+
+        pure function cross(p, v) result(w)
+            real(DP), dimension(3), intent(in) :: p, v
+            real(DP), dimension(3) :: w
+
+            w(1)=p(2)*v(3)-p(3)*v(2)
+            w(2)=p(3)*v(1)-p(1)*v(3)
+            w(3)=p(1)*v(2)-p(2)*v(1)
+        end function
+    end subroutine
+
+!
+! xdens2c (experimental): add the spin part of the Pauli current, half the
+! curl of the first-order spin density s_{n,b},
+!
+!   T_ab += 1/2 eps_amn d_m s_{n,b},
+!
+! see doc/two-component-density-format.md. With S = Re dP^n/dB_b (symmetric)
+! and y = S phi, half the gradient of phi S phi is sum_k y_k d_m phi_k.
+! London orbitals add, with M = Im P^n (antisymmetric), f_k = (r x R_k)_b,
+! y = M phi and z = M (f phi),
+!
+!   s_{n,b} += - sum_k f_k phi_k y_k,
+!   d_m s_{n,b} += sum_k z_k d_m phi_k - sum_k y_k f_k d_m phi_k
+!                  - (e_m x sum_k y_k phi_k R_k)_b.
+!
+    subroutine add_spin_current(this, n, r, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(inout) :: ct
+
+        integer(I4) :: b, q, m, k, ip, nv
+        real(DP), dimension(3) :: w, v
+        ! f(k,b) = (r x R_k)_b
+        real(DP), dimension(this%na,3) :: f
+
+        nv=this%na
+        do q=1,3
+            do b=1,3
+                call times(this%xdens%s2c(:,:,q,b), this%bfm, this%pdbfm)
+                do ip=1,n
+                    do m=1,3
+                        w(m)=dot_product(this%pdbfm(1:nv,ip), this%drm(1:nv,m,ip))
+                    end do
+                    call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, w)
+                end do
+            end do
+            if (.not.this%xdens%london2c) cycle
+
+            call times(this%xdens%s2c0(:,:,q), this%bfm, this%pdbfm)
+            do b=1,3
+                do ip=1,n
+                    call london_factors(this, r(:,ip), f)
+                    this%lbfm(1:nv,ip)=f(:,b)*this%bfm(1:nv,ip)
+                end do
+                call times(this%xdens%s2c0(:,:,q), this%lbfm, this%dlbfm)
+                do ip=1,n
+                    call london_factors(this, r(:,ip), f)
+                    v=D0
+                    do k=1,nv
+                        v=v+this%pdbfm(k,ip)*this%bfm(k,ip)* &
+                            this%centre(:,this%act(k))
+                    end do
+                    do m=1,3
+                        w(m)=sum((this%dlbfm(1:nv,ip)- &
+                            this%pdbfm(1:nv,ip)*f(:,b))*this%drm(1:nv,m,ip))
+                    end do
+                    ! minus (e_m x v)_b
+                    select case (b)
+                    case (1)
+                        w(2)=w(2)-v(3)
+                        w(3)=w(3)+v(2)
+                    case (2)
+                        w(1)=w(1)+v(3)
+                        w(3)=w(3)-v(1)
+                    case (3)
+                        w(1)=w(1)-v(2)
+                        w(2)=w(2)+v(1)
+                    end select
+                    call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, DP50*w)
+                end do
+            end do
+        end do
+
+    contains
+        ! y = d x over the active functions
+        subroutine times(d, x, y)
+            real(DP), dimension(:,:), intent(in) :: d, x
+            real(DP), dimension(:,:), intent(inout) :: y
+
+            if (this%na < this%nv) then
+                call gather_sub(this, d, this%psub)
+                call dens_times(this, 'n', this%psub, x, y, n)
+            else
+                call dens_times(this, 'n', d, x, y, n)
+            end if
+        end subroutine
     end subroutine
 
 !
@@ -732,6 +1019,14 @@ contains
             return
         end if
 
+        if (this%xdens%two_c .or. this%xdens%ff) then
+            r1(:,1)=r(1:3)
+            call eval_basis_block(this, 1, r1)
+            call contract_batch(this, 1, r1, j1, spin)
+            j=j1(:,1)
+            return
+        end if
+
         if (settings%use_giao) then
             call calc_basis(this%basv, r, bfvec, drvec, dbvec, d2fvec)
             call contract(this, dia_vector(r), bfvec, drvec, j, spin, &
@@ -743,6 +1038,7 @@ contains
     end subroutine
 
     ! The vector potential is A = a x v: v = r/2 for a uniform field B = a,
+    ! r from the common gauge origin if one is set (xdens2c),
     ! and v = r_K/r_K^3 (r_K = r - R_K) for the magnetic moment of nucleus
     ! K, alpha^2 m = a. The diamagnetic current is the density times this.
     pure function dia_vector(r) result(v)
@@ -752,7 +1048,7 @@ contains
         real(DP) :: d
 
         if (settings%nucleus == 0) then
-            v=DP50*r
+            v=DP50*(r-settings%gauge_origin)
         else
             v=r-settings%nucleus_pos
             d=sqrt(sum(v**2))

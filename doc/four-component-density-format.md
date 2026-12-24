@@ -194,7 +194,7 @@ person needs to reproduce the calculation. Required keys:
 | `version` | `1` or `2`, as on the first line of `XDENS4C` |
 | `experimental` | `true` |
 | `hamiltonian` | `"Dirac-Coulomb"`; with `ssss`: `"full"` |
-| `method` | `"DHF"`, or `"DKS"` with `xc` (functional), `spin_density` (`"betasigma"` or `"sigma"`) and `xc_grid`; see "Kohn–Sham references" |
+| `method` | `"DHF"`, or `"DKS"` with `xc` (functional), `spin_density` (`"betasigma"` or `"sigma"`), `xc_grid` and, for a meta-GGA, `tau_gauge` (`"dobson"` or `"ms"`); see "Kohn–Sham references" |
 | `balance` | `"RKB"`; version 2 also `"RMB"` (μ = 1) |
 | `gauge` | `"common origin"` with `gauge_origin_bohr`: three numbers; version 2 also `"London"` (λ = 1) with `gauge_origin_bohr`: null |
 | `response` | `"coupled"` |
@@ -311,8 +311,21 @@ origin at (0, 0, 0): use `gauge=(0, 0, 0), balance='RKB'` for that model.)
 `--xc PBE` (with `--grid LEVEL`, default 5, and `--spin-density
 betasigma|sigma`) runs Dirac–Kohn–Sham instead of Hartree–Fock; from Python,
 `export` accepts a converged `dft.dks.DKS` object and the keyword
-`spin_density`. LDA, GGA and global hybrid functionals are supported;
-meta-GGA, range-separated and non-local functionals are refused.
+`spin_density`. LDA, GGA and meta-GGA functionals are supported, also with
+global or range-separated exact exchange (since 24 December 2026; needs the
+matching pyscf-properties); non-local correlation functionals are refused.
+
+For a meta-GGA, `--tau-gauge dobson|ms` (keyword `tau_gauge`) chooses how the
+kinetic energy density τ is made gauge invariant: `dobson` (default) uses
+τ(π) − |j|²/2n, `ms` uses τ(π) = ½ Σ |πψ|² of Maximoff and Scuseria, with
+π = p + A. The choice is written to `xdens4c.json` as `tau_gauge`. Only with
+`dobson` is the current of equations (1) and (2) the derivative of the energy
+with respect to the vector potential: τ(π) − |j|²/2n does not change with A
+at fixed orbitals, whereas τ(π) does, and the shielding code leaves out the
+resulting term for the nuclear moments (as the non-relativistic
+implementations of this form do). With `ms` the Biot–Savart integral of the
+exported current still equals the shieldings that `pyscf.prop.nmr.DKS` prints
+for `ms`.
 
 Nothing changes in the files or in GIMIC. The current operator cα contains no
 exchange-correlation term, so equations (1) and (2) hold as they stand; the

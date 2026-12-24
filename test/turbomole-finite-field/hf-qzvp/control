@@ -1,0 +1,47 @@
+$title
+$symmetry c1
+$coord    file=coord
+$optimize
+ internal   off
+ redundant  off
+ cartesian  on
+$atoms
+    basis =def2-QZVP
+    jkbas =def2-QZVP
+$basis    file=basis
+$scfmo   file=mos
+$closed shells
+ a       1-5                                    ( 2 )
+$scfiterlimit 300
+$scfconv 13
+$scfdamp   start=0.300  step=0.050  min=0.100
+$scfdiis
+$maxcor   2500 MiB  per_core
+$scforbitalshift noautomatic
+$energy    file=energy
+$grad    file=gradient
+$ricore     5000
+$rij
+$jkbas    file=auxbasis
+$rik
+$rundimensions
+   natoms=2
+$last step     ridft
+$denconv 1d-11
+$soghf
+$magnetic field
+ 0.2 0.3 -0.5 0.05
+$last SCF energy change = -.12931878E-10
+$charge from ridft
+          0.000 (not to be modified here)
+$dipole from ridft
+  x     0.22043588993994    y     0.44086801181781    z     0.57309489027568    a.u.
+   | dipole | =    1.9213366979  debye
+$spinor_real       file=spinor.r
+$spinor_imag       file=spinor.i
+$spinor shells
+ a       5,7                                   ( 1 )
+$orbital_max_rnorm  0.0000000000000
+$subenergy  Etot         E1                  Ej                Ex                 En
+-100.0677933488    -150.7011578365     55.82039653394    -10.43593863792     5.248906591678
+$end

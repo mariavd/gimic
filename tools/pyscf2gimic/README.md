@@ -43,6 +43,20 @@ with the orbital Zeeman operator it gives the paramagnetic shielding tensor
 of the nucleus for a common gauge origin, which PySCF computes independently
 from the field response. Agreement for HF and B3LYP: 1e-7 or better.
 
+## Relativistic densities (experimental)
+
+`xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`
+two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
+`doc/two-component-density-format.md`.
+
+## Finite magnetic fields (experimental)
+
+`xdensff.py` runs the calculation in a finite magnetic field (complex
+orbitals, common gauge origin) and writes the density matrix of that state;
+GIMIC then gives the current in the field itself instead of its derivative
+at zero field. See `doc/finite-field-density-format.md`. `check_xdensff.py`
+compares the result with linear response for a series of field strengths.
+
 ## Scope
 
 - Closed-shell RHF and RKS, and unrestricted UHF and UKS (pure and hybrid

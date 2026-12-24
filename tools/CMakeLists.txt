@@ -25,12 +25,15 @@ install(PROGRAMS
     ${CMAKE_CURRENT_BINARY_DIR}/grd2node.sh
     ${CMAKE_CURRENT_BINARY_DIR}/quesys.sh
     ${CMAKE_CURRENT_BINARY_DIR}/turbo2gimic.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/turbo2xdensff.py
     ${CMAKE_CURRENT_BINARY_DIR}/sortorbitals.py
     ${CMAKE_CURRENT_BINARY_DIR}/unstructured_grid_gen.py
     ${CMAKE_CURRENT_BINARY_DIR}/gimic-prepare
     ${CMAKE_CURRENT_BINARY_DIR}/vti2csv
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/pyscf2gimic.py
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens4c.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens2c.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdensff.py
     DESTINATION bin
     )
 
