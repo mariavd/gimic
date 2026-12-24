@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""
+Current density in a finite magnetic field from XDENS_FF files
+(experimental, keyword xdensff, see doc/finite-field-density-format.md).
+
+The files were written by generate.py in this directory with PySCF 2.15.1;
+see there for what each directory holds.
+
+  * The current j/|B| at the points of xdensff.json, which the exporter
+    computed from the orbitals themselves with explicit complex phases (no
+    density matrix), for a common gauge origin and for London orbitals, with
+    and without spin matrices, with and without screening. The orbital and
+    the spin part add up to the total.
+  * Weak field: the current of a self-consistent calculation in the field
+    against that of coupled linear response (XDENS_2C), at points and
+    integrated through a plane. The two differ by terms of order B^2.
+  * The field is that of the file: a magnet keyword that agrees is accepted,
+    one that does not stops the run.
+  * Unsupported inputs and bad files stop the run.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CASES = {
+    'h2o-rhf': ('xdensff: common gauge origin (bohr)    0.300000   -0.200000    0.500000',
+                'xdensff: no spin matrices'),
+    'h2o-cation': ('xdensff: common gauge origin (bohr)    0.300000   -0.200000    0.500000',
+                   'xdensff: with spin matrices'),
+    'h2o-london': ('xdensff: London orbitals', 'xdensff: with spin matrices'),
+}
+TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
+# weak field, |B| = 0.001 au: the terms of order B^2 are 5e-7 au at these points
+TOL_WEAK = 2e-6
+TOL_WEAK_INTEGRAL = 1e-7
+
+INPUT = """calc={calc}
+title="finite-field current"
+basis="MOL"
+{density}
+{more}
+{grid}
+Advanced {{
+    vtu_format=ascii
+    screening={screening}
+{extra}}}
+{sections}
+"""
+POINTS = """Grid(file) {
+    file=points.grd
+}"""
+PLANE = """Grid(bond) {
+    type=gauss
+    bond=[1,2]
+    fixpoint=3
+    distance=1.0
+    gauss_order=9
+    grid_points=[20, 20, 0]
+    height=[-4.0, 4.0]
+    width=[-3.0, 3.0]
+}"""
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def run(args, name, points, files, screening='off', density='xdensff="XDENS_FF"', more='', extra='',
+        sections='', calc='cdens', grid=POINTS):
+    """files: name -> (kind, path or content). Returns the exit code, the output and the vectors."""
+    work = os.path.join(args.work_dir, name)
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for fname, (kind, what) in files.items():
+        if kind == 'path':
+            shutil.copy(what, os.path.join(work, fname))
+        else:
+            with open(os.path.join(work, fname), 'w') as f:
+                f.write(what)
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(calc=calc, density=density, more=more, screening=screening, extra=extra,
+                             sections=sections, grid=grid))
+    with open(os.path.join(work, 'points.grd'), 'w') as f:
+        f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in points)
+    # one dummy cell, so that jvec.vtu is written
+    with open(os.path.join(work, 'grid.1.ele'), 'w') as f:
+        f.write('1 4 0\n1 1 2 3 4\n')
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    p = subprocess.Popen([os.path.join(args.binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = p.communicate()[0].decode(errors='replace')
+    vtu = os.path.join(work, 'jvec.vtu')
+    vectors = None
+    if p.returncode == 0 and calc == 'cdens' and os.path.isfile(vtu):
+        with open(vtu) as f:
+            block = f.read().split('Name="vectors"')[1].split('>', 1)[1].split('</DataArray>')[0]
+        v = [float(x) for x in block.split()]
+        vectors = [v[i:i + 3] for i in range(0, len(v), 3)]
+    return p.returncode, text, vectors
+
+
+def current(args, name, points, files, **kw):
+    rc, text, v = run(args, name, points, files, **kw)
+    if rc != 0 or v is None or len(v) != len(points):
+        fail('{0}: gimic returned {1}\n{2}'.format(name, rc, text[-2000:]))
+    return text, v
+
+
+def largest_difference(name, got, ref, tol):
+    worst = 0.0
+    for p, (g, r) in enumerate(zip(got, ref)):
+        for a in range(3):
+            d = abs(g[a] - r[a])
+            worst = max(worst, d)
+            if not d <= tol:      # a NaN fails
+                fail('{0}: point {1}, current {2}: GIMIC {3!r}, reference {4!r}'
+                     .format(name, p + 1, 'xyz'[a], g[a], r[a]))
+    return worst
+
+
+def case_files(case, dens='XDENS_FF'):
+    return {n: ('path', os.path.join(HERE, case, n)) for n in ('MOL', dens)}
+
+
+def reference(case):
+    with open(os.path.join(HERE, case, 'xdensff.json')) as f:
+        return json.load(f)
+
+
+def check_points(args, case):
+    info = reference(case)
+    ref, b = info['reference'], info['field_strength_au']
+    pts = ref['points_bohr']
+    want = {key: [[x / b for x in v] for v in ref[key]] for key in ('j', 'j_orbital', 'j_spin')}
+    scale = max(1.0, max(abs(x) for v in want['j'] for x in v))
+    worst = 0.0
+    for screening in ('off', 'on'):
+        name = '{0}-screening-{1}'.format(case, screening)
+        text, got = current(args, name, pts, case_files(case), screening=screening)
+        for line in CASES[case] + ('EXPERIMENTAL: current density in a finite magnetic field',
+                                   'all currents are j/|B|', 'Finite-field calculation'):
+            if line not in text:
+                fail('{0}: {1!r} is not reported'.format(name, line))
+        worst = max(worst, largest_difference(name, got, want['j'], TOL_POINT * scale))
+    spin_size = 0.0
+    if info['matrices'] != 'P^0':
+        for part in ('orbital', 'spin'):
+            got = current(args, '{0}-{1}'.format(case, part), pts, case_files(case),
+                          more='xdensff_current=' + part)[1]
+            largest_difference(case + ': ' + part, got, want['j_' + part], TOL_POINT * scale)
+        spin_size = max(abs(x) for v in want['j_spin'] for x in v)
+        if spin_size < 1e-3:
+            fail('{0}: the spin current is zero, the test is void'.format(case))
+    else:
+        rc, text, _ = run(args, case + '-spin', pts, case_files(case), more='xdensff_current=spin')
+        if rc == 0 or 'has no spin matrices' not in text:
+            fail('{0}: xdensff_current=spin without spin matrices is not refused'.format(case))
+    if args.verbose:
+        print('{0}: j/|B| at {1} points within {2:.1e} au (largest {3:.2f}, spin part up to {4:.2f})'
+              .format(case, len(pts), worst, scale, spin_size))
+
+
+def integrated(text, name):
+    m = re.search(r'Induced current \(au\)\s*:\s*(\S+)', text)
+    if not m:
+        fail('{0}: no integrated current\n{1}'.format(name, text[-1500:]))
+    return float(m.group(1))
+
+
+def check_weak_field(args):
+    info = reference('weak')
+    field = info['field_au']
+    b = info['field_strength_au']
+    unit = [x / b for x in field]
+    magnet = 'magnet=[{0:.15f}, {1:.15f}, {2:.15f}]'.format(*unit)
+    pts = info['reference']['points_bohr']
+    linear = dict(density='xdens2c="XDENS_2C"', more=magnet)
+    lin = current(args, 'weak-linear', pts, case_files('weak-linear', 'XDENS_2C'), **linear)[1]
+    got = current(args, 'weak', pts, case_files('weak'))[1]
+    worst = largest_difference('weak field against linear response', got, lin, TOL_WEAK)
+    size = max(abs(x) for v in lin for x in v)
+    if not 1e-8 < worst or size < 1e-2:
+        fail('weak field: the comparison with linear response is void ({0}, {1})'.format(worst, size))
+
+    # the same through the integration, and a magnet keyword that agrees with the file
+    rc, text, _ = run(args, 'weak-linear-integral', pts, case_files('weak-linear', 'XDENS_2C'), calc='integral',
+                      grid=PLANE, **linear)
+    if rc != 0 or 'reversing magnetic field' in text:
+        fail('weak field: the linear-response integration failed or reversed the field\n' + text[-1500:])
+    want = integrated(text, 'weak-linear-integral')
+    for name, more in (('weak-integral', ''), ('weak-integral-magnet', magnet)):
+        rc, text, _ = run(args, name, pts, case_files('weak'), calc='integral', grid=PLANE, more=more)
+        if rc != 0:
+            fail('{0}: gimic returned {1}\n{2}'.format(name, rc, text[-1500:]))
+        have = integrated(text, name)
+        if not abs(have - want) <= TOL_WEAK_INTEGRAL:
+            fail('{0}: integrated current {1}, linear response {2}'.format(name, have, want))
+    if abs(want) < 1e-5:
+        fail('weak field: the integrated current is zero, the test is void')
+    if args.verbose:
+        print('weak field ({0:g} au): j/|B| within {1:.1e} au of linear response (largest {2:.2f}), '
+              'integrated current {3:.6f} against {4:.6f} au'.format(b, worst, size, have, want))
+
+    # the field is that of the file
+    for name, more in (('reversed', 'magnet=[{0:.15f}, {1:.15f}, {2:.15f}]'.format(*[-x for x in unit])),
+                       ('other', 'magnet=[0.0, 0.0, 1.0]'), ('axis', 'magnet_axis=z')):
+        rc, text, _ = run(args, 'weak-magnet-' + name, pts, case_files('weak'), more=more)
+        if rc == 0 or 'xdensff: the density is for a field along' not in text:
+            fail('xdensff with {0}: not refused\n{1}'.format(more, text[-1500:]))
+    rc, text, _ = run(args, 'weak-magnet-X', pts, case_files('weak'), more='magnet_axis=X')
+    if rc == 0 or 'xdensff cannot be used with magnet_axis=X' not in text:
+        fail('xdensff with magnet_axis=X: not refused\n' + text[-1500:])
+
+
+def check_refusals(args):
+    prop = 'Essential {\n prop=on\n}\n'
+    pts = [[0.1, 0.2, 0.3]]
+    for name, what, kw in (
+            ('giao', 'GIAO=on', {'extra': '    GIAO=on\n'}),
+            ('spherical', 'spherical=on', {'extra': '    spherical=on\n'}),
+            ('diamag', 'diamag=off', {'extra': '    diamag=off\n'}),
+            ('openshell', 'openshell=on', {'more': 'openshell=true'}),
+            ('nucleus', 'nucleus', {'more': 'nucleus=1'}),
+            ('xdens4c', 'xdens4c', {'more': 'xdens4c="XDENS4C"'}),
+            ('xdens2c', 'xdens2c', {'more': 'xdens2c="XDENS_2C"'}),
+            ('edens', 'calc=edens', {'calc': 'edens'}),
+            ('prop', 'Essential.prop=on', {'sections': prop}),
+            ('acid', 'Essential.acid=on', {'sections': 'Essential {\n acid=on\n}\n'})):
+        rc, text, _ = run(args, 'refuse-' + name, pts, case_files('h2o-cation'), **kw)
+        if rc == 0 or 'xdensff cannot be used with ' + what not in text:
+            fail('xdensff with {0}: not refused\n{1}'.format(what, text[-1500:]))
+    rc, text, _ = run(args, 'refuse-part', pts, case_files('h2o-cation'), more='xdensff_current=both')
+    if rc == 0 or 'must be total, orbital or spin' not in text:
+        fail('xdensff_current=both: not refused\n' + text[-1500:])
+
+    with open(os.path.join(HERE, 'h2o-cation', 'XDENS_FF')) as f:
+        good = f.read().split('\n')
+    n = int(good[1])
+    start = 6                                  # header lines
+    block = n * n + 1                          # a blank line after each matrix
+    off = start + 1                            # element (2,1) of matrix 1
+
+    def changed(line, text):
+        return good[:line] + [text] + good[line + 1:]
+    for name, lines, message in (
+            ('header', changed(0, 'GIMIC-XDENS2C 1'), 'does not start with GIMIC-XDENSFF'),
+            ('version', changed(0, 'GIMIC-XDENSFF 2'), 'format version 2 is not supported'),
+            ('size', changed(1, str(n - 1)), 'the file is for {0} basis functions'.format(n - 1)),
+            ('lambda', changed(2, '2'), 'has no valid lambda'),
+            ('origin', changed(3, '0 0 /'), 'has no valid lambda'),
+            ('field', changed(4, '0 0'), 'has no valid lambda'),
+            ('zero-field', changed(4, '0 0 0'), 'is zero'),
+            ('matrices', changed(5, '2'), 'must be 1 (P^0) or 4'),
+            ('nan', changed(off, 'NaN'), 'missing or non-finite numbers in matrix 1 of 8'),
+            ('short', good[:start + 5 * block], 'in matrix 6 of 8'),
+            ('extra', good + ['1.0'], 'has more data than the 8 matrices'),
+            ('hermitian', changed(off, '0.7'), 'is not Hermitian')):
+        files = dict(case_files('h2o-cation'), XDENS_FF=('text', '\n'.join(lines) + '\n'))
+        rc, text, _ = run(args, 'refuse-file-' + name, pts, files)
+        if rc == 0 or message not in text:
+            fail('XDENS_FF with a bad {0}: not refused\n{1}'.format(name, text[-1500:]))
+    if args.verbose:
+        print('unsupported inputs and bad files are refused')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    args = ap.parse_args()
+    for case in CASES:
+        check_points(args, case)
+    check_weak_field(args)
+    check_refusals(args)
+    print('passed')
+
+
+if __name__ == '__main__':
+    main()

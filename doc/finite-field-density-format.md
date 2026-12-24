@@ -1,0 +1,197 @@
+# Current densities in a finite magnetic field: the `XDENS_FF` file format
+
+Status: experimental, version 1. This document is the specification that the
+exporter (`tools/pyscf2gimic/xdensff.py`, PySCF) and the evaluator (GIMIC
+keyword `xdensff`) are written against.
+
+## Purpose
+
+GIMIC otherwise computes the current density *susceptibility*: the
+derivative of the current with respect to the field at zero field, from the
+density matrix and its three first-order responses. Here the electronic
+structure calculation is done in the field **B** itself, with complex
+orbitals, and GIMIC evaluates the current of that state. Nothing is expanded
+in **B**: the current holds all orders, and there is one field, with a
+direction and a strength, instead of a tensor.
+
+## Definitions
+
+Atomic units; the unit of the field is 2.35051757 · 10⁵ T. χ_μ are the real
+basis functions of `MOL`, in GIMIC's order and normalisation. The orbitals are
+expanded in the functions u_μ,
+
+    u_μ = χ_μ                                         common gauge origin G
+    u_μ = χ_μ exp{−(i/2) [B × (R_μ − G)]·r}           London orbitals
+
+where **R**_μ is the atom of χ_μ. With the occupied spatial orbitals or
+spinors ψ_i = Σ_μ C_μi u_μ (C_{sμ,i} with a spin index s for spinors) the
+density matrix is D_{sμ,tν} = Σ_i n_i C_{sμ,i} C*_{tν,i} and
+
+    P^0 = D_↑↑ + D_↓↓ ,          P^x = D_↑↓ + D_↓↑ ,
+    P^z = D_↑↑ − D_↓↓ ,          P^y = i (D_↑↓ − D_↓↑) .
+
+All four are complex Hermitian matrices. The density is n = Σ_μν P^0_μν u_μ
+u*_ν and the spin density (twice the spin angular momentum) s_k = Σ_μν
+P^k_μν u_μ u*_ν. The spin axes x, y, z are those of the coordinates in `MOL`.
+Without spin (doubly occupied spatial orbitals) only P^0 is given.
+
+The field enters the Hamiltonian as +½ **B**·(**L**_G + **σ**) + ⅛ [**B** ×
+(**r** − **G**)]², or without the **σ** term.
+
+## Current
+
+As everywhere in GIMIC, the current is the *particle* current, minus the
+charge current:
+
+    j = Im Σ_i n_i ψ_i† ∇ψ_i + n A + ½ ∇ × s ,        A = ½ B × (r − G) .
+
+In terms of the matrices, with w^q = P^q u* (a matrix times a vector),
+
+    n       = Re u·w^0
+    j_a     = Im ∂_a u · w^0 + n A_a + ½ ε_amk ∂_m s_k
+    ∂_m s_k = 2 Re ∂_m u · w^k
+
+and, for London orbitals, ∂_a u_μ = exp(−i θ_μ) (∂_a χ_μ − i k_μa χ_μ) with
+**k**_μ = ½ **B** × (**R**_μ − **G**) and θ_μ = **k**_μ·**r**. For London
+orbitals the current does not depend on G: moving it multiplies all u_μ by
+the same phase and changes **A** to match.
+
+The first two terms are the orbital current and the third the spin current.
+A closed shell without spin–orbit coupling has no spin density in a uniform
+field, so its spin current is zero.
+
+## What GIMIC prints
+
+The rest of GIMIC contracts a tensor with the unit vector of the field and
+reports currents per unit field (nA/T after integration). To keep all of that
+working, the tensor built from an `XDENS_FF` file is T_ab = j_a B_b / B², and
+its contraction with the field direction is
+
+    j / |B| ,
+
+the current in this field per unit field. In a weak field this is the
+ordinary current susceptibility contracted with the field direction, up to
+terms of order B². It is not a derivative: it changes with the field
+strength, and for a state with a current or spin current at zero field (an
+open shell) it grows as 1/|B| when the field goes to zero. Multiply by |B|,
+which GIMIC prints in atomic units and in tesla, for the current itself.
+
+The field is that of the file. `magnet` and `magnet_axis` can be left out; if
+given they must agree with it. The field is never reversed: a linear-response
+run reverses the field when it points along the third basis vector of the
+grid ("left handed coordinate system"), a finite-field run cannot, and then
+says that integrated currents have the opposite sign.
+
+## Files
+
+| File | Content |
+|---|---|
+| `MOL` | Geometry and basis set, as for any other calculation (Turbomole flavour, Cartesian functions). |
+| `XDENS_FF` | The matrices. |
+| `xdensff.json` | Method, field, gauge, energies, checks, SHA-256 checksums of the other two files and reference values of the current at a few points. GIMIC does not read it. |
+
+`XDENS_FF` is a text file:
+
+    GIMIC-XDENSFF 1        magic word, format version
+    n                      number of Cartesian basis functions
+    lambda                 1: London orbitals, 0: common gauge origin
+    Gx Gy Gz               gauge origin in bohr
+    Bx By Bz               the field in atomic units
+    m                      number of matrices: 1 (P^0) or 4 (P^0, P^x, P^y, P^z)
+
+followed by 2 m matrices of n × n numbers in column order: each matrix as its
+real part and then its imaginary part. GIMIC checks that they are Hermitian
+(to 10⁻⁶ relative to the largest element, or 1) and nothing else: no
+time-reversal symmetry is assumed.
+
+## Using it
+
+    xdensff.py molecule.xyz outdir --basis aug-cc-pvtz --field 0 0 0.01
+    xdensff.py molecule.xyz outdir --basis aug-cc-pvtz --field 0 0 2350 --tesla --xc pbe
+    xdensff.py radical.xyz outdir --basis aug-cc-pvtz --field 0 0 0.01 --spin on --multiplicity 2
+
+and in `gimic.inp`, instead of `xdens` and `magnet`:
+
+    basis="MOL"
+    xdensff="XDENS_FF"
+    xdensff_current=total        # or orbital, spin
+
+`calc=cdens`, `calc=integral` (with the tropicity split) and `calc=divj`
+work. `gimic-prepare` and the profile scripts do not know the format yet:
+write the inputs by hand, or replace `xdens=...` in those that it writes and
+remove `magnet...` and `GIAO=on`.
+
+### The PySCF producer
+
+`xdensff.py` runs a self-consistent calculation in the field, starting from
+the field-free solution:
+
+- `--spin off` (default): complex restricted Hartree–Fock, or Kohn–Sham with
+  an LDA, a GGA or one of their hybrids. Closed shells. Only P^0 is written.
+- `--spin on`: complex generalised Hartree–Fock with the spin Zeeman term,
+  for closed and open shells (`--multiplicity`). The spin is free to turn;
+  an open shell is started with its majority spin against the field, which
+  is lowest in energy for +½ **B**·**σ**.
+
+**It uses a common gauge origin** (`--gauge`, default the origin of the
+coordinates), because PySCF has no integrals over London orbitals at finite
+field. As for any common-origin current, the result depends on the origin and
+is not divergence free in a finite basis set: use large basis sets, compare
+two origins, and look at `calc=divj`. The format and the GIMIC code take
+London orbitals too; `xdensff.export_orbitals(mol, c, field, outdir, gauge,
+london=True)` writes the files for complex orbital coefficients from a
+program that has them.
+
+The functionals used here do not depend on the current density. That is
+enough for LDA and GGA; meta-GGAs need a gauge-invariant kinetic energy
+density and are refused.
+
+GIMIC divides the current by |B|, so an error of the density matrix is
+divided by it too. The SCF is converged to a gradient of 10⁻⁷ |B| (at most
+10⁻⁹) for that reason; with 10⁻⁹ at |B| = 0.001 au the currents were only
+good to 10⁻⁶.
+
+## Limits
+
+- One field per file. ACID and everything under `Essential.prop=on`
+  (shieldings, magnetizability, rotational g, spin–rotation, anapole, g
+  tensor, hyperfine couplings) need the tensor for three directions or are
+  derivatives with respect to the field: refused.
+- `openshell`, `nucleus`, `calc=edens`, `diamag=off`, `paramag=off`,
+  `GIAO=on`, `spherical=on` and `magnet_axis=X` are refused. The spin of an
+  open shell is in the matrices P^x, P^y, P^z.
+- The electron count tr(P^0 S) is checked for a common gauge origin only; for
+  London orbitals it would need their overlap matrix.
+- Non-relativistic. No offload: the current is computed on the CPU.
+- The geometry and the orientation of the molecule in the field are those of
+  the calculation. In strong fields both matter, and so does the choice of
+  state: other spin states can come below the zero-field ground state.
+
+## Checks
+
+- `test/finite-field`: j/|B| against the current that the exporter computes
+  from the orbitals themselves with explicit complex phases, for a common
+  gauge origin and for London orbitals, with and without spin matrices (to
+  10⁻⁸); a calculation in a field of 0.001 au against coupled linear
+  response, at points and integrated through a plane; refusals and bad files.
+  The London case uses the coefficients of a common-origin calculation read
+  as London coefficients: it tests the evaluation, it is not a physical
+  state.
+- `tools/pyscf2gimic/check_xdensff.py` compares, in GIMIC, the finite-field
+  current with linear response for a series of field strengths. The largest
+  difference of j/|B| at 40 points, in atomic units (the current itself is
+  up to 0.44 for Ne and 0.12 for H2O):
+
+  | \|B\| / au | \|B\| / T | Ne HF | Ne PBE | H2O HF |
+  |---|---|---|---|---|
+  | 0.1   | 23505 | 1.8 · 10⁻⁴ | 1.7 · 10⁻⁴ | 3.1 · 10⁻⁴ |
+  | 0.02  | 4701  | 7.2 · 10⁻⁶ | 7.0 · 10⁻⁶ | 1.3 · 10⁻⁵ |
+  | 0.01  | 2351  | 1.8 · 10⁻⁶ | 1.7 · 10⁻⁶ | 3.1 · 10⁻⁶ |
+  | 0.005 | 1175  | 4.5 · 10⁻⁷ | 4.4 · 10⁻⁷ | 7.9 · 10⁻⁷ |
+
+  The differences fall as B², as they must. For Ne (cc-pVDZ, gauge origin on
+  the nucleus, where London orbitals and the common origin coincide) the
+  reference is the ordinary `XDENS` file of `pyscf2gimic.py` with GIAOs; for
+  H2O (6-31G*, gauge origin off the atoms) it is the coupled response to
+  ½ **B**·(**L** + **σ**) as an `XDENS_2C` file. With and without the spin
+  Zeeman term the closed-shell currents are the same.
