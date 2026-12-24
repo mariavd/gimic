@@ -94,6 +94,12 @@ def parse_keywords(args):
     # current, or its orbital or its spin part
     top.add_kw('xdens2c', 'STR', ('',))
     top.add_kw('xdens2c_current', 'STR', ('total',))
+    # experimental: the current density in a finite magnetic field from the
+    # density matrix of a calculation in that field, in the XDENS_FF format
+    # (doc/finite-field-density-format.md): the total current, or its
+    # orbital or its spin part. The field is the one of the file
+    top.add_kw('xdensff', 'STR', ('',))
+    top.add_kw('xdensff_current', 'STR', ('total',))
     top.add_kw('magnet_axis', 'STR', ('',))
     top.add_kw('magnet', 'DBL_ARRAY', (0.0, 0.0, 0.0))
     top.add_kw('openshell', 'BOOL', (False,))
@@ -362,8 +368,10 @@ def check_top(top):
     if omagn == True and pmagn == True:
         print('Error: Both magnet vector and axis set simultaneously!')
         sys.exit(1)
-    # the electron density (calc=edens) needs no field
-    if omagn == False and pmagn == False and calc != 'edens':
+    # the electron density (calc=edens) needs no field, and the field of a
+    # finite-field density (xdensff) is in its file
+    finite_field = top['xdensff'][0].is_set()
+    if omagn == False and pmagn == False and calc != 'edens' and not finite_field:
         print('Error: Direction of magnetic field must be set!')
         sys.exit(1)
     if pmagn:

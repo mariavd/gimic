@@ -53,6 +53,8 @@ module globals_module
     ! 5.3251354e-5 * 2.7230851e-4 * 6.6236182e9
     real(DP), parameter :: AU2PAMUN = 96.0468d0
     real(DP), parameter :: AU2M = 0.52917726e-10
+    ! the atomic unit of magnetic flux density in tesla
+    real(DP), parameter :: AU2TESLA = 2.35051757077d5
     real(DP), parameter :: AU2NM = 0.52917726e-1
     real(DP), parameter :: AU2A = 0.52917726
     real(DP), parameter :: AU2PM = 52.917726

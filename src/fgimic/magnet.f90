@@ -21,6 +21,10 @@ contains
         dir=1.d0
         mag=0.d0
         axis = settings%magnet_axis
+        if (settings%finite_field .and. settings%ff_field_known) then
+            call get_field_of_file(g, mag)
+            return
+        end if
         if (trim(axis) /= '') then
             if (axis(1:1) == '-') then
                 dir=-1.d0
@@ -73,6 +77,77 @@ contains
             call check_field(v, mag)
         end if
 
+    end subroutine
+
+    ! xdensff: the field is that of the calculation behind the density. It
+    ! cannot be turned or reversed here, so a magnet or magnet_axis in the
+    ! input must agree with it
+    subroutine get_field_of_file(g, mag)
+        type(grid_t) :: g
+        real(DP), dimension(:), intent(out) :: mag
+
+        character(2) :: axis
+        real(DP), dimension(3) :: i, j, k, want
+        real(DP) :: dir
+        logical :: given
+
+        mag=settings%ff_field/norm2(settings%ff_field)
+        want=settings%magnet
+        given=.not.vcmp(want, NILL_VECTOR)
+        axis=settings%magnet_axis
+        if (trim(axis) /= '') then
+            given=.true.
+            dir=1.d0
+            if (axis(1:1) == '-') then
+                dir=-1.d0
+                axis(1:1)=axis(2:2)
+            end if
+            call get_basvec(g, i, j, k)
+            select case(axis(1:1))
+                case('i')
+                    want=i*dir
+                case('j')
+                    want=j*dir
+                case('k')
+                    want=k*dir
+                case('x')
+                    want=(/D1, D0, D0/)*dir
+                case('y')
+                    want=(/D0, D1, D0/)*dir
+                case('z')
+                    want=(/D0, D0, D1/)*dir
+                case default
+                    call msg_error('xdensff: magnet_axis=' // axis // &
+                        ' cannot be used; leave magnet and magnet_axis out, &
+                        &the field is that of the density file')
+                    stop 1
+            end select
+        end if
+        if (given) then
+            want=want/norm2(want)
+            if (norm2(want-mag) > 1.d-6) then
+                write(str_g, '(a,3f10.5)') 'xdensff: the density is for a &
+                    &field along', mag
+                call msg_error(str_g)
+                write(str_g, '(a,3f10.5)') 'but the input asks for a field &
+                    &along               ', want
+                call msg_error(str_g)
+                call msg_error('Leave magnet and magnet_axis out, or make &
+                    &them agree (the field is never reversed here).')
+                stop 1
+            end if
+        end if
+        write(str_g, '(a,3f10.5)') '   Magnetic field <x,y,z> =', mag
+        call msg_out(str_g)
+        call msg_out('   (direction of the field of the density file)')
+        call get_basvec(g, 3, k)
+        if (dot_product(k, mag) > 1.d-12) then
+            call msg_info('xdensff: the field is along the third basis &
+                &vector of the grid and is not')
+            call msg_info('  reversed as in a linear-response run: &
+                &integrated currents have the opposite sign')
+        end if
+        call nl
     end subroutine
 
     subroutine check_field(dir,mag)

@@ -113,6 +113,52 @@ groups the contractions by angular momentum. Keep the ``XDENS`` file from
 ``Advanced`` section (see :doc:`input`), but the results are then most likely
 wrong.
 
+.. _turbomole-finite-field:
+
+TURBOMOLE in a finite magnetic field
+************************************
+
+``ridft`` can do the Hartree-Fock or Kohn-Sham calculation in the magnetic
+field itself, with London orbitals. From its orbitals GIMIC computes the
+current in that field, including the spin current, without ``mpshift``
+(experimental). Prepare a calculation without symmetry (``c1``) with
+``define`` as usual, with ``rijk``, and add to ``control``::
+
+    $soghf
+    $magnetic field
+       0.0 0.0 1.0 0.01
+    $scfconv 13
+    $denconv 1d-11
+    $scforbitalshift noautomatic
+
+The numbers under ``$magnetic field`` are a direction and the strength in
+atomic units (1 au = 235 052 T); three numbers are the field vector, and the
+word ``tesla`` on the next line changes the unit. Replace the ``$scfconv`` and
+``$scforbitalshift`` lines that ``define`` wrote. Then::
+
+    $ ridft > ridft.out
+    $ turbo2xdensff.py . gimic
+
+writes ``MOL``, ``XDENS_FF`` and ``xdensff.json`` to the new directory
+``gimic``. The script needs numpy. In ``gimic.inp`` use ``xdensff="XDENS_FF"``
+instead of ``xdens``, without ``magnet`` and ``GIAO``; see :doc:`input`.
+
+* GIMIC divides the current by the field strength, so converge tightly. With
+  ``$scfconv 9`` and ``$denconv 1d-9`` the currents of the test molecules were
+  only good to 10\ :sup:`-4` au, with the values above to about
+  10\ :sup:`-5` au.
+* Do not use the grids ``m3``, ``m4`` and so on for DFT in a field.
+* Effective core potentials are refused: ``ridft`` of TURBOMOLE 8.0.1 seems to
+  leave them out in a magnetic field, without a message. The energy of HI
+  changes from -297 to -701 Eh, also in a field of 10\ :sup:`-6` au.
+* s to g functions are supported. Relativistic calculations are refused.
+* For open shells check the state: the script prints the spin expectation
+  value 2<S>, which is antiparallel to the field in the ground state.
+
+Before it writes anything, the script checks that the orbitals are orthonormal
+in the basis of London orbitals. ``--force`` overrides the refusals, but not
+this check.
+
 
 Running LSDalton
 ******************

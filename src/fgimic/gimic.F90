@@ -115,6 +115,9 @@ contains
         call getkw(input, 'xdens2c', settings%xdens2c)
         call getkw(input, 'xdens2c_current', settings%xdens2c_current)
         settings%two_c = (len_trim(settings%xdens2c) > 0)
+        call getkw(input, 'xdensff', settings%xdensff)
+        call getkw(input, 'xdensff_current', settings%xdensff_current)
+        settings%finite_field = (len_trim(settings%xdensff) > 0)
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
@@ -216,6 +219,7 @@ contains
         end if
         if (settings%four_c) call check_four_c()
         if (settings%two_c) call check_two_c()
+        if (settings%finite_field) call check_finite_field()
         call getkw(input, 'Essential.tropicity', settings%tropicity)
         call getkw(input, 'Essential.vorticity', settings%vorticity)
         if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
@@ -240,7 +244,7 @@ contains
         call nl
 
         if (.not.settings%use_giao .and. .not.settings%four_c .and. &
-            .not.settings%two_c) then
+            .not.settings%two_c .and. .not.settings%finite_field) then
             call msg_info('GIAOs not used!')
             call nl
         end if
@@ -384,6 +388,103 @@ contains
         end if
     end subroutine
 
+    ! xdensff: the current in a finite field from the density matrix of a
+    ! calculation in that field (experimental). There is one field, so no
+    ! tensor: whatever needs the response to three field directions, or is
+    ! defined as a derivative with respect to the field, is refused.
+    subroutine check_finite_field()
+        if (settings%four_c) call finite_field_error('xdens4c')
+        if (settings%two_c) call finite_field_error('xdens2c')
+        if (settings%is_uhf) then
+            call finite_field_error('openshell=on (the spin is in the &
+                &matrices P^x, P^y, P^z of XDENS_FF)')
+        end if
+        if (settings%nucleus /= 0) call finite_field_error('nucleus')
+        if (settings%calc(1:5) == 'edens') call finite_field_error('calc=edens')
+        if (settings%prop) then
+            call finite_field_error('Essential.prop=on (the properties are &
+                &derivatives with respect to the field)')
+        end if
+        if (settings%acid) then
+            call finite_field_error('Essential.acid=on (needs the tensor for &
+                &three field directions)')
+        end if
+        if (.not.settings%use_diamag .or. .not.settings%use_paramag) then
+            call finite_field_error('diamag=off or paramag=off')
+        end if
+        if (keyword_is_set(input, 'Advanced.GIAO') .and. settings%use_giao) then
+            call finite_field_error('GIAO=on (the XDENS_FF file says if it &
+                &is for London orbitals)')
+        end if
+        if (keyword_is_set(input, 'Advanced.spherical') .and. &
+            settings%use_spherical) then
+            call finite_field_error('spherical=on (XDENS_FF matrices are in &
+                &the Cartesian basis of MOL)')
+        end if
+        if (trim(settings%magnet_axis) == 'X') then
+            call finite_field_error('magnet_axis=X (the field is that of &
+                &the density file)')
+        end if
+        select case (settings%xdensff_current)
+        case ('total', 'orbital', 'spin')
+        case default
+            call msg_error('xdensff_current must be total, orbital or spin, &
+                &not ' // trim(settings%xdensff_current))
+            stop 1
+        end select
+        settings%use_giao=.false.
+        settings%use_spherical=.false.
+        call msg_note('EXPERIMENTAL: current density in a finite magnetic &
+            &field from ' // trim(settings%xdensff))
+        call nl
+        if (settings%xdensff_current /= 'total') then
+            call msg_note('  only the ' // trim(settings%xdensff_current) &
+                // ' part of the current is computed')
+            call nl
+        end if
+    end subroutine
+
+    subroutine print_finite_field_model()
+        real(DP) :: b
+
+        b=norm2(xdens%ff_field)
+        write(str_g, '(a,3es16.8)') 'xdensff: field (au)   ', xdens%ff_field
+        call msg_info(str_g)
+        write(str_g, '(a,es16.8,a,es16.8,a)') 'xdensff: |B| =', b, ' au =', &
+            b*AU2TESLA, ' T'
+        call msg_info(str_g)
+        if (xdens%londonff) then
+            call msg_info('xdensff: London orbitals')
+        else
+            write(str_g, '(a,3f12.6)') 'xdensff: common gauge origin (bohr)', &
+                xdens%ff_gauge
+            call msg_info(str_g)
+            call msg_info('xdensff: the current depends on the gauge origin')
+        end if
+        if (xdens%nff == 4) then
+            call msg_info('xdensff: with spin matrices, the spin current is &
+                &1/2 curl s')
+        else
+            call msg_info('xdensff: no spin matrices, orbital current only')
+            if (settings%xdensff_current == 'spin') then
+                call msg_error('xdensff_current=spin, but ' // &
+                    trim(settings%xdensff) // ' has no spin matrices')
+                stop 1
+            end if
+        end if
+        call msg_info('xdensff: all currents are j/|B|, the current in this &
+            &field per unit field;')
+        call msg_info('  they are not derivatives and change with the field &
+            &strength')
+    end subroutine
+
+    subroutine finite_field_error(what)
+        character(*), intent(in) :: what
+
+        call msg_error('xdensff cannot be used with ' // what)
+        stop 1
+    end subroutine
+
     subroutine two_c_error(what)
         character(*), intent(in) :: what
 
@@ -486,6 +587,8 @@ contains
             fname=settings%xdens4c
         else if (settings%two_c) then
             fname=settings%xdens2c
+        else if (settings%finite_field) then
+            fname=settings%xdensff
         else if (settings%nucleus /= 0) then
             fname=settings%xdens_nuc
         else
@@ -498,6 +601,8 @@ contains
             call read_dens4c(xdens, settings%xdens4c)
         else if (settings%two_c) then
             call read_dens2c(xdens, settings%xdens2c)
+        else if (settings%finite_field) then
+            call read_densff(xdens, settings%xdensff)
         else if (settings%nucleus /= 0) then
             call set_nucleus()
             call read_dens(xdens, settings%xdens_nuc, settings%nucleus)
@@ -538,6 +643,17 @@ contains
                 ! the offload kernels do not know the spin current
                 call msg_info('xdens2c: current computed on the CPU')
                 call nl
+            else if (settings%finite_field) then
+                call print_finite_field_model()
+                if (xdens%londonff) then
+                    ! tr(P S) needs the overlap of the London orbitals
+                    call msg_info('xdensff: electron count not checked &
+                        &(London orbitals)')
+                else
+                    call check_electron_count(mol, xdens, settings%check_electrons)
+                end if
+                call msg_info('xdensff: current computed on the CPU')
+                call nl
             else
                 call check_electron_count(mol, xdens, settings%check_electrons)
                 call offload_init(mol, xdens)
@@ -561,6 +677,8 @@ contains
 
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation')
+        else if (settings%finite_field) then
+            call msg_info('Finite-field calculation')
         else
             call msg_info('Closed-shell calculation')
         end if

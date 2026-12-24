@@ -82,6 +82,22 @@ xdens2c\_current=total
     With ``xdens2c``: ``total``, or only the ``orbital`` or the ``spin``
     part of the current.
 
+xdensff=XDENS\_FF
+    Experimental. Compute the current density in a finite magnetic field
+    from the complex density matrix of a calculation in that field, in the
+    ``XDENS_FF`` format, written by ``tools/pyscf2gimic/xdensff.py`` or,
+    from a TURBOMOLE calculation, by ``turbo2xdensff.py``; see
+    ``doc/finite-field-density-format.md``. The field is that of the file:
+    ``magnet`` and ``magnet_axis`` can be left out and must agree with it
+    if given. All currents are j/\|B\|, the current in that field per unit
+    field; they are not derivatives. ``Essential.prop=on``,
+    ``Essential.acid=on``, ``openshell``, ``nucleus``, ``calc=edens``,
+    ``GIAO=on`` and ``spherical=on`` are refused. Default: empty, not used.
+
+xdensff\_current=total
+    With ``xdensff``: ``total``, or only the ``orbital`` or the ``spin``
+    part of the current. The spin part needs the spin matrices in the file.
+
 debug=1
     Set debug level. The higher the number, the more useless output one
     gets.
