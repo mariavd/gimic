@@ -169,6 +169,17 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/four-component
            --verbose
   )
+# two-component current density (xdens2c, experimental): against the
+# current of the spinors at points, the curl of a Gaussian and XDENS
+add_test(
+  NAME
+    two-component
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/two-component/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/two-component
+           --verbose
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)

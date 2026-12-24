@@ -25,6 +25,14 @@ module settings_module
         ! doc/four-component-density-format.md) instead of xdens
         character(128) :: xdens4c=''
         logical :: four_c=.false.
+        ! experimental: two-component densities (XDENS_2C, see
+        ! doc/two-component-density-format.md) instead of xdens; the current
+        ! computed from them is the 'total', the 'orbital' or the 'spin' one
+        character(128) :: xdens2c=''
+        character(16) :: xdens2c_current='total'
+        logical :: two_c=.false.
+        ! common gauge origin (xdens2c without London orbitals)
+        real(DP), dimension(3) :: gauge_origin=0.d0
         character(128) :: density
         real(DP), dimension(3) :: magnet
         character(2) :: magnet_axis

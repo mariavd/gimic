@@ -42,8 +42,11 @@ module jtensor_class
         real(DP), dimension(JT_BLOCK) :: rhoblk
         integer(I4), dimension(:), allocatable :: act
         real(DP), dimension(:,:), allocatable :: dsub, psub
-        ! xdens4c version 2: the centre of each basis function
+        ! xdens4c version 2 and xdens2c: the centre of each basis function
         real(DP), dimension(:,:), allocatable :: centre
+        ! xdens2c with London orbitals: London factor times basis function,
+        ! and a density matrix times that
+        real(DP), dimension(:,:), allocatable :: lbfm, dlbfm
     end type
 
     public new_jtensor, del_jtensor, jtensor, get_jvector
@@ -123,6 +126,12 @@ contains
             allocate(this%centre(3,ncgto))
             call function_centres(mol, this%centre)
         end if
+        if (xdens%london2c) then
+            allocate(this%lbfm(ncgto,JT_BLOCK))
+            allocate(this%dlbfm(ncgto,JT_BLOCK))
+            allocate(this%centre(3,ncgto))
+            call function_centres(mol, this%centre)
+        end if
     end subroutine
 
     ! the position of the atom of each Cartesian basis function
@@ -159,6 +168,7 @@ contains
         if (allocated(this%dendbm)) deallocate(this%dendbm, this%dbm)
         if (allocated(this%d2m)) deallocate(this%d2m)
         if (allocated(this%centre)) deallocate(this%centre)
+        if (allocated(this%lbfm)) deallocate(this%lbfm, this%dlbfm)
     end subroutine
 
 !
@@ -465,6 +475,102 @@ contains
             ct(3,ip)=ct(3,ip)+dpd(2,ip) ! (3,1)
             ct(6,ip)=ct(6,ip)-dpd(1,ip) ! (3,2)
         end do
+
+        if (this%xdens%two_c) then
+            if (settings%xdens2c_current == 'spin') ct(:,1:n)=D0
+            if (settings%xdens2c_current /= 'orbital') then
+                call add_spin_current(this, n, r, ct)
+            end if
+        end if
+    end subroutine
+
+!
+! xdens2c (experimental): add the spin part of the Pauli current, half the
+! curl of the first-order spin density s_{n,b},
+!
+!   T_ab += 1/2 eps_amn d_m s_{n,b},
+!
+! see doc/two-component-density-format.md. With S = Re dP^n/dB_b (symmetric)
+! and y = S phi, half the gradient of phi S phi is sum_k y_k d_m phi_k.
+! London orbitals add, with M = Im P^n (antisymmetric), f_k = (r x R_k)_b,
+! y = M phi and z = M (f phi),
+!
+!   s_{n,b} += - sum_k f_k phi_k y_k,
+!   d_m s_{n,b} += sum_k z_k d_m phi_k - sum_k y_k f_k d_m phi_k
+!                  - (e_m x sum_k y_k phi_k R_k)_b.
+!
+    subroutine add_spin_current(this, n, r, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(inout) :: ct
+
+        integer(I4) :: b, q, m, k, ip, nv
+        real(DP), dimension(3) :: w, v
+        ! f(k,b) = (r x R_k)_b
+        real(DP), dimension(this%na,3) :: f
+
+        nv=this%na
+        do q=1,3
+            do b=1,3
+                call times(this%xdens%s2c(:,:,q,b), this%bfm, this%pdbfm)
+                do ip=1,n
+                    do m=1,3
+                        w(m)=dot_product(this%pdbfm(1:nv,ip), this%drm(1:nv,m,ip))
+                    end do
+                    call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, w)
+                end do
+            end do
+            if (.not.this%xdens%london2c) cycle
+
+            call times(this%xdens%s2c0(:,:,q), this%bfm, this%pdbfm)
+            do b=1,3
+                do ip=1,n
+                    call london_factors(this, r(:,ip), f)
+                    this%lbfm(1:nv,ip)=f(:,b)*this%bfm(1:nv,ip)
+                end do
+                call times(this%xdens%s2c0(:,:,q), this%lbfm, this%dlbfm)
+                do ip=1,n
+                    call london_factors(this, r(:,ip), f)
+                    v=D0
+                    do k=1,nv
+                        v=v+this%pdbfm(k,ip)*this%bfm(k,ip)* &
+                            this%centre(:,this%act(k))
+                    end do
+                    do m=1,3
+                        w(m)=sum((this%dlbfm(1:nv,ip)- &
+                            this%pdbfm(1:nv,ip)*f(:,b))*this%drm(1:nv,m,ip))
+                    end do
+                    ! minus (e_m x v)_b
+                    select case (b)
+                    case (1)
+                        w(2)=w(2)-v(3)
+                        w(3)=w(3)+v(2)
+                    case (2)
+                        w(1)=w(1)+v(3)
+                        w(3)=w(3)-v(1)
+                    case (3)
+                        w(1)=w(1)-v(2)
+                        w(2)=w(2)+v(1)
+                    end select
+                    call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, DP50*w)
+                end do
+            end do
+        end do
+
+    contains
+        ! y = d x over the active functions
+        subroutine times(d, x, y)
+            real(DP), dimension(:,:), intent(in) :: d, x
+            real(DP), dimension(:,:), intent(inout) :: y
+
+            if (this%na < this%nv) then
+                call gather_sub(this, d, this%psub)
+                call dens_times(this, 'n', this%psub, x, y, n)
+            else
+                call dens_times(this, 'n', d, x, y, n)
+            end if
+        end subroutine
     end subroutine
 
 !
@@ -732,6 +838,14 @@ contains
             return
         end if
 
+        if (this%xdens%two_c) then
+            r1(:,1)=r(1:3)
+            call eval_basis_block(this, 1, r1)
+            call contract_batch(this, 1, r1, j1, spin)
+            j=j1(:,1)
+            return
+        end if
+
         if (settings%use_giao) then
             call calc_basis(this%basv, r, bfvec, drvec, dbvec, d2fvec)
             call contract(this, dia_vector(r), bfvec, drvec, j, spin, &
@@ -743,6 +857,7 @@ contains
     end subroutine
 
     ! The vector potential is A = a x v: v = r/2 for a uniform field B = a,
+    ! r from the common gauge origin if one is set (xdens2c),
     ! and v = r_K/r_K^3 (r_K = r - R_K) for the magnetic moment of nucleus
     ! K, alpha^2 m = a. The diamagnetic current is the density times this.
     pure function dia_vector(r) result(v)
@@ -752,7 +867,7 @@ contains
         real(DP) :: d
 
         if (settings%nucleus == 0) then
-            v=DP50*r
+            v=DP50*(r-settings%gauge_origin)
         else
             v=r-settings%nucleus_pos
             d=sqrt(sum(v**2))

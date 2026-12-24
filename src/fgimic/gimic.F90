@@ -112,6 +112,9 @@ contains
         call getkw(input, 'Advanced.paramag',settings%use_paramag)
         call getkw(input, 'xdens4c', settings%xdens4c)
         settings%four_c = (len_trim(settings%xdens4c) > 0)
+        call getkw(input, 'xdens2c', settings%xdens2c)
+        call getkw(input, 'xdens2c_current', settings%xdens2c_current)
+        settings%two_c = (len_trim(settings%xdens2c) > 0)
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
@@ -212,6 +215,7 @@ contains
             stop 1
         end if
         if (settings%four_c) call check_four_c()
+        if (settings%two_c) call check_two_c()
         call getkw(input, 'Essential.tropicity', settings%tropicity)
         call getkw(input, 'Essential.vorticity', settings%vorticity)
         if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
@@ -235,7 +239,8 @@ contains
         call msg_out(' TITLE: '// trim(settings%title))
         call nl
 
-        if (.not.settings%use_giao .and. .not.settings%four_c) then
+        if (.not.settings%use_giao .and. .not.settings%four_c .and. &
+            .not.settings%two_c) then
             call msg_info('GIAOs not used!')
             call nl
         end if
@@ -316,6 +321,73 @@ contains
         character(*), intent(in) :: what
 
         call msg_error('xdens4c cannot be used with ' // what)
+        stop 1
+    end subroutine
+
+    ! xdens2c: the Pauli current from two-component (spin-orbit) densities
+    ! (experimental). The matrices are in the Cartesian basis and the file
+    ! says if it is for London orbitals or a common gauge origin.
+    subroutine check_two_c()
+        if (settings%four_c) call two_c_error('xdens4c')
+        if (settings%is_uhf) call two_c_error('openshell=on')
+        ! the field of a nuclear moment needs the transformed operator
+        if (settings%nucleus /= 0) call two_c_error('nucleus')
+        if (settings%calc(1:5) == 'edens') call two_c_error('calc=edens')
+        if (settings%prop .and. &
+            (settings%rotational_g .or. settings%spin_rotation)) then
+            ! these use the non-relativistic electron density relations
+            call two_c_error('Properties.rotational_g and spin_rotation')
+        end if
+        if (.not.settings%use_diamag .or. .not.settings%use_paramag) then
+            call two_c_error('diamag=off or paramag=off')
+        end if
+        if (keyword_is_set(input, 'Advanced.GIAO') .and. settings%use_giao) then
+            call two_c_error('GIAO=on (the XDENS_2C file says if it is for &
+                &London orbitals)')
+        end if
+        if (keyword_is_set(input, 'Advanced.spherical') .and. &
+            settings%use_spherical) then
+            call two_c_error('spherical=on (XDENS_2C matrices are in the &
+                &Cartesian basis of MOL)')
+        end if
+        select case (settings%xdens2c_current)
+        case ('total', 'orbital', 'spin')
+        case default
+            call msg_error('xdens2c_current must be total, orbital or spin, &
+                &not ' // trim(settings%xdens2c_current))
+            stop 1
+        end select
+        settings%use_giao=.false.
+        settings%use_spherical=.false.
+        call msg_note('EXPERIMENTAL: two-component current density from ' &
+            // trim(settings%xdens2c))
+        call nl
+        call msg_note('  non-relativistic current operator with electron &
+            &spin (Pauli): no picture-change')
+        call nl
+        call msg_note('  correction, do not trust it close to heavy nuclei')
+        call nl
+        if (settings%xdens2c_current /= 'total') then
+            call msg_note('  only the ' // trim(settings%xdens2c_current) &
+                // ' part of the current is computed')
+            call nl
+        end if
+    end subroutine
+
+    subroutine print_two_c_model()
+        if (xdens%london2c) then
+            call msg_info('xdens2c: London orbitals')
+        else
+            write(str_g, '(a,3f12.6)') 'xdens2c: common gauge origin (bohr)', &
+                settings%gauge_origin
+            call msg_info(str_g)
+        end if
+    end subroutine
+
+    subroutine two_c_error(what)
+        character(*), intent(in) :: what
+
+        call msg_error('xdens2c cannot be used with ' // what)
         stop 1
     end subroutine
 
@@ -412,6 +484,8 @@ contains
 
         if (settings%four_c) then
             fname=settings%xdens4c
+        else if (settings%two_c) then
+            fname=settings%xdens2c
         else if (settings%nucleus /= 0) then
             fname=settings%xdens_nuc
         else
@@ -422,6 +496,8 @@ contains
     subroutine read_run_dens()
         if (settings%four_c) then
             call read_dens4c(xdens, settings%xdens4c)
+        else if (settings%two_c) then
+            call read_dens2c(xdens, settings%xdens2c)
         else if (settings%nucleus /= 0) then
             call set_nucleus()
             call read_dens(xdens, settings%xdens_nuc, settings%nucleus)
@@ -455,6 +531,12 @@ contains
                 ! kernels do not know the four-component contraction
                 call msg_info('xdens4c: electron count not checked, &
                     &current computed on the CPU')
+                call nl
+            else if (settings%two_c) then
+                call print_two_c_model()
+                call check_electron_count(mol, xdens, settings%check_electrons)
+                ! the offload kernels do not know the spin current
+                call msg_info('xdens2c: current computed on the CPU')
                 call nl
             else
                 call check_electron_count(mol, xdens, settings%check_electrons)

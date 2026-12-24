@@ -89,6 +89,11 @@ def parse_keywords(args):
     # experimental: current density from four-component (Dirac) first-order
     # densities in the XDENS4C format (doc/four-component-density-format.md)
     top.add_kw('xdens4c', 'STR', ('',))
+    # experimental: current density from two-component (spin-orbit) densities
+    # in the XDENS_2C format (doc/two-component-density-format.md): the total
+    # current, or its orbital or its spin part
+    top.add_kw('xdens2c', 'STR', ('',))
+    top.add_kw('xdens2c_current', 'STR', ('total',))
     top.add_kw('magnet_axis', 'STR', ('',))
     top.add_kw('magnet', 'DBL_ARRAY', (0.0, 0.0, 0.0))
     top.add_kw('openshell', 'BOOL', (False,))

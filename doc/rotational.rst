@@ -257,7 +257,8 @@ Not available
   comparison with experiment needs these corrections from elsewhere; a
   comparison with other calculations at the same geometry does not.
 * **Relativistic effects.** GIMIC stops when these properties are asked for
-  with four-component densities (``xdens4c``). The formulas use the
+  with four-component or two-component densities (``xdens4c``,
+  ``xdens2c``). The formulas use the
   non-relativistic relations between g and the magnetizability and between
   the spin-rotation and shielding tensors, which do not hold in
   relativistic theory.

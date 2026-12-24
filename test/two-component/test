@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""
+Two-component (spin-orbit) current density from XDENS_2C files
+(experimental, keyword xdens2c, see doc/two-component-density-format.md).
+
+The files were written by tools/pyscf2gimic/xdens2c.py with PySCF 2.15.1:
+
+    xdens2c.py hbr.xyz hbr-x2c --basis sto-3g --producer x2c --gauge 0.3 -0.2 0.5
+    xdens2c.py ../four-component/hof/hof.xyz hof-4c --basis sto-3g --producer 4c
+
+The first has a common gauge origin, the second London orbitals.
+
+  * The current density tensor at the points of xdens2c.json, which the
+    exporter computed from the spinors with explicit complex London phases
+    and a numerical derivative with respect to the field (no formula shared
+    with GIMIC), for fields along x, y and z, with and without screening.
+    The orbital and the spin part add up to the total.
+  * The spin density exp(-a r^2) along z has the current a (-y, x, 0)
+    exp(-a r^2); all axes in turn.
+  * Zero spin matrices: the current of the scalar XDENS file.
+  * Unsupported inputs and bad files stop the run.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CASES = {
+    'hbr-x2c': 'xdens2c: common gauge origin (bohr)    0.300000   -0.200000    0.500000',
+    'hof-4c': 'xdens2c: London orbitals',
+}
+TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
+
+INPUT = """calc=cdens
+title="two-component current at points"
+basis="MOL"
+{density}
+magnet={magnet}
+{more}
+Grid(file) {{
+    file=points.grd
+}}
+Advanced {{
+    vtu_format=ascii
+    screening={screening}
+{extra}}}
+{sections}
+"""
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def run(args, name, points, files, magnet=(0.0, 0.0, 1.0), screening='off', density='xdens2c="XDENS_2C"',
+        more='', extra='', sections=''):
+    """files: name -> path or content. Returns the exit code, the output and the vectors."""
+    work = os.path.join(args.work_dir, name)
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for fname, (kind, what) in files.items():
+        if kind == 'path':
+            shutil.copy(what, os.path.join(work, fname))
+        else:
+            with open(os.path.join(work, fname), 'w') as f:
+                f.write(what)
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(INPUT.format(density=density, magnet=list(magnet), more=more, screening=screening,
+                             extra=extra, sections=sections))
+    with open(os.path.join(work, 'points.grd'), 'w') as f:
+        f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in points)
+    # one dummy cell, so that jvec.vtu is written
+    with open(os.path.join(work, 'grid.1.ele'), 'w') as f:
+        f.write('1 4 0\n1 1 2 3 4\n')
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    p = subprocess.Popen([os.path.join(args.binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = p.communicate()[0].decode(errors='replace')
+    vtu = os.path.join(work, 'jvec.vtu')
+    vectors = None
+    if p.returncode == 0 and os.path.isfile(vtu):
+        with open(vtu) as f:
+            block = f.read().split('Name="vectors"')[1].split('>', 1)[1].split('</DataArray>')[0]
+        v = [float(x) for x in block.split()]
+        vectors = [v[i:i + 3] for i in range(0, len(v), 3)]
+    return p.returncode, text, vectors
+
+
+def current(args, name, points, files, **kw):
+    rc, text, v = run(args, name, points, files, **kw)
+    if rc != 0 or v is None or len(v) != len(points):
+        fail('{0}: gimic returned {1}\n{2}'.format(name, rc, text[-2000:]))
+    return text, v
+
+
+def largest_difference(name, got, ref, tol):
+    worst = 0.0
+    for p, (g, r) in enumerate(zip(got, ref)):
+        for a in range(3):
+            d = abs(g[a] - r[a])
+            worst = max(worst, d)
+            if not d <= tol:      # a NaN fails
+                fail('{0}: point {1}, current {2}: GIMIC {3!r}, reference {4!r}'
+                     .format(name, p + 1, 'xyz'[a], g[a], r[a]))
+    return worst
+
+
+def unit(b):
+    return [1.0 if i == b else 0.0 for i in range(3)]
+
+
+def case_files(case):
+    return {n: ('path', os.path.join(HERE, case, n)) for n in ('MOL', 'XDENS_2C')}
+
+
+def check_points(args, case):
+    with open(os.path.join(HERE, case, 'xdens2c.json')) as f:
+        ref = json.load(f)['reference']
+    pts, t = ref['points_bohr'], ref['T']
+    worst, spin_size = 0.0, 0.0
+    for b, axis in enumerate('xyz'):
+        want = [[t[p][a][b] for a in range(3)] for p in range(len(pts))]
+        for screening in ('off', 'on'):
+            name = '{0}-{1}-screening-{2}'.format(case, axis, screening)
+            text, got = current(args, name, pts, case_files(case), magnet=unit(b), screening=screening)
+            for line in (CASES[case], 'EXPERIMENTAL: two-component', 'no picture-change'):
+                if line not in text:
+                    fail('{0}: {1!r} is not reported'.format(name, line))
+            worst = max(worst, largest_difference(name, got, want, TOL_POINT))
+        parts = [current(args, '{0}-{1}-{2}'.format(case, axis, part), pts, case_files(case), magnet=unit(b),
+                         more='xdens2c_current=' + part)[1] for part in ('orbital', 'spin')]
+        both = [[x + y for x, y in zip(*v)] for v in zip(*parts)]
+        largest_difference(case + ': orbital + spin', both, want, 2 * TOL_POINT)
+        spin_size = max(spin_size, max(abs(x) for v in parts[1] for x in v))
+    if spin_size < 1e-5:
+        fail('{0}: the spin current is zero, the test is void'.format(case))
+    if args.verbose:
+        print('{0}: current at {1} points, 3 fields: within {2:.1e} au (spin part up to {3:.1e})'
+              .format(case, len(pts), worst, spin_size))
+
+
+def xdens2c_text(n, matrices, london=1, origin='0 0 0'):
+    """matrices: (b, k, 0 for real or 1 for imaginary) -> list of n*n numbers"""
+    out = ['GIMIC-XDENS2C 1', '2c_pauli', str(n), str(london), origin]
+    zero = '\n'.join(['0.0'] * (n * n))
+    for b in range(4):
+        for k in range(4):
+            for part in range(2):
+                m = matrices.get((b, k, part))
+                out.append(zero if m is None else '\n'.join('%.16e' % x for x in m))
+    return '\n'.join(out) + '\n'
+
+
+def check_analytic_curl(args):
+    """one normalised s function N exp(-alpha r^2), off the origin: with P^k = 1/N^2 the
+    spin density is exp(-a r^2), a = 2 alpha"""
+    alpha, r0 = 0.45, (0.3, -0.4, 0.6)
+    norm2 = (2 * alpha / math.pi)**1.5
+    mol = '\n'.join(['INTGRL        1    0    1    0    0    0    0    0    0', 'TURBOMOLE', '  test',
+                     '1    0            0.10E-08              0    0', '9999.00      3.00', '1.0    1 1 1',
+                     'H  1 %18.12f %18.12f %18.12f' % r0, '     1  1', '  %.16e  1.0' % alpha]) + '\n'
+    pts = [[0.1, 0.2, 0.3], [1.1, -0.4, 0.2], [-0.7, 0.9, 1.6], [0.35, -0.3, 0.55]]
+    worst = 0.0
+    for k in range(3):
+        for b in range(3):
+            files = {'MOL': ('text', mol),
+                     'XDENS_2C': ('text', xdens2c_text(1, {(0, 0, 0): [2.0], (b + 1, k + 1, 0): [1 / norm2]}))}
+            got = current(args, 'curl-{0}{1}'.format('xyz'[k], 'xyz'[b]), pts, files, magnet=unit(b),
+                          more='xdens2c_current=spin')[1]
+            want = []
+            for p in pts:
+                x = [p[i] - r0[i] for i in range(3)]
+                s = 2 * alpha * math.exp(-2 * alpha * sum(y * y for y in x))
+                v = [0.0, 0.0, 0.0]
+                v[(k + 1) % 3], v[(k + 2) % 3] = -x[(k + 2) % 3] * s, x[(k + 1) % 3] * s
+                want.append(v)
+            worst = max(worst, largest_difference('analytic curl', got, want, TOL_POINT))
+    if args.verbose:
+        print('curl of a Gaussian spin density: within {0:.1e} au'.format(worst))
+
+
+def check_scalar(args):
+    """zero spin matrices against the XDENS file of a scalar calculation"""
+    src = os.path.join(HERE, '..', 'rotational', 'h2o-rotated')
+    with open(os.path.join(src, 'XDENS')) as f:
+        x = [float(v) for v in f.read().split()]
+    size = len(x) // 4
+    n = int(round(math.sqrt(size)))
+    m = {(0, 0, 0): x[:size]}
+    for b in range(1, 4):
+        m[b, 0, 1] = [-0.5 * v for v in x[b * size:(b + 1) * size]]
+    mol = ('path', os.path.join(src, 'MOL'))
+    pts = [[0.1, 0.2, 0.3], [1.1, -0.4, 0.2], [-0.7, 0.9, 1.6], [0.35, -1.3, 0.55]]
+    worst = 0.0
+    for b, axis in enumerate('xyz'):
+        for london, giao in ((1, 'on'), (0, 'off')):
+            two = current(args, 'scalar-2c-{0}-{1}'.format(axis, giao), pts,
+                          {'MOL': mol, 'XDENS_2C': ('text', xdens2c_text(n, m, london))}, magnet=unit(b))[1]
+            one = current(args, 'scalar-{0}-{1}'.format(axis, giao), pts,
+                          {'MOL': mol, 'XDENS': ('path', os.path.join(src, 'XDENS'))}, magnet=unit(b),
+                          density='xdens="XDENS"', extra='    spherical=off\n    GIAO=' + giao + '\n')[1]
+            worst = max(worst, largest_difference('scalar', two, one, TOL_POINT))
+    if args.verbose:
+        print('zero spin matrices: the current of XDENS within {0:.1e} au'.format(worst))
+
+
+def check_refusals(args):
+    prop = 'Essential {{ prop=on }}\nProperties {{\n shielding=off\n magnetizability=off\n {0}=on\n}}\n'
+    pts = [[0.1, 0.2, 0.3]]
+    for name, what, kw in (
+            ('giao', 'GIAO=on', {'extra': '    GIAO=on\n'}),
+            ('spherical', 'spherical=on', {'extra': '    spherical=on\n'}),
+            ('diamag', 'diamag=off', {'extra': '    diamag=off\n'}),
+            ('openshell', 'openshell=on', {'more': 'openshell=true'}),
+            ('nucleus', 'nucleus', {'more': 'nucleus=1'}),
+            ('xdens4c', 'xdens4c', {'more': 'xdens4c="XDENS4C"'}),
+            ('g', 'Properties.rotational_g', {'sections': prop.format('rotational_g')}),
+            ('nsr', 'Properties.rotational_g and spin_rotation', {'sections': prop.format('spin_rotation')})):
+        rc, text, _ = run(args, 'refuse-' + name, pts, case_files('hof-4c'), **kw)
+        if rc == 0 or 'xdens2c cannot be used with ' + what not in text:
+            fail('xdens2c with {0}: not refused\n{1}'.format(what, text[-1500:]))
+    rc, text, _ = run(args, 'refuse-part', pts, case_files('hof-4c'), more='xdens2c_current=both')
+    if rc == 0 or 'must be total, orbital or spin' not in text:
+        fail('xdens2c_current=both: not refused\n' + text[-1500:])
+
+    with open(os.path.join(HERE, 'hof-4c', 'XDENS_2C')) as f:
+        good = f.read().split('\n')
+    n = int(good[2])
+    start = 5                                  # header lines
+    block = n * n + 1                          # a blank line after each matrix
+    off = start + 1                            # element (2,1) of matrix 1
+
+    def changed(line, text):
+        return good[:line] + [text] + good[line + 1:]
+    for name, lines, message in (
+            ('header', changed(0, 'GIMIC-XDENS4C 1'), 'does not start with GIMIC-XDENS2C'),
+            ('version', changed(0, 'GIMIC-XDENS2C 2'), 'format version 2 is not supported'),
+            ('type', changed(1, '2c_dirac'), 'density type 2c_dirac is not supported'),
+            ('size', changed(2, str(n - 1)), 'the file is for {0} basis functions'.format(n - 1)),
+            ('lambda', changed(3, '2'), 'has no valid lambda'),
+            ('origin', changed(4, '0 0 /'), 'has no valid lambda'),
+            ('nan', changed(off, 'NaN'), 'missing or non-finite numbers in matrix 1 of 32'),
+            ('short', good[:start + 5 * block], 'in matrix 6 of 32'),
+            ('extra', good + ['1.0'], 'has more data than the 32 matrices'),
+            ('hermitian', changed(off, '0.7'), 'are not Hermitian'),
+            # the diagonal of Re P^z at zero field
+            ('time-reversal', changed(start + 6 * block, '0.1'), 'lacks the time-reversal symmetry')):
+        files = dict(case_files('hof-4c'), XDENS_2C=('text', '\n'.join(lines) + '\n'))
+        rc, text, _ = run(args, 'refuse-file-' + name, pts, files)
+        if rc == 0 or message not in text:
+            fail('XDENS_2C with a bad {0}: not refused\n{1}'.format(name, text[-1500:]))
+    if args.verbose:
+        print('unsupported inputs and bad files are refused')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    args = ap.parse_args()
+    for case in CASES:
+        check_points(args, case)
+    check_analytic_curl(args)
+    check_scalar(args)
+    check_refusals(args)
+    print('passed')
+
+
+if __name__ == '__main__':
+    main()
