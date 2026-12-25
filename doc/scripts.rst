@@ -386,7 +386,12 @@ atoms plus 3.5 bohr; ``--height`` its half height, 6 bohr by default;
 ``--planes`` the heights of the seed planes normal to the field.
 ``--no-strengths`` skips the current strengths of the true stagnation
 lines, and ``--direction`` sets the direction of the surface through which
-the strength of an open line is integrated.
+the strength of an open line is integrated. ``--separatrices`` also draws
+the separatrix surfaces of the true stagnation lines (``separatrix.vtp``),
+optionally with the length of their streamlines in bohr. ``--streamlines``
+writes streamlines seeded around the vortex lines (``streamlines.vtp``) and
+``--domains`` the tropicity and the vortex of every point of a grid
+(``domains.vti``, optionally with the grid spacing; slow).
 
 The script prints the number of lines, the result of the index count and
 the table of current strengths. The directory holds ``stagnation.txt``,

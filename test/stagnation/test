@@ -141,4 +141,51 @@ check(r.returncode == 0 and all(open(os.path.join(wd, n)).read() == ref[n] for n
       and [l for l in open(os.path.join(wd, 'stagnation.txt')) if not l.startswith('#')] == txt,
       'thiophene: the same lines, points and strengths with %s thread%s' % (nthr, '' if nthr == '1' else 's'))
 
+# separatrix surfaces of the saddle parts of the true stagnation lines
+with open(os.path.join(wd, 'gimic.inp')) as f:
+    inp = f.read()
+with open(os.path.join(wd, 'gimic.inp'), 'w') as f:
+    f.write(inp.replace('Stagnation {', 'Stagnation {\n    separatrices=on\n    separatrix_length=1.0\n    strengths=off'))
+r = subprocess.run(['gimic', 'gimic.inp'], cwd=wd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   universal_newlines=True)
+rows = [l.split() for l in open(os.path.join(wd, 'stagnation.txt')) if l.startswith('separatrix')]
+quality = [float(l.split(':')[-1].split()[0]) for l in open(os.path.join(wd, 'stagnation.txt'))
+           if l.startswith('# Component of the current normal')]
+sep = open(os.path.join(wd, 'separatrix.vtp')).read() if os.path.exists(os.path.join(wd, 'separatrix.vtp')) else ''
+m = re.search(r'NumberOfPoints="(\d+)".*NumberOfPolys="(\d+)"', sep)
+check(r.returncode == 0 and len(rows) >= 4 and m is not None and int(m.group(2)) == sum(int(w[-1]) for w in rows)
+      and int(m.group(2)) > 1000, 'thiophene: separatrix surfaces written for the saddle parts of the true lines')
+check(len(quality) == 1 and quality[0] < 0.2, 'thiophene: the surfaces follow the current (normal component %s)' % quality)
+
+# output for pictures: strengths on the lines, axes of the stagnation points,
+# streamlines around the vortex lines and domains on a grid
+with open(os.path.join(wd, 'gimic.inp'), 'w') as f:
+    f.write(inp.replace('Stagnation {', 'Stagnation {\n    streamlines=on\n    streamline_length=4.0\n    domains=on\n'
+                                        '    domain_spacing=1.0\n    domain_length=30.0'))
+r = subprocess.run(['gimic', 'gimic.inp'], cwd=wd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   universal_newlines=True)
+def vtk_array(text, name):
+    m = re.search(r'Name="%s"[^>]*>(.*?)</DataArray>' % name, text, re.S)
+    return [float(x) for x in m.group(1).split()] if m else None
+lv = open(os.path.join(wd, 'stagnation.vtp')).read()
+sm = vtk_array(lv, 'strength_magnitude')
+check(r.returncode == 0 and sm is not None and max(sm) > 20.0 and min(sm) == 0.0,
+      'thiophene: the current strength is written along the lines')
+pv = open(os.path.join(wd, 'stagnation_points.vtp')).read()
+ax = vtk_array(pv, 'axis')
+check(ax is not None and len(ax) > 0 and len(ax) % 3 == 0
+      and all(abs(sum(x * x for x in ax[k:k + 3]) - 1.0) < 1e-4 for k in range(0, len(ax), 3))
+      and set(vtk_array(pv, 'flow_along_axis')) <= {-1.0, 0.0, 1.0},
+      'thiophene: unit axes on the isolated stagnation points')
+sv = open(os.path.join(wd, 'streamlines.vtp')).read() if os.path.exists(os.path.join(wd, 'streamlines.vtp')) else ''
+m = re.search(r'NumberOfLines="(\d+)"', sv)
+check(m is not None and int(m.group(1)) >= 12 and set(vtk_array(sv, 'kind')) <= {0.0, 1.0},
+      'thiophene: streamlines around the diatropic and paratropic lines')
+dv = open(os.path.join(wd, 'domains.vti')).read() if os.path.exists(os.path.join(wd, 'domains.vti')) else ''
+trop, vort = vtk_array(dv, 'tropicity'), vtk_array(dv, 'vortex')
+check(trop is not None and trop.count(1.0) > 50 and trop.count(-1.0) > 0 and max(vort) > 0
+      and all(t != 0 for t, v in zip(trop, vort) if v != 0),
+      'thiophene: domains with both tropicities and a vortex line (%s diatropic, %s paratropic points)'
+      % (trop.count(1.0) if trop else None, trop.count(-1.0) if trop else None))
+
 sys.exit(1 if failed else 0)

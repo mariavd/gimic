@@ -113,6 +113,78 @@ aug-cc-pVTZ and 4.7 nA/T in uncontracted aug-cc-pVQZ, where the leak falls
 from 1.0 to 0.03 nA/T; the line at H gives 4.0 nA/T in both. The line
 integrals of the induced field give 4.6 and 3.8 nA/T [Berger2022]_.
 
+Separatrix surfaces
+-------------------
+
+With ``separatrices=on`` the surfaces that divide the current into its
+domains are drawn for the true stagnation graph. Across a true stagnation
+line the current density vanishes linearly, and where the line is a saddle
+the Jacobian in the plane normal to the line has one positive and one
+negative eigenvalue. Streamlines leave the line along the eigenvector of the
+first and reach it along that of the second; the two families of
+streamlines are the separatrix surfaces of the line. Lines of the
+pseudo-stagnation graph, along which the current flows, have none.
+
+The streamlines start 0.002 bohr off the line, every 0.15 bohr along it, on
+both sides, and are followed with the current (those that leave) or against
+it (those that reach the line) for ``separatrix_length`` or to the edge of
+the region, with steps that grow from 0.001 to 0.05 bohr. A point counts as
+a saddle when the determinant of the Jacobian in the plane normal to the
+line is below -0.01 times its squared norm. Where neighbouring streamlines move more than 0.3 bohr apart a
+new one is started between them, until a saddle part has six times the
+streamlines it began with; beyond 0.6 bohr the surface is left open.
+Neighbouring streamlines are joined into triangles, written to
+``separatrix.vtp``.
+
+The surfaces are meant for looking at. A separatrix that reaches a vortex
+winds around its line without end and is stretched as it does, so the
+surfaces are cut off at the given length and can be ragged at their far
+edge. ``stagnation.txt`` gives the mean component of the current normal to
+the triangles over its length, which would be zero for an exact stream
+surface: 0.08 for benzene with the test density, an angle of five degrees,
+and above 0.1 on a fifth of the triangles. The surfaces of the saddle-type
+isolated stagnation points are not drawn. For benzene the surfaces add 12 s
+to a run of 6 s on four cores, and 24 MB of output.
+
+Pictures of the graph
+---------------------
+
+Four outputs are meant for ParaView.
+
+*Thickness from strength.* ``stagnation.vtp`` carries the current strength
+of each line as ``strength`` and its magnitude as ``strength_magnitude``
+(zero on lines without one). A Tube filter with *Vary Radius: By Scalar* on
+``strength_magnitude`` draws the lines as thick as the current they carry.
+
+*Stagnation points as arrows.* ``stagnation_points.vtp`` carries a vector
+``axis`` for each isolated stagnation point: the eigenvector of the Jacobian
+that stands alone, that is the real one beside a complex pair, or the one
+whose eigenvalue has the other sign than the remaining two. The current
+leaves the point along it where ``flow_along_axis`` is 1 and arrives along
+it where it is -1; ``focus`` is 1 where the other two eigenvalues are a
+complex pair and the current spirals in the plane across the axis. A Glyph
+filter oriented by ``axis`` draws them.
+
+*Streamlines around the vortex lines.* With ``streamlines=on`` six
+streamlines start on a ring of the radius ``streamline_radius`` around each
+line, every ``streamline_spacing`` along its diatropic and paratropic parts,
+and are followed with the current until they close, leave the region or
+reach ``streamline_length``. ``streamlines.vtp`` gives them the ``line``
+they belong to and its ``kind`` there, so that they take the colour of
+their vortex.
+
+*Domains.* With ``domains=on`` the streamline through every point of a grid
+(``domain_spacing``, along x, y and z) is followed until it returns to the
+point, or for ``domain_length``. A closed streamline has a sense of
+circulation about the field, written as ``tropicity`` (1 diatropic, -1
+paratropic), and ``vortex`` is the number of the true stagnation line that
+passes through the loop; if several do, the one with the largest current
+strength. Both are 0 where the streamline does not close or no such line
+passes through it; only closed lines and lines through the whole region
+count. ``domains.vti`` is a regular grid for volume rendering, thresholds
+and slices. This is the slow part: for benzene with the test density, 8869
+points take 109 s on four cores, and 63 % of the streamlines close.
+
 Running it
 ----------
 
@@ -157,6 +229,31 @@ Keywords
     field is used. Default: away from the centre of the region, and
     :math:`\mathbf{e}_1` for a line through the centre.
 
+``separatrices``
+    Draw the separatrix surfaces of the true stagnation lines
+    (``separatrix.vtp``). Default: off.
+
+``separatrix_length``
+    Length in bohr to which the streamlines of the separatrix surfaces are
+    followed. Default: 4.
+
+``streamlines``
+    Write streamlines seeded around the vortex lines (``streamlines.vtp``).
+    Default: off.
+
+``streamline_radius``, ``streamline_spacing``, ``streamline_length``
+    Distance of the seeds from the line (0.3 bohr), between the rings of
+    seeds along the line (1 bohr), and the length to which the streamlines
+    are followed (12 bohr).
+
+``domains``
+    Write the tropicity and the vortex of the points of a grid
+    (``domains.vti``). Default: off.
+
+``domain_spacing``, ``domain_length``
+    Spacing of that grid (0.5 bohr) and the length within which a streamline
+    has to close (40 bohr).
+
 Output
 ------
 
@@ -187,6 +284,16 @@ Output
 ``mol-bohr.cml``
     The molecule in CML format with the coordinates in bohr, the unit of the
     two vtp files, for ParaView.
+
+``streamlines.vtp``, ``domains.vti``
+    With ``streamlines=on`` and ``domains=on``, see above.
+
+``separatrix.vtp``
+    With ``separatrices=on``: the separatrix surfaces as triangles, with the
+    ``line`` they belong to, ``manifold`` (1 for the streamlines that leave
+    the line, -1 for those that reach it) and the ``distance`` along the
+    streamline from the line. ``stagnation.txt`` lists the saddle parts of
+    the lines with their numbers of streamlines and triangles.
 
 Things to know
 --------------
