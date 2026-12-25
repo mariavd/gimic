@@ -86,10 +86,10 @@ def _patch_vxc_giao():
         return
     orig = nmr_rks.get_vxc_giao
 
-    def get_vxc_giao(ni, mol, grids, xc_code, dms, max_memory=2000, verbose=None):
+    def get_vxc_giao(ni, mol, grids, xc_code, dms, max_memory=2000, verbose=None, **kwargs):
         nblk = max(1, len(grids.weights) // numint.BLKSIZE)
         limit = (nblk + 0.5) * numint.BLKSIZE * 12 * 8 * mol.nao / 1e6
-        return orig(ni, mol, grids, xc_code, dms, min(max_memory, limit), verbose)
+        return orig(ni, mol, grids, xc_code, dms, min(max_memory, limit), verbose, **kwargs)
     get_vxc_giao._pyscf2gimic = True
     nmr_rks.get_vxc_giao = get_vxc_giao
 
@@ -121,9 +121,28 @@ def is_open_shell(mf):
     return isinstance(mf, scf.uhf.UHF)
 
 
-def solve_giao_response(mf):
+TAU_GAUGES = ('dobson', 'ms')
+
+
+def _set_tau_gauge(nmrobj, mf, tau_gauge):
+    """Meta-GGA functionals: choose the gauge-invariant kinetic energy density.
+    Needs a pyscf-properties with meta-GGA shieldings (attribute tau_gauge)."""
+    if not isinstance(mf, dft.rks.KohnShamDFT) or mf._numint._xc_type(mf.xc) != 'MGGA':
+        return
+    if tau_gauge not in TAU_GAUGES:
+        raise ValueError("tau_gauge must be 'dobson' or 'ms'")
+    if not hasattr(nmrobj, 'tau_gauge'):
+        raise NotImplementedError(
+            'this pyscf-properties has no magnetic response for meta-GGA functionals; '
+            'use the fork https://github.com/mariavd/pyscf-properties (PYSCF_EXT_PATH)')
+    nmrobj.tau_gauge = tau_gauge
+
+
+def solve_giao_response(mf, tau_gauge='dobson'):
     """First-order GIAO MO coefficients mo10, shape (3, nmo, nocc); for
-    UHF/UKS the pair (alpha, beta)."""
+    UHF/UKS the pair (alpha, beta). tau_gauge: for meta-GGA functionals,
+    'dobson' (tau - |j_p|^2/2n, the response couples to the induced current
+    density) or 'ms' (tau with the vector potential of the external field)."""
     from pyscf.prop import nmr
     import pyscf.prop.nmr.rhf as nmr_rhf
     import pyscf.prop.nmr.uhf as nmr_uhf
@@ -133,6 +152,7 @@ def solve_giao_response(mf):
     if is_open_shell(mf):
         nmrobj = nmr.UKS(mf) if isinstance(mf, dft.rks.KohnShamDFT) else nmr.UHF(mf)
         nmrobj.cphf = True
+        _set_tau_gauge(nmrobj, mf, tau_gauge)
         mo10, _ = nmrobj.solve_mo1()
         return mo10
     if isinstance(mf, dft.rks.KohnShamDFT):
@@ -140,6 +160,7 @@ def solve_giao_response(mf):
     else:
         nmrobj = nmr.RHF(mf)
     nmrobj.cphf = True
+    _set_tau_gauge(nmrobj, mf, tau_gauge)
     mo10, _ = nmrobj.solve_mo1()
     return mo10
 
@@ -358,19 +379,23 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
         os.replace(molfile, outdir / 'MOL')
 
 
-def run(mf, outdir='.', nuclei=None):
+def run(mf, outdir='.', nuclei=None, tau_gauge='dobson'):
     """Export a uniform response and optionally nuclear responses (0-based).
-    Use a fresh directory for a uniform-only run after a nuclear export."""
+    Use a fresh directory for a uniform-only run after a nuclear export.
+    tau_gauge: see solve_giao_response (meta-GGA functionals only)."""
     _check_reference(mf)
     if nuclei:
         _check_closed_shell(mf)
+        if isinstance(mf, dft.rks.KohnShamDFT) and mf._numint._xc_type(mf.xc) == 'MGGA':
+            raise NotImplementedError('the densities of nuclear moments are not available '
+                                      'for meta-GGA functionals')
     outdir = Path(outdir)
     if not nuclei:
         _check_uniform_target(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     # Finish both solves and writes before replacing any previous results.
     with tempfile.TemporaryDirectory(dir=outdir) as tmp:
-        write_gimic(mf, solve_giao_response(mf), tmp)
+        write_gimic(mf, solve_giao_response(mf, tau_gauge), tmp)
         if nuclei:
             write_gimic_nuclear(mf, nuclei, tmp)
             os.replace(Path(tmp) / 'XDENS_NUC', outdir / 'XDENS_NUC')
@@ -390,6 +415,10 @@ def main():
     p.add_argument('--cart', action='store_true', help='Cartesian basis functions')
     p.add_argument('--nuclei', default='', help='atoms (numbers as in the xyz file, e.g. 1,4 or all) '
                    'for which to write the densities induced by the nuclear magnetic moment')
+    p.add_argument('--tau-gauge', default='dobson', choices=TAU_GAUGES,
+                   help='meta-GGA functionals: gauge-invariant kinetic energy density, '
+                   'tau - |j_p|^2/2n (dobson, default) or tau with the vector potential '
+                   'of the field (ms, Maximoff and Scuseria)')
     p.add_argument('-o', '--outdir', default='.')
     a = p.parse_args()
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.spin, cart=a.cart, verbose=4)
@@ -406,7 +435,7 @@ def main():
         nuclei = list(range(mol.natm))
     else:
         nuclei = [int(x) - 1 for x in a.nuclei.split(',') if x]
-    run(mf, a.outdir, nuclei)
+    run(mf, a.outdir, nuclei, a.tau_gauge)
     if nuclei:
         print(f'Wrote {os.path.join(a.outdir, "XDENS_NUC")} for {len(nuclei)} nuclei')
     print(f'Wrote {os.path.join(a.outdir, "MOL")} and {os.path.join(a.outdir, "XDENS")}')

@@ -86,6 +86,14 @@ for a closed shell that is not degenerate.
   orientation (UHF and UKS/B3LYP, def2-SVP): the full shielding tensors that
   GIMIC integrates agree with `pyscf.prop.nmr` UHF/UKS to 1e-4 ppm. The
   nuclear-moment densities (`--nuclei`) are closed-shell only.
+- Meta-GGA functionals, closed and open shell, with the fork
+  https://github.com/mariavd/pyscf-properties (`PYSCF_EXT_PATH`), which has
+  their response with London orbitals. `--tau-gauge dobson` (default,
+  tau - |j_p|^2/2n, coupled to the induced current density) or `ms`
+  (tau with the vector potential of the field); `run(mf, tau_gauge=...)`.
+  `check_mgga.py`: water (RKS) and NH2 (UKS), TPSS/def2-SVP, both forms: the
+  shieldings that GIMIC integrates agree with `pyscf.prop.nmr` to 2e-4 ppm.
+  No nuclear-moment densities (`--nuclei`) for meta-GGAs.
 - Spherical or Cartesian basis sets. GIMIC reads Cartesian functions, so
   spherical densities are written in the equivalent Cartesian basis.
 - Up to h functions.
