@@ -69,12 +69,23 @@ its contraction with the field direction is
 
     j / |B| ,
 
-the current in this field per unit field. In a weak field this is the
-ordinary current susceptibility contracted with the field direction, up to
-terms of order B². It is not a derivative: it changes with the field
-strength, and for a state with a current or spin current at zero field (an
-open shell) it grows as 1/|B| when the field goes to zero. Multiply by |B|,
-which GIMIC prints in atomic units and in tesla, for the current itself.
+the current in this field per unit field. It is not a derivative: it changes
+with the field strength. Multiply by |B|, which GIMIC prints in atomic units
+and in tesla, for the current itself.
+
+How it approaches linear response depends on the electronic state. For a
+state that changes smoothly with the field and has no current at zero field
+(a closed shell away from level crossings) the current is odd in the field,
+so j/|B| is the ordinary current susceptibility contracted with the field
+direction plus terms of order B². For a state with an orbital or spin current
+at zero field (an open shell) j/|B| has a term that grows as 1/|B|, and at a
+degeneracy or a change of state there is no such expansion at all. The
+second-order behaviour has been checked for closed shells only (neon, water,
+benzene).
+
+The tensor has rank one: one field gives one current vector. Nothing that
+needs the response to three independent field directions can be computed
+from it.
 
 The field is that of the file. `magnet` and `magnet_axis` can be left out; if
 given they must agree with it. The field is never reversed: a linear-response
@@ -133,30 +144,39 @@ the field-free solution:
   an open shell is started with its majority spin against the field, which
   is lowest in energy for +½ **B**·**σ**.
 
-**It uses a common gauge origin** (`--gauge`, default the origin of the
-coordinates), because released PySCF has no integrals over London orbitals at
-finite field. As for any common-origin current, the result depends on the origin and
-is not divergence free in a finite basis set: use large basis sets, compare
-two origins, and look at `calc=divj`. The format and the GIMIC code take
-London orbitals too; `xdensff.export_orbitals(mol, c, field, outdir, gauge,
-london=True)` writes the files for complex orbital coefficients from a
-program that has them.
+**By default it uses a common gauge origin** (`--gauge`, default the origin
+of the coordinates), because released PySCF has no integrals over London
+orbitals at finite field. As for any common-origin current, the result depends
+on the origin and is not divergence free in a finite basis set: use large
+basis sets, compare two origins, and look at `calc=divj`.
 
-One such program is the `pyscf.london` module on the branch `london` of
-<https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global hybrids
-with density fitting). For a converged calculation `mf` of that module,
+**With `--london` it uses London orbitals**, through the `pyscf.london` module
+of <https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global
+hybrids with density fitting), which must be installed:
 
-    xdensff.export_orbitals(mol, mf.mo_coeff[:, mf.mo_occ > 0], mf.B, outdir,
-                            mf.origin, london=True)
+    xdensff.py molecule.xyz outdir --basis def2-tzvp --field 0 0 0.01 --london
+               [--xc PBE0] [--spin on --multiplicity 3]
 
+`--spin on` is then an unrestricted calculation, Hartree–Fock or Kohn–Sham,
+with the spin quantised along the field, the multiplicity of `--multiplicity`
+and the majority spin against the field; it is written as spinors. The lowest
+orbitals are occupied. For another state (a free spin direction, occupations
+chosen with `occupy_blocks` or `follow_orbitals`) set up the calculation in
+Python and write the files with
+
+    xdensff.export_london(mf, outdir)
+
+`xdensff.export_orbitals(mol, c, field, outdir, gauge, london=True)` writes the
+files for complex orbital coefficients from any other program. This
 gives a current that does not depend on the gauge origin. With these files
 GIMIC reproduces the current computed in PySCF to 5·10⁻¹¹ au per unit field
 for benzene (RHF and GHF, 0.001 to 0.023 au, also with a tilted field and a
 moved origin) and water (PBE0/def2-TZVP), and to 4·10⁻⁹ for the OH radical
 and triplet O₂ including the spin current. For benzene the largest
 difference from GIAO linear response is 4·10⁻⁶ at 0.001 au and 3·10⁻⁴ at
-0.01 au. `calc=divj` and the tropicity split have not been run with London
-files.
+0.01 au. `calc=divj` and the tropicity split have not been run with the
+files of `pyscf.london`; they have been run with the London files of the
+Turbomole converter (below).
 
 The functionals used here do not depend on the current density. That is
 enough for LDA and GGA; meta-GGAs need a gauge-invariant kinetic energy
@@ -225,8 +245,10 @@ linear-response density to 0.5 %.
   tensor, hyperfine couplings) need the tensor for three directions or are
   derivatives with respect to the field: refused.
 - `openshell`, `nucleus`, `calc=edens`, `diamag=off`, `paramag=off`,
-  `GIAO=on`, `spherical=on` and `magnet_axis=X` are refused. The spin of an
+  `GIAO=on`, `spherical=on`, `magnet_axis=X`, an explicit `magnet=[0,0,0]`
+  and `xdens2c` or `xdens4c` in the same input are refused. The spin of an
   open shell is in the matrices P^x, P^y, P^z.
+- A dry run reads the header of the file for the direction of the field.
 - The electron count tr(P^0 S) is checked for a common gauge origin only; for
   London orbitals it would need their overlap matrix.
 - Non-relativistic. No offload: the current is computed on the CPU.
@@ -240,7 +262,12 @@ linear-response density to 0.5 %.
   from the orbitals themselves with explicit complex phases, for a common
   gauge origin and for London orbitals, with and without spin matrices (to
   10⁻⁸); a calculation in a field of 0.001 au against coupled linear
-  response, at points and integrated through a plane; refusals and bad files.
+  response, at points and integrated through a plane; the difference from
+  linear response at 0.010 and 0.005 au, whose ratio must be that of an
+  error of second order (3.2 to 4.8; found 3.98); a London file with the
+  gauge origin of its header moved by (2.3, −1.7, 0.8) bohr, which must give
+  the same orbital, spin, total and integrated current, with a common-origin
+  file as the control; a dry run; refusals and bad files.
   The London case uses the coefficients of a common-origin calculation read
   as London coefficients: it tests the evaluation, it is not a physical
   state.

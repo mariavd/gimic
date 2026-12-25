@@ -14,6 +14,10 @@ see there for what each directory holds.
   * Weak field: the current of a self-consistent calculation in the field
     against that of coupled linear response (XDENS_2C), at points and
     integrated through a plane. The two differ by terms of order B^2.
+  * The difference from linear response at 0.010 and 0.005 au falls with the
+    square of the field (a closed shell: no current at zero field).
+  * London orbitals: moving the gauge origin in the header changes nothing,
+    at points and integrated; with a common origin it changes the current.
   * The field is that of the file: a magnet keyword that agrees is accepted,
     one that does not stops the run.
   * Unsupported inputs and bad files stop the run.
@@ -40,6 +44,9 @@ TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
 # weak field, |B| = 0.001 au: the terms of order B^2 are 5e-7 au at these points
 TOL_WEAK = 2e-6
 TOL_WEAK_INTEGRAL = 1e-7
+# halving the field divides an error of second order by 4
+RATIO_LOW, RATIO_HIGH = 3.2, 4.8
+SHIFT = (2.3, -1.7, 0.8)      # bohr
 
 INPUT = """calc={calc}
 title="finite-field current"
@@ -210,6 +217,23 @@ def check_weak_field(args):
         print('weak field ({0:g} au): j/|B| within {1:.1e} au of linear response (largest {2:.2f}), '
               'integrated current {3:.6f} against {4:.6f} au'.format(b, worst, size, have, want))
 
+    # order of convergence: j(b)/b - j(1) = b^2 j(3) + ... for this closed shell
+    err = {}
+    for case in ('weak-010', 'weak-005'):
+        other = reference(case)
+        if other['reference']['points_bohr'] != pts or \
+                max(abs(x / other['field_strength_au'] - u) for x, u in zip(other['field_au'], unit)) > 1e-12:
+            fail(case + ': not the points and field direction of the weak-field case')
+        got = current(args, case, pts, case_files(case))[1]
+        err[case] = max(abs(g - r) for v, w in zip(got, lin) for g, r in zip(v, w))
+    ratio = err['weak-010'] / err['weak-005']
+    if not (RATIO_LOW < ratio < RATIO_HIGH and err['weak-005'] > 1e-7):
+        fail('difference from linear response: {0:.3e} at 0.010 au, {1:.3e} at 0.005 au, ratio {2:.2f}, '
+             'not that of an error of second order'.format(err['weak-010'], err['weak-005'], ratio))
+    if args.verbose:
+        print('difference from linear response {0:.2e} (0.010 au), {1:.2e} (0.005 au): ratio {2:.2f}'
+              .format(err['weak-010'], err['weak-005'], ratio))
+
     # the field is that of the file
     for name, more in (('reversed', 'magnet=[{0:.15f}, {1:.15f}, {2:.15f}]'.format(*[-x for x in unit])),
                        ('other', 'magnet=[0.0, 0.0, 1.0]'), ('axis', 'magnet_axis=z')):
@@ -221,6 +245,60 @@ def check_weak_field(args):
         fail('xdensff with magnet_axis=X: not refused\n' + text[-1500:])
 
 
+def moved_origin(case):
+    """the files of the case with the gauge origin of the header moved"""
+    with open(os.path.join(HERE, case, 'XDENS_FF')) as f:
+        lines = f.read().split('\n')
+    origin = [float(x) + d for x, d in zip(lines[3].split(), SHIFT)]
+    lines[3] = '{0!r} {1!r} {2!r}'.format(*origin)
+    return dict(case_files(case), XDENS_FF=('text', '\n'.join(lines)))
+
+
+def check_origin(args):
+    info = reference('h2o-london')
+    pts = info['reference']['points_bohr']
+    for part in ('total', 'orbital', 'spin'):
+        more = 'xdensff_current=' + part
+        ref = current(args, 'origin-ref-' + part, pts, case_files('h2o-london'), more=more)[1]
+        got = current(args, 'origin-moved-' + part, pts, moved_origin('h2o-london'), more=more)[1]
+        worst = largest_difference('London orbitals, moved gauge origin, ' + part, got, ref, TOL_POINT)
+    both = []
+    for name, files in (('origin-ref-integral', case_files('h2o-london')),
+                        ('origin-moved-integral', moved_origin('h2o-london'))):
+        rc, text, _ = run(args, name, pts, files, calc='integral', grid=PLANE)
+        if rc != 0:
+            fail('{0}: gimic returned {1}\n{2}'.format(name, rc, text[-1500:]))
+        both.append(integrated(text, name))
+    if not abs(both[0] - both[1]) <= 1e-9 or abs(both[0]) < 1e-5:
+        fail('London orbitals: integrated current {0} and {1} with a moved gauge origin'.format(*both))
+    # control: with a common origin the same change of the header changes the current
+    info = reference('h2o-cation')
+    pts = info['reference']['points_bohr']
+    more = 'xdensff_current=orbital'
+    ref = current(args, 'origin-common-ref', pts, case_files('h2o-cation'), more=more)[1]
+    got = current(args, 'origin-common-moved', pts, moved_origin('h2o-cation'), more=more)[1]
+    change = max(abs(g - r) for v, w in zip(got, ref) for g, r in zip(v, w))
+    if not change > 1e-3:
+        fail('common gauge origin: moving it changes the current by {0} only, the test is void'.format(change))
+    if args.verbose:
+        print('moved gauge origin: London orbitals unchanged ({0:.1e} au, integral {1:.8f}), '
+              'common origin changes by {2:.2f}'.format(worst, both[0], change))
+
+
+def check_dry_run(args):
+    """the direction of the field comes from the file in a dry run too"""
+    info = reference('weak')
+    pts = info['reference']['points_bohr'][:2]
+    for name, files, message in (
+            ('dryrun', case_files('weak'), 'direction of the field of the density file'),
+            ('dryrun-nofile', {'MOL': case_files('weak')['MOL']}, 'xdensff: cannot open')):
+        rc, text, _ = run(args, name, pts, files, more='dryrun=on')
+        if (rc == 0) != (name == 'dryrun') or message not in text or 'Magnetic field is zero' in text:
+            fail('{0}: gimic returned {1}\n{2}'.format(name, rc, text[-1500:]))
+    if args.verbose:
+        print('dry run: field direction read from the header')
+
+
 def check_refusals(args):
     prop = 'Essential {\n prop=on\n}\n'
     pts = [[0.1, 0.2, 0.3]]
@@ -228,6 +306,8 @@ def check_refusals(args):
             ('giao', 'GIAO=on', {'extra': '    GIAO=on\n'}),
             ('spherical', 'spherical=on', {'extra': '    spherical=on\n'}),
             ('diamag', 'diamag=off', {'extra': '    diamag=off\n'}),
+            ('paramag', 'diamag=off or paramag=off', {'extra': '    paramag=off\n'}),
+            ('zero-magnet', 'magnet=[0,0,0]', {'more': 'magnet=[0.0, 0.0, 0.0]'}),
             ('openshell', 'openshell=on', {'more': 'openshell=true'}),
             ('nucleus', 'nucleus', {'more': 'nucleus=1'}),
             ('xdens4c', 'xdens4c', {'more': 'xdens4c="XDENS4C"'}),
@@ -281,6 +361,8 @@ def main():
     for case in CASES:
         check_points(args, case)
     check_weak_field(args)
+    check_origin(args)
+    check_dry_run(args)
     check_refusals(args)
     print('passed')
 

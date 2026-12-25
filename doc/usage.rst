@@ -156,8 +156,17 @@ instead of ``xdens``, without ``magnet`` and ``GIAO``; see :doc:`input`.
   value 2<S>, which is antiparallel to the field in the ground state.
 
 Before it writes anything, the script checks that the orbitals are orthonormal
-in the basis of London orbitals. ``--force`` overrides the refusals, but not
-this check.
+in the basis of London orbitals. This shows that geometry, basis set, field
+and the order of the basis functions are those of the spinors. It does not
+show that the calculation is one whose current GIMIC can compute, and it does
+not check the number of electrons: a spinor with two occupation numbers in
+``$spinor shells`` is refused for that reason.
+
+``--force`` is for diagnosis only. It overrides two refusals, effective core
+potentials and a calculation that did not finish. It does not override the
+others: a relativistic Hamiltonian (``$rx2c``, ``$rbss``, ``$rdkh``,
+``$dkhorder``), symmetry other than c1, an unknown order of the basis
+functions, or spinors that are not orthonormal.
 
 
 Running LSDalton

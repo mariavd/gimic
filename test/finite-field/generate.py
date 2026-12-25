@@ -12,6 +12,9 @@ h2o-london   the orbitals of a cation calculation, read as coefficients of
              London orbitals. Not a physical state (PySCF has no London
              integrals at finite field): it tests the evaluation in GIMIC
              against the explicit complex phases of the exporter
+weak-010, weak-005
+             the same as weak in fields of 0.010 and 0.005 au: the difference
+             from linear response must fall with the square of the field
 weak         water, GHF in a weak field, and
 weak-linear  the coupled linear response of the same molecule with the same
              gauge origin, as an XDENS_2C file
@@ -49,6 +52,8 @@ def main():
                         london=True, info={'producer': 'test: orbitals of a common-origin calculation read as '
                                                        'London coefficients, not a physical state'})
     xff.export(xff.field_scf(mol, WEAK, GAUGE, spin=True), 'weak')
+    for name, scale in (('weak-010', 10.0), ('weak-005', 5.0)):
+        xff.export(xff.field_scf(mol, scale * WEAK, GAUGE, spin=True), name)
     ref = scf.GHF(mol)
     ref.conv_tol, ref.conv_tol_grad = 1e-12, 1e-9
     ref.kernel()

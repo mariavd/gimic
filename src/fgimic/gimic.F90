@@ -425,6 +425,12 @@ contains
             call finite_field_error('magnet_axis=X (the field is that of &
                 &the density file)')
         end if
+        ! a zero vector is otherwise taken as "no magnet keyword"
+        if (keyword_is_set(input, 'magnet') .and. &
+            .not.sum(settings%magnet**2) > 0.d0) then
+            call finite_field_error('magnet=[0,0,0] (leave magnet out, the &
+                &field is that of the density file)')
+        end if
         select case (settings%xdensff_current)
         case ('total', 'orbital', 'spin')
         case default
@@ -666,6 +672,12 @@ contains
         ! before the current density is computed, and in a dry run
         if (settings%prop .and. settings%calc(1:5) == 'cdens') then
             call check_property_files(grid, mol)
+        end if
+
+        ! xdensff in a dry run: the density was not read, the direction of
+        ! the field is still that of its file
+        if (settings%dryrun .and. settings%finite_field) then
+            call read_densff_field(settings%xdensff)
         end if
 
         ! the electron density needs no magnetic field

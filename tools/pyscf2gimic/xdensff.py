@@ -16,17 +16,26 @@ enters the one-electron Hamiltonian as
     ... + 1/2 B.sigma                      (--spin on)
 
 Released PySCF has no integrals over London orbitals at finite field, so
-this script uses a common gauge origin: the current depends on G and is not
-divergence free in a finite basis. Use large basis sets and check both. The
-format and GIMIC also take densities in London orbitals (see
-export_orbitals), from programs that have them. One is the pyscf.london
-module on the branch "london" of https://github.com/mariavd/pyscf: for a
-converged calculation mf of that module,
+by default this script uses a common gauge origin: the current depends on G
+and is not divergence free in a finite basis. Use large basis sets and check
+both.
 
-    export_orbitals(mol, mf.mo_coeff[:, mf.mo_occ > 0], mf.B, outdir,
-                    mf.origin, london=True)
+--london    London orbitals chi exp(-i/2 [B x (R - G)].r) instead. Needs the
+            pyscf.london module of https://github.com/mariavd/pyscf (density
+            fitted Coulomb and exchange). The current does not depend on the
+            gauge origin. With --spin on the calculation is unrestricted
+            (Hartree-Fock or Kohn-Sham) with the spin quantised along the
+            field and the multiplicity of --multiplicity, majority spin
+            against the field; it is written as spinors.
 
-writes files whose current does not depend on the gauge origin.
+Other states of pyscf.london (generalised calculations with a free spin
+direction, occupations chosen with occupy_blocks or follow_orbitals) are
+exported from Python: for a converged calculation mf of that module,
+
+    export_london(mf, outdir)
+
+and for orbitals of any other program in London or common-origin form,
+export_orbitals.
 
 --spin off  complex restricted Hartree-Fock or Kohn-Sham (LDA, GGA and their
             hybrids; these functionals do not depend on the current). Closed
@@ -39,13 +48,15 @@ writes files whose current does not depend on the gauge origin.
 Command line:
     xdensff.py molecule.xyz outdir --basis aug-cc-pvtz --field 0 0 0.01
                [--tesla] [--gauge X Y Z] [--xc PBE] [--grid LEVEL]
-               [--spin on] [--charge Q] [--multiplicity M]
+               [--spin on] [--charge Q] [--multiplicity M] [--london]
 
 The field is in atomic units (1 au = 235051.757 T) unless --tesla is given.
 
 From Python:
     mf = xdensff.field_scf(mol, field=(0, 0, 0.01), gauge=(0, 0, 0))
     xdensff.export(mf, 'outdir')
+    mf = xdensff.london_scf(mol, field=(0, 0, 0.01))      # London orbitals
+    xdensff.export_london(mf, 'outdir')
 """
 import argparse
 import importlib.util
@@ -360,6 +371,66 @@ def export(mf, outdir='.'):
     return export_orbitals(mf.mol, c, mf.xdensff_field, outdir, mf.xdensff_gauge, False, info=info)
 
 
+def london_scf(mol, field, gauge=(0, 0, 0), spin=False, xc=None, grid=5, conv_tol=1e-13, conv_tol_grad=None,
+               verbose=None):
+    """Self-consistent calculation in the uniform field (atomic units) with
+    London orbitals, with the pyscf.london module of
+    https://github.com/mariavd/pyscf. spin=False: closed shells, no spin
+    Zeeman term. spin=True: unrestricted with the spin Zeeman term, the spin
+    quantised along the field, mol.spin unpaired electrons against it. The
+    lowest orbitals are occupied; set up the calculation yourself and use
+    export_london() for any other state. Returns the converged object."""
+    try:
+        from pyscf import london
+    except ImportError:
+        raise ImportError('xdensff: --london needs the pyscf.london module of https://github.com/mariavd/pyscf; '
+                          'released PySCF does not have it') from None
+    field = np.asarray(field, dtype=float)
+    if field.shape != (3,) or not np.linalg.norm(field) > 0:
+        raise ValueError('xdensff: the field must be a non-zero vector')
+    if conv_tol_grad is None:
+        conv_tol_grad = min(1e-9, 1e-7 * float(np.linalg.norm(field)))
+    if not spin and mol.spin != 0:
+        raise NotImplementedError('xdensff: open shells need the spin Zeeman term (--spin on)')
+    if xc is None:
+        mf = (london.UHF if spin else london.RHF)(mol, field, origin=gauge)
+    else:
+        mf = (london.UKS if spin else london.RKS)(mol, field, xc=xc, origin=gauge)
+        mf.grids.level = grid
+    mf.conv_tol, mf.conv_tol_grad = conv_tol, conv_tol_grad
+    mf.max_cycle = 200
+    if verbose is not None:
+        mf.verbose = verbose
+    mf.kernel()
+    if not mf.converged:
+        raise RuntimeError('xdensff: the SCF in the field did not converge')
+    return mf
+
+
+def export_london(mf, outdir='.'):
+    """Files for a converged calculation of the pyscf.london module (RHF,
+    RKS, UHF, UKS, GHF, GKS). Unrestricted calculations are written as
+    spinors. Returns the dict written to xdensff.json."""
+    if not hasattr(mf, 'B') or not hasattr(mf, 'origin'):
+        raise ValueError('xdensff: export_london() takes a calculation of pyscf.london')
+    if not mf.converged:
+        raise RuntimeError('xdensff: the SCF did not converge')
+    kind = type(mf).__name__
+    xc = getattr(mf, 'xc', None)
+    info = {'producer': 'pyscf.london, London orbitals', 'method': kind if xc is None else '%s %s' % (kind, xc),
+            'spin_zeeman': kind[0] != 'R',
+            'checks': {'scf_energy': float(mf.e_tot), 'scf_conv_tol_grad': float(mf.conv_tol_grad)}}
+    if xc is not None:
+        info['xc_grid_level'] = mf.grids.level
+    two = mf
+    if kind[0] == 'U':
+        two = mf.to_gks() if xc is not None else mf.to_ghf()
+        info['nelec_against_and_along_field'] = [int(round(float(o.sum()))) for o in mf.mo_occ]
+    occ = np.asarray(two.mo_occ)
+    return export_orbitals(mf.mol, two.mo_coeff[:, occ > 0], mf.B, outdir, mf.origin, True, occ=occ[occ > 0],
+                           info=info)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('xyz', help='geometry in angstrom')
@@ -374,19 +445,23 @@ def main():
                     help='on: spin Zeeman term and spin current (generalised Hartree-Fock)')
     ap.add_argument('--xc', default=None, help='Kohn-Sham functional (LDA, GGA, hybrids) instead of Hartree-Fock')
     ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
+    ap.add_argument('--london', action='store_true',
+                    help='London orbitals (needs pyscf.london); --spin on is then unrestricted, also with --xc')
     ap.add_argument('--charge', type=int, default=0)
     ap.add_argument('--multiplicity', type=int, default=1)
     a = ap.parse_args()
     from pyscf import gto
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.multiplicity - 1, unit='Angstrom')
     field = np.array(a.field) / (AU_TESLA if a.tesla else 1.0)
-    mf = field_scf(mol, field, a.gauge, spin=(a.spin == 'on'), xc=a.xc, grid=a.grid)
-    info = export(mf, a.outdir)
+    if a.london:
+        info = export_london(london_scf(mol, field, a.gauge, spin=(a.spin == 'on'), xc=a.xc, grid=a.grid), a.outdir)
+    else:
+        info = export(field_scf(mol, field, a.gauge, spin=(a.spin == 'on'), xc=a.xc, grid=a.grid), a.outdir)
     c = info['checks']
-    print('EXPERIMENTAL finite-field export (%s, common gauge origin).' % info['method'])
+    print('EXPERIMENTAL finite-field export (%s, %s).' % (info['method'], info['gauge']))
     print('|B| = %.6g au = %.6g T' % (info['field_strength_au'], info['field_strength_tesla']))
-    print('E = %.10f Eh (zero field %.10f), format check %.1e au'
-          % (c['scf_energy'], c['scf_energy_zero_field'], c['format_vs_orbitals_max_error']))
+    zero = ' (zero field %.10f)' % c['scf_energy_zero_field'] if 'scf_energy_zero_field' in c else ''
+    print('E = %.10f Eh%s, format check %.1e au' % (c['scf_energy'], zero, c['format_vs_orbitals_max_error']))
 
 
 if __name__ == '__main__':
