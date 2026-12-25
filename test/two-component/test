@@ -222,6 +222,7 @@ def check_refusals(args):
             ('openshell', 'openshell=on', {'more': 'openshell=true'}),
             ('nucleus', 'nucleus', {'more': 'nucleus=1'}),
             ('xdens4c', 'xdens4c', {'more': 'xdens4c="XDENS4C"'}),
+            ('velocity', 'Essential.velocity', {'sections': 'Essential {\n velocity=on\n}\n'}),
             ('g', 'Properties.rotational_g', {'sections': prop.format('rotational_g')}),
             ('nsr', 'Properties.rotational_g and spin_rotation', {'sections': prop.format('spin_rotation')})):
         rc, text, _ = run(args, 'refuse-' + name, pts, case_files('hof-4c'), **kw)

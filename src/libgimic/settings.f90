@@ -73,6 +73,9 @@ module settings_module
         real(DP) :: divj_step=1.d-3
         ! with calc=divj: also curl J and the Q criterion, see divj_class
         logical :: vorticity=.false.
+        ! electron velocity J/rho with calc=cdens, see velocity_class
+        logical :: velocity=.false.
+        real(DP) :: velocity_cutoff=1.d-4  ! density below which v is zero
         ! stop if tr(D S) is not a whole number (Advanced.check_electrons)
         logical :: check_electrons=.true.
         ! .vti files as text instead of binary (Advanced.vti_format=ascii)

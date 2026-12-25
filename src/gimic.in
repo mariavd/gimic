@@ -114,6 +114,7 @@ def parse_keywords(args):
     adv.add_kw('paramag', 'BOOL', (True,))
     adv.add_kw('lip_order', 'INT', (3,))
     adv.add_kw('divj_step', 'DBL', (1.0e-3,))
+    adv.add_kw('velocity_cutoff', 'DBL', (1.0e-4,))
     adv.add_kw('vti_format', 'STR', ('binary',))
     adv.add_kw('vtu_format', 'STR', ('binary',))
     adv.add_kw('check_electrons', 'BOOL', (True,))
@@ -124,6 +125,7 @@ def parse_keywords(args):
     ess.add_kw('prop', 'BOOL', (False,))
     ess.add_kw('tropicity', 'BOOL', (False,))
     ess.add_kw('vorticity', 'BOOL', (False,))
+    ess.add_kw('velocity', 'BOOL', (False,))
 
     # with Essential.prop=on: shieldings and magnetizability on a grid read
     # from a file (gimic-prepare --mode shielding)

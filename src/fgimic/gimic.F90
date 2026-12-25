@@ -22,6 +22,7 @@ program gimic
     use jfield_class
     use divj_class
     use edens_class
+    use velocity_class
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -121,6 +122,7 @@ contains
         call getkw(input, 'Advanced.screening', settings%use_screening)
         call getkw(input, 'Advanced.screening_thrs', settings%screen_thrs)
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
+        call getkw(input, 'Advanced.velocity_cutoff', settings%velocity_cutoff)
         call getkw(input, 'Advanced.check_electrons', settings%check_electrons)
         settings%vti_ascii = read_format('vti_format')
         settings%vtu_ascii = read_format('vtu_format')
@@ -225,6 +227,22 @@ contains
         if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
             call msg_warn('vorticity=on needs calc=divj, ignored')
             settings%vorticity=.false.
+        end if
+        call getkw(input, 'Essential.velocity', settings%velocity)
+        if (settings%velocity .and. settings%calc(1:5) /= 'cdens') then
+            call msg_warn('velocity=on needs calc=cdens, ignored')
+            settings%velocity=.false.
+        end if
+        if (settings%velocity .and. settings%four_c) then
+            call four_c_error('Essential.velocity')
+        end if
+        if (settings%velocity .and. settings%two_c) then
+            ! not tested with the two-component current
+            call two_c_error('Essential.velocity')
+        end if
+        if (settings%velocity .and. settings%finite_field) then
+            call finite_field_error('Essential.velocity=on (the velocity is &
+                &defined per unit field)')
         end if
         call getkw(input, 'Tropicity.max_step', settings%trop_step)
         call getkw(input, 'Tropicity.accuracy', settings%trop_accuracy)
@@ -728,6 +746,7 @@ contains
         type(dens_t) :: xdens
         type(molecule_t) :: mol
         type(cao2sao_t) :: c2s
+        type(velocity_t) :: vel
         logical :: have_dens
         call msg_out('Calculating current density')
         call msg_out('*****************************************')
@@ -760,6 +779,12 @@ contains
         call calc_jvectors(jf, mol, xdens)
         call jvector_plots(jf)
         if (settings%tropicity) call tropicity_plots(jf, mol, xdens)
+        if (settings%velocity) then
+            call new_velocity(vel, grid, magnet)
+            call calc_velocity(vel, mol, xdens)
+            call velocity_plots(vel)
+            call del_velocity(vel)
+        end if
 
         if (settings%is_uhf) then
             call calc_jvectors(jf, mol, xdens, 'alpha')

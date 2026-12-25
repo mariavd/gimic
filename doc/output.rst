@@ -29,6 +29,14 @@ closed-shell calculation:
 * ``jmod.txt``: contains a grid point and the modulus of the current density vector function, x,y,z, f_mod(x,y,z)
 * ``jmod.vti``: contains the signed modulus of the current density vector function 
 
+With ``velocity=on`` (Essential section), see :doc:`input`:
+
+* ``velocity.txt``: one line per grid point: x,y,z in bohr, the electron velocity v_x, v_y, v_z in m/s per tesla, the local angular velocity about the magnetic field in units of the Larmor frequency, and the electron density in electrons per bohr³
+* ``velocity.vti``: the velocity vector (array ``vectors``, m/s per tesla), written for evenly spaced grids
+* ``velocity_rotation.vti``: the local angular velocity about the magnetic field in units of the Larmor frequency (1 in a closed-shell atom)
+* ``velocity_edens.vti``: the electron density on the same grid, for thresholds and isosurfaces in ParaView
+* ``velocity.vtu``, ``velocity_rotation.vtu``, ``velocity_edens.vtu``: the same on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
+
 divergence calculation (``calc=divj``):
 
 * ``divj.txt``: one line per grid point, in the order of the grid points: x,y,z in bohr and the divergence of the current density in atomic units

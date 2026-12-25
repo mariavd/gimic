@@ -11,6 +11,7 @@ add_executable(gimic.bin
     jfield.f90
     divj.f90
     edens.f90
+    velocity.f90
     )
 target_link_libraries(gimic.bin gimic2)
 
