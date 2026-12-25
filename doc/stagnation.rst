@@ -28,7 +28,7 @@ with :math:`\mathbf{e}_1`, :math:`\mathbf{e}_2` and **b** an orthonormal
 frame. On these lines the current is parallel to the field. They are the
 centres of the vortices and the saddle points of the current pattern in every
 plane normal to the field, followed from plane to plane, and are known as the
-pseudo-stagnation graph (Monaco and Zanasi).
+pseudo-stagnation graph [Monaco2019]_.
 
 The stagnation graph proper, **J** = 0, is the part of these lines on which
 the component along the field, :math:`J_\parallel = \mathbf{J}\cdot\mathbf{b}`,
@@ -150,3 +150,7 @@ Things to know
   same lines, at positions that differ by 0.1 to 0.15 bohr where they were
   measured.
 * Only uniform fields: with ``nucleus`` the calculation stops.
+
+.. [Monaco2019] G. Monaco and R. Zanasi, Magnetically Induced Current Density
+   Spatial Domains, J. Phys. Chem. A 123 (2019) 1558-1569,
+   doi:10.1021/acs.jpca.8b10836.
