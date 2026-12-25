@@ -670,4 +670,10 @@ NH2 radical, Dirac–Coulomb HF, RMB with London orbitals, PySCF 2.15.1,
   a common origin, which equals ∫ r × J_u, depends on the origin in a
   finite basis (by 5e-3 for a 7 bohr shift in STO-3G) and is not what the
   file holds.
-- No comparison with another program yet (planned: ReSpect).
+- Compared with ReSpect 5.2 (NH2, uncontracted cc-pVDZ, 25 December 2026):
+  energies 3e-10 Eh, g with a common origin 4e-8, hyperfine tensors
+  1e-5 MHz, orbital shieldings 5e-5 ppm (N). g with London orbitals differs
+  by 5e-5, the same for all components; for hydrogen-like ions the value
+  here is the exact one to 1e-9, while ReSpect's London g of a hydrogen atom
+  is 2.8e-5 below it. ReSpect multiplies g and A by g_e/2; here the Dirac
+  value 2 is used.
