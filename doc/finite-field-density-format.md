@@ -178,9 +178,21 @@ difference from GIAO linear response is 4·10⁻⁶ at 0.001 au and 3·10⁻⁴ 
 files of `pyscf.london`; they have been run with the London files of the
 Turbomole converter (below).
 
-The functionals used here do not depend on the current density. That is
-enough for LDA and GGA; meta-GGAs need a gauge-invariant kinetic energy
-density and are refused.
+`export_london` accepts the six classes of `pyscf.london` (RHF, RKS, UHF, UKS,
+GHF, GKS) and nothing wrapped around them, such as a calculation with
+smearing. It refuses occupation numbers that do not add up to the electrons
+of the molecule (for UHF and UKS, of each spin channel) and orbitals that are
+not orthonormal in the overlap of the field the object has now, which is what
+happens when `mf.B` or `mf.origin` is changed without a new `kernel()`. These
+checks do not show that the state is the intended one or the lowest.
+
+Which functionals run with London orbitals is decided by the installed
+`pyscf.london`, not by this tool. With a common gauge origin LDA, GGA and
+their hybrids are accepted and meta-GGAs refused. With London orbitals
+`pyscf.london` also runs meta-GGAs since it has the current-dependent kinetic
+energy density τ − |j_p|²/2ρ; range-separated hybrids, non-local correlation
+and functionals of the Laplacian are refused there. `xdensff.json` records the
+PySCF version but not the revision of the fork.
 
 GIMIC divides the current by |B|, so an error of the density matrix is
 divided by it too. The SCF is converged to a gradient of 10⁻⁷ |B| (at most
@@ -249,8 +261,12 @@ linear-response density to 0.5 %.
   and `xdens2c` or `xdens4c` in the same input are refused. The spin of an
   open shell is in the matrices P^x, P^y, P^z.
 - A dry run reads the header of the file for the direction of the field.
-- The electron count tr(P^0 S) is checked for a common gauge origin only; for
-  London orbitals it would need their overlap matrix.
+- GIMIC checks the electron count tr(P^0 S) for a common gauge origin only;
+  for London orbitals it would need their overlap matrix. `export_london`
+  checks it before the files are written and records it, with the integrated
+  spin, in `xdensff.json` (`electrons_integrated`, `spin_expectation_2S`).
+  `export_orbitals` with `london=True` writes them only when the overlap
+  matrix is passed as `ovlp`.
 - Non-relativistic. No offload: the current is computed on the CPU.
 - The geometry and the orientation of the molecule in the field are those of
   the calculation. In strong fields both matter, and so does the choice of
