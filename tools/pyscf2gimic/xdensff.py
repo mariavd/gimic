@@ -271,12 +271,15 @@ class _Basis:
         self.mol = mol
 
 
-def export_orbitals(mol, c, field, outdir='.', gauge=(0, 0, 0), london=False, occ=None, info=None):
+def export_orbitals(mol, c, field, outdir='.', gauge=(0, 0, 0), london=False, occ=None, info=None, ovlp=None):
     """Files for occupied orbitals with the coefficients c in the AO basis of
     mol (PySCF order): shape (n_ao, n_orb) for doubly occupied spatial
     orbitals or (2 n_ao, n_orb) for spinors, basis (alpha, beta) x AO.
     london=True: the coefficients are those of the London orbitals
-    chi exp(-i/2 [B x (R - G)].r). Returns the dict written to xdensff.json."""
+    chi exp(-i/2 [B x (R - G)].r). ovlp: the overlap matrix of the spatial
+    basis functions the coefficients refer to; with London orbitals it depends
+    on the field, and without it the integrated spin is not written. Returns
+    the dict written to xdensff.json."""
     import pyscf
     field = np.asarray(field, dtype=float)
     gauge = np.asarray(gauge, dtype=float)
@@ -333,9 +336,15 @@ def export_orbitals(mol, c, field, outdir='.', gauge=(0, 0, 0), london=False, oc
             'j': j_ref.tolist(), 'j_orbital': j_orb.tolist(), 'j_spin': j_spin.tolist(),
             'density': dens.tolist(), 'spin_density': sdens.tolist()},
     }
-    if spinor:
-        s = mol.intor('int1e_ovlp')
-        out['checks']['spin_expectation_2S'] = [float(np.einsum('mn,nm', m, s).real) for m in p_ao[1:]]
+    if ovlp is None and not london:
+        ovlp = mol.intor('int1e_ovlp')
+    if ovlp is not None:
+        ovlp = np.asarray(ovlp)
+        if ovlp.shape != (n, n):
+            raise ValueError('xdensff: the overlap matrix must be that of the %d spatial basis functions' % n)
+        out['checks']['electrons_integrated'] = float(np.einsum('mn,nm', p_ao[0], ovlp).real)
+        if spinor:
+            out['checks']['spin_expectation_2S'] = [float(np.einsum('mn,nm', m, ovlp).real) for m in p_ao[1:]]
     if info:
         out.update({k: v for k, v in info.items() if k != 'checks'})
         out['checks'].update(info.get('checks', {}))
@@ -371,6 +380,60 @@ def export(mf, outdir='.'):
     return export_orbitals(mf.mol, c, mf.xdensff_field, outdir, mf.xdensff_gauge, False, info=info)
 
 
+ELECTRON_TOL = 1e-8
+
+
+def _field_and_origin(field, gauge):
+    """Both as real vectors of three finite numbers; the field not zero."""
+    out = []
+    for name, v in (('field', field), ('gauge origin', gauge)):
+        if np.iscomplexobj(v):
+            raise ValueError('xdensff: the %s must be real' % name)
+        v = np.array(v, dtype=float)
+        if v.shape != (3,) or not np.all(np.isfinite(v)):
+            raise ValueError('xdensff: the %s must be three finite numbers' % name)
+        out.append(v)
+    if not np.linalg.norm(out[0]) > 0:
+        raise ValueError('xdensff: the field must be a non-zero vector')
+    return out
+
+
+def _london_kind(mf):
+    """'R', 'U' or 'G' for the calculations of pyscf.london, by class and not
+    by name: a wrapped object (smearing, solvent, ...) has other occupation
+    numbers or another Hamiltonian than this function knows about."""
+    from pyscf import london
+    names = (('R', ('RHF', 'RKS')), ('U', ('UHF', 'UKS')), ('G', ('GHF', 'GKS')))
+    for kind, group in names:
+        if type(mf) in [getattr(london, x) for x in group if hasattr(london, x)]:
+            return kind
+    raise ValueError('xdensff: export_london() takes an RHF, RKS, UHF, UKS, GHF or GKS calculation of pyscf.london, '
+                     'not %s.%s; write other orbitals with export_orbitals()'
+                     % (type(mf).__module__, type(mf).__name__))
+
+
+def _check_occupations(mf, kind):
+    """The occupation numbers of the converged object against the number of
+    electrons of the molecule, before any of them is left out."""
+    n = mf.mol.nao
+    shape = {'R': (n,), 'U': (2, n), 'G': (2 * n,)}[kind]
+    occ, c = np.asarray(mf.mo_occ), np.asarray(mf.mo_coeff)
+    if occ.shape[:-1] != shape[:-1] or c.shape != shape[:-1] + (shape[-1], occ.shape[-1]):
+        raise ValueError('xdensff: orbitals of shape %s and occupations of shape %s do not belong to this method'
+                         % (c.shape, occ.shape))
+    full = 2 if kind == 'R' else 1
+    if np.iscomplexobj(occ) or not np.all(np.isfinite(occ)) or occ.min() < 0 or occ.max() > full:
+        raise ValueError('xdensff: the occupation numbers must be real, between 0 and %d' % full)
+    if abs(occ.sum() - mf.mol.nelectron) > ELECTRON_TOL:
+        raise ValueError('xdensff: the occupied orbitals hold %.10g electrons, the molecule has %d'
+                         % (occ.sum(), mf.mol.nelectron))
+    if kind == 'U':
+        got = occ.sum(axis=1)
+        if np.abs(got - np.asarray(mf.nelec)).max() > ELECTRON_TOL:
+            raise ValueError('xdensff: %.10g and %.10g electrons in the two spin channels, the calculation was set '
+                             'up for %d and %d' % (got[0], got[1], mf.nelec[0], mf.nelec[1]))
+
+
 def london_scf(mol, field, gauge=(0, 0, 0), spin=False, xc=None, grid=5, conv_tol=1e-13, conv_tol_grad=None,
                verbose=None):
     """Self-consistent calculation in the uniform field (atomic units) with
@@ -385,9 +448,7 @@ def london_scf(mol, field, gauge=(0, 0, 0), spin=False, xc=None, grid=5, conv_to
     except ImportError:
         raise ImportError('xdensff: --london needs the pyscf.london module of https://github.com/mariavd/pyscf; '
                           'released PySCF does not have it') from None
-    field = np.asarray(field, dtype=float)
-    if field.shape != (3,) or not np.linalg.norm(field) > 0:
-        raise ValueError('xdensff: the field must be a non-zero vector')
+    field, gauge = _field_and_origin(field, gauge)
     if conv_tol_grad is None:
         conv_tol_grad = min(1e-9, 1e-7 * float(np.linalg.norm(field)))
     if not spin and mol.spin != 0:
@@ -410,25 +471,52 @@ def london_scf(mol, field, gauge=(0, 0, 0), spin=False, xc=None, grid=5, conv_to
 def export_london(mf, outdir='.'):
     """Files for a converged calculation of the pyscf.london module (RHF,
     RKS, UHF, UKS, GHF, GKS). Unrestricted calculations are written as
-    spinors. Returns the dict written to xdensff.json."""
-    if not hasattr(mf, 'B') or not hasattr(mf, 'origin'):
-        raise ValueError('xdensff: export_london() takes a calculation of pyscf.london')
-    if not mf.converged:
+    spinors. Refused: other classes, occupation numbers that do not add up to
+    the electrons of the molecule (per spin channel for UHF and UKS), and
+    orbitals that are not orthonormal in the overlap of the present field, as
+    after mf.B was changed without a new kernel(). Returns the dict written
+    to xdensff.json."""
+    try:
+        kind = _london_kind(mf)
+    except ImportError:
+        raise ImportError('xdensff: export_london() needs the pyscf.london module of '
+                          'https://github.com/mariavd/pyscf') from None
+    if not mf.converged or mf.mo_coeff is None or mf.mo_occ is None:
         raise RuntimeError('xdensff: the SCF did not converge')
-    kind = type(mf).__name__
+    field, gauge = _field_and_origin(mf.B, mf.origin)
+    _check_occupations(mf, kind)
+    name = type(mf).__name__
     xc = getattr(mf, 'xc', None)
-    info = {'producer': 'pyscf.london, London orbitals', 'method': kind if xc is None else '%s %s' % (kind, xc),
-            'spin_zeeman': kind[0] != 'R',
-            'checks': {'scf_energy': float(mf.e_tot), 'scf_conv_tol_grad': float(mf.conv_tol_grad)}}
+    tol = getattr(mf, 'conv_tol_grad', None)
+    info = {'producer': 'pyscf.london, London orbitals', 'method': name if xc is None else '%s %s' % (name, xc),
+            'spin_zeeman': kind != 'R',
+            'checks': {'scf_energy': float(mf.e_tot), 'scf_conv_tol': float(mf.conv_tol),
+                       # None: PySCF used its default, sqrt(conv_tol)
+                       'scf_conv_tol_grad': None if tol is None else float(tol)}}
     if xc is not None:
         info['xc_grid_level'] = mf.grids.level
     two = mf
-    if kind[0] == 'U':
+    if kind == 'U':
         two = mf.to_gks() if xc is not None else mf.to_ghf()
-        info['nelec_against_and_along_field'] = [int(round(float(o.sum()))) for o in mf.mo_occ]
-    occ = np.asarray(two.mo_occ)
-    return export_orbitals(mf.mol, two.mo_coeff[:, occ > 0], mf.B, outdir, mf.origin, True, occ=occ[occ > 0],
-                           info=info)
+        info['nelec_against_and_along_field'] = [float(o.sum()) for o in np.asarray(mf.mo_occ)]
+    occ = np.asarray(two.mo_occ, dtype=float)
+    c = np.asarray(two.mo_coeff)[:, occ > 0]
+    n = mf.mol.nao
+    if c.shape[0] != (n if kind == 'R' else 2 * n) or abs(occ.sum() - mf.mol.nelectron) > ELECTRON_TOL:
+        raise RuntimeError('xdensff: the conversion to spinors changed the orbitals or their occupation')
+    # overlap of the London orbitals in the field the object has now
+    s = np.asarray(mf.get_ovlp())
+    if kind == 'G':
+        s = s[:n, :n]
+    full = s if kind == 'R' else np.kron(np.eye(2), s)
+    gram = dagger(c) @ full @ c
+    err = float(abs(gram - np.eye(c.shape[1])).max())
+    if not err < 1e-6:
+        raise RuntimeError('xdensff: the occupied orbitals are not orthonormal in the overlap of the field '
+                           '(%.1e); was the field, the gauge origin or the molecule changed after the SCF?' % err)
+    info['checks']['orthonormality_in_field_max_error'] = err
+    out = export_orbitals(mf.mol, c, field, outdir, gauge, True, occ=occ[occ > 0], info=info, ovlp=s)
+    return out
 
 
 def main():
@@ -442,7 +530,8 @@ def main():
     ap.add_argument('--gauge', type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=('X', 'Y', 'Z'),
                     help='common gauge origin in bohr (default 0 0 0)')
     ap.add_argument('--spin', choices=('off', 'on'), default='off',
-                    help='on: spin Zeeman term and spin current (generalised Hartree-Fock)')
+                    help='on: spin Zeeman term and spin current (generalised Hartree-Fock; with --london '
+                         'unrestricted, the spin along the field)')
     ap.add_argument('--xc', default=None, help='Kohn-Sham functional (LDA, GGA, hybrids) instead of Hartree-Fock')
     ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
     ap.add_argument('--london', action='store_true',
@@ -450,6 +539,8 @@ def main():
     ap.add_argument('--charge', type=int, default=0)
     ap.add_argument('--multiplicity', type=int, default=1)
     a = ap.parse_args()
+    if a.multiplicity < 1:
+        ap.error('--multiplicity must be 1 (singlet), 2, 3, ...')
     from pyscf import gto
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.multiplicity - 1, unit='Angstrom')
     field = np.array(a.field) / (AU_TESLA if a.tesla else 1.0)

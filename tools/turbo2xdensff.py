@@ -169,7 +169,10 @@ def index_list(text):
         m = re.fullmatch(r'(\d+)(?:-(\d+))?', part)
         if not m:
             raise InputError('cannot read the index list %r' % text)
-        out += range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1)
+        first, last = int(m.group(1)), int(m.group(2) or m.group(1))
+        if first < 1 or last < first:
+            raise InputError('the index list %r has the range %s, which is empty or starts below 1' % (text, part))
+        out += range(first, last + 1)
     return out
 
 
@@ -247,7 +250,10 @@ def read_basis(control):
 
 def read_occupations(control):
     """{number of the spinor (from 1): occupation}"""
-    _, body, _ = need(control, 'spinor shells', 'no two-component calculation has finished here')
+    _, body, path = need(control, 'spinor shells', 'no two-component calculation has finished here')
+    with open(path, errors='replace') as f:
+        if sum(1 for line in f if re.match(r'\$spinor shells(\s|$)', line)) > 1:
+            raise InputError('%s has more than one $spinor shells group; only the first would be read' % path)
     occ = {}
     for line in body:
         line = strip_comment(line)
@@ -258,10 +264,13 @@ def read_occupations(control):
             raise InputError('$spinor shells: cannot read the line %r' % line)
         if m.group(1) != 'a':
             raise InputError('$spinor shells: irrep %s; only calculations without symmetry (c1) are read' % m.group(1))
-        denominator = float(m.group(4) or 1)
+        try:
+            numerator, denominator = float(m.group(3)), float(m.group(4) or 1)
+        except ValueError:
+            raise InputError('$spinor shells: cannot read the occupation in the line %r' % line) from None
         if denominator == 0:
             raise InputError('$spinor shells: division by zero in the line %r' % line)
-        x = float(m.group(3)) / denominator
+        x = numerator / denominator
         for k in index_list(m.group(2)):
             if k in occ:
                 raise InputError('$spinor shells: spinor %d has two occupation numbers; the number of electrons '
@@ -575,8 +584,8 @@ def main():
     ap.add_argument('directory', help='directory of the finished ridft calculation')
     ap.add_argument('outdir', help='directory for MOL, XDENS_FF and xdensff.json')
     ap.add_argument('--force', action='store_true',
-                    help='write the files also for effective core potentials, relativistic Hamiltonians and '
-                         'calculations that did not converge')
+                    help='for diagnosis only: write the files also for effective core potentials and '
+                         'calculations that did not converge (relativistic Hamiltonians are always refused)')
     a = ap.parse_args()
     try:
         out = convert(a.directory, a.outdir, a.force)
