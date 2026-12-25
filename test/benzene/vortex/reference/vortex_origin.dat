@@ -1,0 +1,11 @@
+# zero of the current density integrated along the field (calc=vortex); bohr, nA/T per bohr
+start            0.30000000      0.20000000      0.00000000
+origin           0.00000000      0.00000000      0.00000000
+distance         0.36055513
+field            0.00000000      0.00000000     -1.00000000
+type       vortex
+sense      paratropic
+residual       1.265488E-11
+at_start       7.172452E-01
+curl            -3.69296967
+divergence       0.00000000

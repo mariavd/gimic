@@ -1,0 +1,5 @@
+Thiophene, PBE0/6-31G, London orbitals, from PySCF with tools/pyscf2gimic
+(planar, C2v, the ring in the xy plane with S at the origin and the C2 axis
+along y; atoms: S1, C2, C3, C4, C5, H6-H9). A ring without a centre of
+symmetry: the vortex origin is not the centroid of the ring atoms, and the
+planes perpendicular to the C-S bonds do not pass through either.
