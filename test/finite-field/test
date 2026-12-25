@@ -39,6 +39,9 @@ CASES = {
     'h2o-cation': ('xdensff: common gauge origin (bohr)    0.300000   -0.200000    0.500000',
                    'xdensff: with spin matrices'),
     'h2o-london': ('xdensff: London orbitals', 'xdensff: with spin matrices'),
+    # self-consistent states of pyscf.london (generate_london.py), def2-SVP with d functions
+    'london-uhf': ('xdensff: London orbitals', 'xdensff: with spin matrices'),
+    'london-rhf': ('xdensff: London orbitals', 'xdensff: no spin matrices'),
 }
 TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
 # weak field, |B| = 0.001 au: the terms of order B^2 are 5e-7 au at these points
