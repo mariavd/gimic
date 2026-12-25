@@ -147,5 +147,6 @@ Things to know
   current used by other programs are different approximations to the same
   quantity. Compared at the same level (B3LYP/aug-cc-pVTZ; benzene,
   thiophene, N\ :sub:`2`, Li\ :sub:`2`), the two stagnation graphs have the
-  same lines, at positions that differ by about 0.1 bohr.
+  same lines, at positions that differ by 0.1 to 0.15 bohr where they were
+  measured.
 * Only uniform fields: with ``nucleus`` the calculation stops.
