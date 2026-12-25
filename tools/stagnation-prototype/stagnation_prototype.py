@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-KINDS = ('paratropic vortex', 'diatropic vortex', 'saddle')
+KINDS = ('paratropic vortex', 'diatropic vortex', 'saddle', 'undefined (line across B)')
 
 
 def frame(b):
@@ -116,11 +116,12 @@ def seeds_in_vertical_plane(F, centre, phi, offset, radius, zmax, step, inbox):
     return out
 
 
-def trace(F, r0, sign, tree, inbox, ds0=0.05, ds_min=0.003, ds_max=0.08, nmax=4000, near=0.03):
+def trace(F, r0, sign, known, inbox, ds0=0.05, ds_min=0.003, ds_max=0.08, nmax=4000, near=0.03):
     """Follow the line from r0 in the direction sign * tangent.  Returns the points and why it ended."""
     r = np.array(r0, float); f, G = F.jac(r)
     t = np.cross(G[0], G[1]); t = sign * t / np.linalg.norm(t)
     pts = [dict(r=r, f=f, G=G, t=t)]; ds = ds0; length = 0.0
+    own = np.empty((nmax + 1, 7)); own[0] = (*r, *t, 0.0)       # this trace: position, tangent, arc length
     for _ in range(nmax):
         res = newton_plane(F, r + ds * t, t, maxmove=3 * ds)
         if res is not None:
@@ -136,24 +137,30 @@ def trace(F, r0, sign, tree, inbox, ds0=0.05, ds_min=0.003, ds_max=0.08, nmax=40
                 return pts, 'step failed'
             continue
         length += np.linalg.norm(q - r); r, t = q, tq
-        pts.append(dict(r=r, f=fq, G=Gq, t=t))
+        pts.append(dict(r=r, f=fq, G=Gq, t=t)); own[len(pts) - 1] = (*r, *t, length)
         if not inbox(r):
             return pts, 'left region'
         if length > 4 * ds_max and np.linalg.norm(r - r0) < 0.7 * ds and t @ pts[0]['t'] > 0.5:
             return pts, 'closed'
-        if tree is not None and length > 2 * near and tree.query(r)[0] < near:
+        old = own[:len(pts) - 1]; old = old[old[:, 6] < length - 1.0]      # a circuit that does not pass through the seed
+        if len(old) and np.any((np.linalg.norm(old[:, :3] - r, axis=1) < near) & (old[:, 3:6] @ t > 0.8)):
             return pts, 'joined'
+        if known is not None and length > 2 * near:
+            dist, k = known[0].query(r)                  # an earlier line that runs the same way; lines that only cross do not end the trace
+            if dist < near and abs(known[1][k] @ t) > 0.8:
+                return pts, 'joined'
         if tq @ pts[-2]['t'] > 0.995:
             ds = min(ds * 1.5, ds_max)
     return pts, 'too long'
 
 
 def densify(P, spacing=0.01):
-    out = [P[:1]]
+    """Points every 'spacing' along the polyline P, and the unit direction of the polyline at each."""
+    out = [P[:1]]; tan = [(P[1:2] - P[:1]) if len(P) > 1 else np.zeros((1, 3))]
     for a, b in zip(P[:-1], P[1:]):
         n = max(1, int(np.ceil(np.linalg.norm(b - a) / spacing)))
-        out.append(a + (b - a) * np.arange(1, n + 1)[:, None] / n)
-    return np.vstack(out)
+        out.append(a + (b - a) * np.arange(1, n + 1)[:, None] / n); tan.append(np.tile(b - a, (n, 1)))
+    tan = np.vstack(tan); return np.vstack(out), tan / np.maximum(np.linalg.norm(tan, axis=1), 1e-300)[:, None]
 
 
 def analyse(J, bvec, centre, radius, zmax, rho=None, planes=(0., 0.75, -0.75, 1.5, -1.5, 2.5, -2.5, 4., -4.),
@@ -165,7 +172,12 @@ def analyse(J, bvec, centre, radius, zmax, rho=None, planes=(0., 0.75, -0.75, 1.
         ok = abs(z) <= zmax and np.linalg.norm(d - z * E[2]) <= radius
         return ok and (rho is None or rho(r[None])[0] > rho_trace)
 
-    lines, infos, dense = [], [], np.empty((0, 3)); tree = None
+    lines, infos, dense, dtan = [], [], np.empty((0, 3)), np.empty((0, 3)); tree = known = None
+
+    def add(pts):
+        nonlocal dense, dtan, tree, known
+        p, t = densify(np.array([q['r'] for q in pts]))
+        dense = np.vstack([dense, p]); dtan = np.vstack([dtan, t]); tree = cKDTree(dense); known = (tree, dtan)
     for z in planes:
         for st in (step, step / 2, step / 4):            # refine the grid until the index count closes
             seeds, info = seeds_in_plane(F, centre, z, radius, st, rho, rho_min)
@@ -175,11 +187,11 @@ def analyse(J, bvec, centre, radius, zmax, rho=None, planes=(0., 0.75, -0.75, 1.
         for s, _ in seeds:
             if tree is not None and tree.query(s)[0] < 0.03:
                 continue
-            fw, e1 = trace(F, s, +1, tree, inbox)
-            bw, e0 = ([fw[0]], 'closed') if e1 == 'closed' else trace(F, s, -1, tree, inbox)
+            fw, e1 = trace(F, s, +1, known, inbox)
+            bw, e0 = ([fw[0]], 'closed') if e1 == 'closed' else trace(F, s, -1, known, inbox)
             pts = bw[::-1] + fw[1:]
             lines.append(dict(pts=pts, ends=(e0, e1))); new += 1
-            dense = np.vstack([dense, densify(np.array([p['r'] for p in pts]))]); tree = cKDTree(dense)
+            add(pts)
         info['new_lines'] = new; infos.append(info)
         log('  plane z=%5.2f: %d vortices, %d saddles (winding %.2f)%s, %d new lines, %d evaluations so far'
             % (z, info['vortices'], info['saddles'], info['winding'],
@@ -189,38 +201,44 @@ def analyse(J, bvec, centre, radius, zmax, rho=None, planes=(0., 0.75, -0.75, 1.
         for s in seeds_in_vertical_plane(F, centre, phi, offset, radius, zmax, step, lambda q: inbox(q) and (rho is None or rho(q[None])[0] > rho_min)):
             if tree is not None and tree.query(s)[0] < 0.03:
                 continue
-            fw, e1 = trace(F, s, +1, tree, inbox)
-            bw, e0 = ([fw[0]], 'closed') if e1 == 'closed' else trace(F, s, -1, tree, inbox)
+            fw, e1 = trace(F, s, +1, known, inbox)
+            bw, e0 = ([fw[0]], 'closed') if e1 == 'closed' else trace(F, s, -1, known, inbox)
             pts = bw[::-1] + fw[1:]
             lines.append(dict(pts=pts, ends=(e0, e1), vertical=True)); new += 1
-            dense = np.vstack([dense, densify(np.array([p['r'] for p in pts]))]); tree = cKDTree(dense)
+            add(pts)
         log('  plane containing B (azimuth %.0f deg): %d new lines, %d evaluations so far' % (np.degrees(phi), new, F.neval))
     out = []
     for L in lines:
         P = np.array([p['r'] for p in L['pts']]); f = np.array([p['f'] for p in L['pts']])
         G = np.array([p['G'] for p in L['pts']]); T = np.array([p['t'] for p in L['pts']])
         kind = np.array([classify(g, E) for g in G])
+        kind[np.abs(T @ E[2]) < 0.1] = 3                 # a line across the field has no type in the plane normal to B
         d = dict(r=P, kind=kind, jpar=f[:, 2], div=np.einsum('nac,ac->n', G, E), smin=np.array(
             [np.linalg.svd(g[:2], compute_uv=False)[-1] for g in G]), tilt=np.degrees(np.arccos(np.clip(abs(T @ E[2]), 0, 1))),
-            ends=L['ends'], true_line=bool(np.abs(f[:, 2]).max() < 1e-6), zeros=[], vertical=L.get('vertical', False))
+            ends=L['ends'], true_line=bool(np.abs(f[:, 2]).max() < 1e-3 * np.linalg.norm(G, axis=(1, 2)).mean()), zeros=[], vertical=L.get('vertical', False))
         if not d['true_line']:                       # true stagnation points: zeros of the current along B
             Pc, fc = (np.vstack([P, P[:1]]), np.append(f[:, 2], f[0, 2])) if L['ends'][1] == 'closed' else (P, f[:, 2])
             for i in np.nonzero((fc[:-1] * fc[1:] < 0) | (np.abs(fc[:-1]) < 1e-9))[0]:
-                q = q0 = Pc[i] + (Pc[i + 1] - Pc[i]) * fc[i] / (fc[i] - fc[i + 1])
-                if any(np.linalg.norm(q - z['r']) < 1e-3 for z in d['zeros']):
+                # bisection along the line, each midpoint put back on the line by the corrector: unlike a Newton
+                # search for J = 0 this also works where lines cross and the Jacobian is singular
+                a, b, fa = Pc[i], Pc[i + 1], fc[i]; q = a; Gq = G[i]; found = abs(fa) < 1e-9
+                for _ in range(60):
+                    if found or np.linalg.norm(b - a) == 0:
+                        break
+                    res = newton_plane(F, 0.5 * (a + b), (b - a) / np.linalg.norm(b - a), maxmove=np.linalg.norm(b - a))
+                    if res is None:                  # at a crossing the corrector fails: the midpoint of the chord
+                        res = (0.5 * (a + b), *F.jac(0.5 * (a + b)))
+                    q, fq, Gq = res
+                    found = abs(fq[2]) < 1e-10 or np.linalg.norm(b - a) < 1e-9
+                    if fq[2] * fa < 0:
+                        b = q
+                    else:
+                        a, fa = q, fq[2]
+                if not found or any(np.linalg.norm(q - z['r']) < 1e-3 for z in d['zeros']):
                     continue
-                for _ in range(20):
-                    fq, Gq = F.jac(q)
-                    if np.linalg.norm(fq) < 1e-10:
-                        if any(np.linalg.norm(q - z['r']) < 1e-3 for z in d['zeros']):
-                            break
-                        ev = np.linalg.eigvals(Gq @ E.T); big = abs(ev) > 1e-6 * abs(ev).max()
-                        d['zeros'].append(dict(r=q, rank=int(big.sum()), signature=int(np.sign(ev.real[big]).sum()),
-                                               eig=ev, div=float(np.trace(Gq @ E.T))))
-                        break
-                    q = q - np.linalg.lstsq(Gq, fq, rcond=None)[0]
-                    if np.linalg.norm(q - q0) > 0.3:
-                        break
+                ev = np.linalg.eigvals(Gq @ E.T); big = abs(ev) > 1e-4 * abs(ev).max()
+                d['zeros'].append(dict(r=q, rank=int(big.sum()), signature=int(np.sign(ev.real[abs(ev.real) > 1e-4 * abs(ev).max()]).sum()),
+                                       eig=ev, div=float(np.trace(Gq @ E.T))))
         out.append(d)
     # crossings of the traced lines with each seed plane, against the zeros found there on the grid
     # census in each seed plane from the crossings of ALL traced lines (finds zeros the grid missed)
@@ -307,7 +325,7 @@ def summary(lines, infos, centre, E, F, unit='nA/T/bohr^2'):
     s.append('line  points  length  ends                      z range        types (points)                     max|J_par|  max|div J|  true line')
     for n, d in enumerate(lines):
         z = (d['r'] - centre) @ E[2]; L = np.linalg.norm(np.diff(d['r'], axis=0), axis=1).sum()
-        ty = ', '.join('%s %d' % (KINDS[k].replace(' vortex', ''), np.sum(d['kind'] == k)) for k in range(3) if np.any(d['kind'] == k))
+        ty = ', '.join('%s %d' % (KINDS[k].replace(' vortex', '').replace(' (line across B)', ''), np.sum(d['kind'] == k)) for k in range(4) if np.any(d['kind'] == k))
         s.append('%4d  %6d  %6.2f  %-24s  %6.2f %6.2f  %-34s %9.2e  %9.2e   %s' % (n, len(d['r']), L, ' / '.join(d['ends']), z.min(), z.max(),
                                                                                   ty, abs(d['jpar']).max(), abs(d['div']).max(), ('yes' if d['true_line'] else 'no') + ('   found from a plane containing B' if d.get('vertical') else '')))
     s.append('\nTrue stagnation points on lines that are not true stagnation lines (position relative to the centre, in the field frame e1, e2, B):')

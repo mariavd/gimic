@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+calc=stagnation: the lines on which the current density is parallel to the
+magnetic field, on benzene and thiophene with the field normal to the ring.
+
+Benzene (D6h):
+1. The index count closes in both seed planes: vortices minus saddle points
+   equals the winding number of the current on the boundary circle.
+2. The sixfold axis is a true stagnation line, paratropic near the ring
+   plane and diatropic further out.
+3. Two closed lines lie across the field, one above and one below the ring.
+   No plane normal to the field crosses them, so they are found only from
+   the planes that contain the field. The current along the field changes
+   sign twelve times on each, once at every mirror plane, and their type in
+   the plane normal to the field is undefined.
+4. The graph has the mirror symmetry of the ring plane.
+
+Thiophene (C2v): the index count closes, and the lines in the mirror plane
+that contains the field are true stagnation lines.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse, os, re, shutil, subprocess, sys
+
+p = argparse.ArgumentParser()
+p.add_argument('--binary-dir', required=True)
+p.add_argument('--work-dir', required=True)
+p.add_argument('--verbose', action='store_true')
+a = p.parse_args()
+
+here = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(a.work_dir):
+    shutil.rmtree(a.work_dir)
+env = dict(os.environ, PATH=a.binary_dir + os.pathsep + os.environ.get('PATH', ''))
+failed = []
+
+
+def check(ok, what):
+    print(('ok      ' if ok else 'FAILED  ') + what)
+    if not ok:
+        failed.append(what)
+
+
+def run(name, radius):
+    """Run calc=stagnation; return the planes, lines and zeros of stagnation.txt and the points of stagnation.vtp."""
+    wd = os.path.join(a.work_dir, name)
+    os.makedirs(wd)
+    for n in ('MOL', 'XDENS'):
+        shutil.copy(os.path.join(here, '..', name, n), os.path.join(wd, n))
+    with open(os.path.join(wd, 'gimic.inp'), 'w') as f:
+        f.write('calc=stagnation\nbasis="MOL"\nxdens="XDENS"\nmagnet=[0.0, 0.0, 1.0]\n'
+                'Stagnation {\n    radius=%.1f\n    height=3.2\n    planes=[0.0, 1.5]\n}\n'
+                'Advanced {\n    spherical=off\n}\n' % radius)
+    r = subprocess.run(['gimic', 'gimic.inp'], cwd=wd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    if a.verbose or r.returncode != 0:
+        print(r.stdout)
+    if r.returncode != 0:
+        sys.exit('failed: gimic in ' + wd)
+    planes, lines, zeros = [], [], []
+    for l in open(os.path.join(wd, 'stagnation.txt')):
+        w = l.split()
+        if l.startswith('plane'):
+            planes.append(dict(z=float(w[1]), vortices=int(w[2]), saddles=int(w[3]), expected=float(w[4]), ok=w[5] == 'OK'))
+        elif l.startswith('line'):
+            m = re.match(r'line\s+(\d+)\s+(\d+)\s+(\S+)\s+(.{11}) / (.{11})\s+(\S+)\s+(\S+)\s+(\S+)\s+(yes|no)\s+(.*)', l)
+            lines.append(dict(n=int(m.group(1)), points=int(m.group(2)), length=float(m.group(3)),
+                              ends=(m.group(4).strip(), m.group(5).strip()), lo=float(m.group(6)), hi=float(m.group(7)),
+                              jpar=float(m.group(8)), true=m.group(9) == 'yes', types=m.group(10),
+                              across='containing B' in m.group(10), zeros=[]))
+        elif l.startswith('zero'):
+            zeros.append((int(w[1]), [float(x) for x in w[2:5]], int(w[5])))
+            lines[int(w[1]) - 1]['zeros'].append(zeros[-1][1])
+    s = open(os.path.join(wd, 'stagnation.vtp')).read()
+
+    def array(name):
+        return [float(x) for x in re.search(r'Name="%s"[^>]*>(.*?)</DataArray>' % name, s, re.S).group(1).split()]
+    xyz = [float(x) for x in re.search(r'<Points>\s*<DataArray[^>]*>(.*?)</DataArray>', s, re.S).group(1).split()]
+    pts = [dict(r=xyz[3 * i:3 * i + 3], kind=int(k), line=int(n)) for i, (k, n) in enumerate(zip(array('kind'), array('line')))]
+    return planes, lines, zeros, pts
+
+
+# ---- benzene: ring in the xy plane, centre at the origin
+planes, lines, zeros, pts = run('benzene', 4.2)
+check(len(planes) == 2 and all(q['ok'] for q in planes), 'benzene: the index count closes in both planes')
+check(all(q['vortices'] - q['saddles'] == 1 for q in planes), 'benzene: vortices - saddle points = 1')
+axis = [q for q in pts if q['r'][0] ** 2 + q['r'][1] ** 2 < 1e-10]
+check(len(axis) > 20 and all(q['kind'] == 0 for q in axis if abs(q['r'][2]) < 2.5),
+      'benzene: the axis is paratropic within 2.5 bohr of the ring plane')
+check(any(abs(q['r'][2]) > 3.0 for q in axis) and all(q['kind'] == 1 for q in axis if abs(q['r'][2]) > 3.0),
+      'benzene: the axis is diatropic beyond 3 bohr')
+check(all(lines[q['line'] - 1]['true'] for q in axis), 'benzene: the axis is a true stagnation line')
+rings = [l for l in lines if l['across']]
+check(len(rings) == 2, 'benzene: two lines found from the planes containing the field')
+for l in rings:
+    side = 'above' if l['lo'] > 0 else 'below'
+    check(l['ends'] == ('closed', 'closed') and 1.0 < min(abs(l['lo']), abs(l['hi'])) and max(abs(l['lo']), abs(l['hi'])) < 1.3
+          and l['hi'] - l['lo'] < 0.1, 'benzene: the line %s the ring is closed and lies across the field' % side)
+    check(not l['true'] and len(l['zeros']) == 12, 'benzene: twelve stagnation points on the line %s the ring' % side)
+    kinds = [q['kind'] for q in pts if q['line'] == l['n']]
+    check(kinds.count(3) > 0.8 * len(kinds), 'benzene: its type is undefined')
+up = sorted((round(z[1][0], 2), round(z[1][1], 2), round(z[1][2], 2)) for z in zeros if z[1][2] > 1e-3)
+down = sorted((round(z[1][0], 2), round(z[1][1], 2), round(-z[1][2], 2)) for z in zeros if z[1][2] < -1e-3)
+check(len(up) > 0 and len(up) == len(down) and all(max(abs(u - d) for u, d in zip(x, y)) < 0.011 for x, y in zip(up, down)),
+      'benzene: the stagnation points above and below the ring plane mirror each other')
+
+# ---- thiophene: ring in the xy plane, mirror plane containing the field
+planes, lines, zeros, pts = run('thiophene', 5.5)
+check(len(planes) == 2 and all(q['ok'] for q in planes), 'thiophene: the index count closes in both planes')
+check(sum(l['true'] for l in lines) >= 3, 'thiophene: true stagnation lines in the mirror plane')
+check(any(l['true'] and l['lo'] < -3.0 and l['hi'] > 3.0 for l in lines), 'thiophene: one of them runs through the whole region')
+check(len(zeros) > 20 and all(any(not l['true'] for l in lines if l['n'] == z[0]) for z in zeros),
+      'thiophene: isolated stagnation points on the other lines')
+
+sys.exit(1 if failed else 0)

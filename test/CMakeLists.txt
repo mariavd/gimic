@@ -67,6 +67,13 @@ add_test(
           --binary-dir=${PROJECT_BINARY_DIR}/bin
           --work-dir=${PROJECT_BINARY_DIR}/test/vortex
   )
+# calc=stagnation on benzene and thiophene; see test/stagnation/test
+add_test(
+  NAME stagnation
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/stagnation/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/stagnation
+  )
 gimic_test(benzene/int-cdens)
 gimic_test(benzene/diamag-off)
 gimic_test(benzene/paramag-off)

@@ -1,6 +1,8 @@
-# Stagnation-graph prototype (not part of GIMIC yet)
+# Stagnation-graph prototype
 
-Python prototype of the planned `calc=stagnation`: traces the lines on which the
+Python prototype of `calc=stagnation` (`src/fgimic/stagnation.f90`, see
+`doc/stagnation.rst`), kept as an independent implementation of the same
+algorithm: on the same density the two give the same lines. It traces the lines on which the
 magnetically induced current density is parallel to the field, reports the
 current along the field on them and marks the true stagnation points.
 Currents come from PySCF through `tools/pyscf2gimic`.

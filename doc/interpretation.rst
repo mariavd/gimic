@@ -19,7 +19,8 @@ through a whole benzene molecule, there are two symmetric pairs of positive and
 negative contributions exactly because the current flow on one side of the
 vortex origin is going to the left with respect to the integration plane and in
 then as it returns, it looks as if it is flowing to the right. One needs
-topology analysis, which is not part of our code. We tackle the issue by
+topology analysis (``calc=stagnation`` traces the stagnation graph, see the
+chapter on it; it does not assign the current to vortices). We tackle the issue by
 applying some intuition. We know that inside every molecular ring there should
 be paratropic current, which we call negative simply out of convention. Then we
 know that around every molecule (aromatic, non-aromatic, or antiaromatic) there

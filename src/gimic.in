@@ -204,8 +204,30 @@ def parse_keywords(args):
     # average distance of the quadrature points along the field (bohr)
     vortex.add_kw('spacing', 'DBL', (0.05,))
 
+    # calc=stagnation: trace the lines on which the current density is
+    # parallel to the field (the stagnation graph is the part of them on
+    # which it vanishes)
+    stag=getkw.Section('Stagnation')
+    # centre of the region: the centroid of these atoms, or a point; by
+    # default the centroid of the atoms other than hydrogen
+    stag.add_kw('centre', 'INT_ARRAY', -1)
+    stag.add_kw('centre_coord', 'DBL_ARRAY', 3)
+    # the region is a cylinder along the field: its radius (by default 3.5
+    # bohr beyond the outermost atom) and half its height (bohr)
+    stag.add_kw('radius', 'DBL', (-1.0,))
+    stag.add_kw('height', 'DBL', (6.0,))
+    # heights of the seed planes normal to the field, relative to the centre
+    stag.add_kw('planes', 'DBL_ARRAY', -1)
+    # step of the seed grids (bohr); refined automatically where needed
+    stag.add_kw('step', 'DBL', (0.1,))
+    # zeros where the electron density is below this are not traced
+    stag.add_kw('rho_min', 'DBL', (1.e-4,))
+    # also seed in planes that contain the field (lines across the field)
+    stag.add_kw('across_field', 'BOOL', (True,))
+
     top.add_sect(adv)
     top.add_sect(vortex)
+    top.add_sect(stag)
     top.add_sect(ess)
     top.add_sect(props)
     top.add_sect(trop)
@@ -374,7 +396,7 @@ def check_properties(props):
 
 def check_top(top):
     calc=top.getkw('calc')[0]
-    allow={'cdens':1, 'integral':1, 'divj':1, 'edens':1, 'vortex':1}
+    allow={'cdens':1, 'integral':1, 'divj':1, 'edens':1, 'vortex':1, 'stagnation':1}
     ortho = ['T', 'X']
     if calc not in allow:
         print('Error: unknown option calc = ', calc)
@@ -394,6 +416,11 @@ def check_top(top):
         vortex = top.sect['Vortex'][0]
         if check_opt(vortex, 'start') == check_opt(vortex, 'start_coord'):
             print('Error: calc=vortex needs Vortex.start (atoms) or Vortex.start_coord (a point), one of them')
+            sys.exit(1)
+    if calc == 'stagnation':
+        stag = top.sect['Stagnation'][0]
+        if check_opt(stag, 'centre') and check_opt(stag, 'centre_coord'):
+            print('Error: Stagnation.centre (atoms) and Stagnation.centre_coord (a point) are both set')
             sys.exit(1)
     if pmagn:
         b = top.getkw('magnet_axis')[0]

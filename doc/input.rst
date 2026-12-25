@@ -24,7 +24,7 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral,divj,edens,vortex
+calc=cdens,integral,divj,edens,vortex,stagnation
     This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
     ’integral’ – integrate the current flow through a cut-plane,
@@ -32,7 +32,9 @@ calc=cdens,integral,divj,edens,vortex
     grid point, ’edens’ – calculate the electron density in every grid
     point (see below for both), ’vortex’ – search for the vortex origin,
     the point where an integration plane should start (it needs no grid;
-    see “The vortex origin” in the chapter on grids). Each of these options
+    see “The vortex origin” in the chapter on grids), ’stagnation’ – trace
+    the stagnation graph of the current density (no grid either; see the
+    chapter “The stagnation graph”). Each of these options
     have their own respective sections to specify options and grids.
 
 title
