@@ -239,7 +239,8 @@ It seems there is a small difference between the keywords ``nosymmetry``
 and ``Symmetry=None``. The latter should only be used if ``nosymmetry``
 generates an error. 
 
-The scripts/input needed can be found in ``/tools/g092gimic``. 
+The script ``Gaussian2gimic.py`` is installed next to ``gimic`` by ``make install``
+(source: ``tools/g092gimic``). It needs numpy.
 
 This script has been provided by Vincent Liegeois from the University of Namur,
 vincent.liegeois@unamur.be.
@@ -249,7 +250,7 @@ The tool consists of two parts:
 1) ``Gaussian2gimic.py`` which is the main script
 
 2) ``BasisSet.py`` which is a module file containing the functions to read the basis set and to do the transformations from Spherical to Cartesian.
-   This file just needs to be put in the same directory as ``Gaussian2gimic.py``.
+   ``make install`` puts it in the same directory as ``Gaussian2gimic.py``, where it has to be.
 
 ``Gaussian2gimic.py`` uses optionparser to sets its different options.
 Therefore, ``Gaussian2gimic.py -h`` will give you the full description.
