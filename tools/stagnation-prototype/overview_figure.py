@@ -11,9 +11,9 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
 MOLS = ['benzene', 'thiophene', 'thiazole', 'LiH']
-STYLE = {0: dict(color='#D55E00', ls='-', lw=1.6, label='paratropic vortex line'),
-         1: dict(color='#0072B2', ls='-', lw=1.6, label='diatropic vortex line'),
-         2: dict(color='#6B6B6B', ls=(0, (2.2, 1.4)), lw=1.1, label='saddle line'),
+STYLE = {0: dict(color='#D62728', ls='-', lw=1.6, label='paratropic vortex line'),
+         1: dict(color='#2CA02C', ls='-', lw=1.6, label='diatropic vortex line'),
+         2: dict(color='#1F77B4', ls=(0, (2.2, 1.4)), lw=1.1, label='saddle line'),
          3: dict(color='#111111', ls=(0, (0.8, 1.2)), lw=1.3, label='line across B (type undefined)')}
 
 

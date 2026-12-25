@@ -121,7 +121,8 @@ Output
     1 diatropic, 2 saddle, 3 undefined), ``line``, ``true_stagnation_line``,
     ``J_along_B``, ``div_J``, ``tilt_deg`` (the angle between the line and
     the field) and ``electron_density``. Colour by ``kind`` with a
-    categorical colour map; a Threshold on ``true_stagnation_line`` leaves
+    categorical colour map, by convention red for paratropic, green for
+    diatropic and blue for saddle lines; a Threshold on ``true_stagnation_line`` leaves
     the stagnation graph proper.
 
 ``stagnation_points.vtp``
