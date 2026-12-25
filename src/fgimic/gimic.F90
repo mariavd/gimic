@@ -929,7 +929,7 @@ contains
         end if
         ! xdensff in a dry run: the field is still that of its file
         if (settings%dryrun .and. settings%finite_field) then
-            call read_densff_field(settings%xdensff)
+            call read_densff_field(settings%xdensff, get_ncgto(mol))
         end if
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation: the total current is traced')
