@@ -34,6 +34,12 @@ install(PROGRAMS
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens4c.py
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens2c.py
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdensff.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/g092gimic/Gaussian2gimic.py
+    DESTINATION bin
+    )
+
+# imported by Gaussian2gimic.py, which looks for it in its own directory
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/g092gimic/BasisSet.py
     DESTINATION bin
     )
 
