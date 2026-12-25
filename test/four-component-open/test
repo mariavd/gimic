@@ -24,6 +24,8 @@ The grid is that of gimic-prepare --mode shielding --angular 50 194
   * The diagonal of the shielding tensors by integration against the
     analytic values of PySCF: orbital part, and total at 298.15 K (the
     default temperature), which is dominated by the Curie part.
+  * The same at points for the triplet of CH2 (S = 1; ch2/, written with
+    --spin 2), which tests the factor S(S+1) and the spin in the file.
   * Inputs that do not go with the file stop the run.
 
 Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
@@ -127,8 +129,8 @@ def shieldings(text):
     return sigma
 
 
-def load():
-    with open(os.path.join(HERE, CASE, 'xdens4c.json')) as f:
+def load(case=CASE):
+    with open(os.path.join(HERE, case, 'xdens4c.json')) as f:
         return json.load(f)
 
 
@@ -145,7 +147,7 @@ def reference_tensors(info):
     return ref['points_bohr'], {'orbital': orb, 'curie': curie, 'total': total}
 
 
-def check_points(args, info):
+def check_points(args, info, case=CASE):
     pts, tensors = reference_tensors(info)
     messages = {'orbital': 'xdens4c: only the orbital part of the current',
                 'curie': 'xdens4c: only the Curie part of the current, at   250.000 K',
@@ -156,12 +158,12 @@ def check_points(args, info):
         worst = 0.0
         for screening in ('off', 'on'):
             for b, axis in enumerate('xyz'):
-                work = os.path.join(args.work_dir, 'points-{0}-{1}-screening-{2}'.format(part, axis, screening))
+                work = os.path.join(args.work_dir, '{3}-points-{0}-{1}-screening-{2}'.format(part, axis, screening, case))
                 magnet = [0.0, 0.0, 0.0]
                 magnet[b] = 1.0
                 # 'total' is the default
                 line = '' if part == 'total' else 'xdens4c_part={0}\n'.format(part)
-                setup(work, POINTS.format(part=line, magnet=magnet, screening=screening, more=more))
+                setup(work, POINTS.format(part=line, magnet=magnet, screening=screening, more=more), case=case)
                 with open(os.path.join(work, 'points.grd'), 'w') as f:
                     f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in pts)
                 # one dummy cell, so that jvec.vtu is written
@@ -170,7 +172,7 @@ def check_points(args, info):
                 rc, text = gimic(args.binary_dir, work)
                 if rc != 0:
                     fail('points, {0}, B along {1}: gimic returned {2}\n{3}'.format(part, axis, rc, text[-2000:]))
-                for message in ('EXPERIMENTAL: four-component', 'xdens4c: open shell, S = 0.5',
+                for message in ('EXPERIMENTAL: four-component', 'xdens4c: open shell, S ={0:4.1f}'.format(info['spin']),
                                 'xdens4c: RMB, London orbitals', messages[part]):
                     if message not in text:
                         fail('points, {0}: {1!r} is not in the output'.format(part, message))
@@ -186,8 +188,8 @@ def check_points(args, info):
                                  'four-component trace {6!r}'.format(part, p + 1, 'xyz'[a], axis, screening,
                                                                      got[p][a], t[p][a][b]))
         if args.verbose:
-            print('{0} part: current at {1} points, 3 fields, with and without screening: within {2:.1e} au '
-                  '(largest element {3:.3g})'.format(part, len(pts), worst, size))
+            print('{4}, {0} part: current at {1} points, 3 fields, with and without screening: within '
+                  '{2:.1e} au (largest element {3:.3g})'.format(part, len(pts), worst, size, case))
 
 
 def check_shielding(args, info):
@@ -279,6 +281,8 @@ def main():
 
     info = load()
     check_points(args, info)
+    # a triplet: S(S+1) with S = 1
+    check_points(args, load('ch2'), 'ch2')
     check_shielding(args, info)
     check_refusals(args)
     print('passed')

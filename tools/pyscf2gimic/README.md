@@ -57,7 +57,9 @@ calculation with London orbitals (`--producer x2c`, optionally with screened
 spin-orbit coupling), or the two-component form of the four-component state
 (`--producer 4c`); see "Version 2" in `doc/two-component-density-format.md`.
 Both take `--xc` for LDA, GGA and global hybrids (GGA needs the `mcfun`
-library and is slow).
+library and is slow), and `--spin N` for N unpaired electrons (doublets by
+default; for triplets and higher the zero-field splitting must be small
+against kT, and an estimate of it is written to the JSON file).
 `check_xdens2c_open.py` checks the X2C producer.
 
 ## Finite magnetic fields (experimental)

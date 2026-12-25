@@ -580,11 +580,7 @@ def export_x2c(mol, outdir='.', screening='none', driver=None, xc=None, grid=Non
     if driver is None:
         driver = x2c_driver(mol, screening, xc, grid)
     driver.kernel()
-    soft = float(np.abs([i['soft_mode_energies'] for i in driver.info]).max())
-    if soft > x4o.MAX_SOFT_MODE:
-        raise RuntimeError('xdens2c_open: the spin-rotation modes of the determinants have '
-                           'Hessian values up to %.1e hartree; the state is not a Kramers '
-                           'pair that can be rotated freely' % soft)
+    x4o.check_soft_modes(driver, 'xdens2c_open')
     p0 = np.array([x2c.pauli_parts(mf.make_rdm1()) for mf in driver.mfs])
     p1 = np.array([x2c.pauli_parts(driver.response(i)._with_setup().density_response(driver.mo1[i]))
                    for i in range(3)])
@@ -596,6 +592,7 @@ def export_x2c(mol, outdir='.', screening='none', driver=None, xc=None, grid=Non
         'scf_gradient_spin_rotation': [i['scf_gradient_spin_rotation'] for i in driver.info],
         'scf_gradient_rest': [i['scf_gradient_rest'] for i in driver.info],
         'spin_constraint': [i['spin_constraint'] for i in driver.info],
+        'zero_field_splitting': x4o.zero_field_splitting(driver),
     }
     info = {'producer': 'x2c', 'method': 'GHF' if driver.xc is None else 'GKS',
             'hamiltonian': 'one-electron spin-orbit X2C, untransformed two-electron interaction',
@@ -635,11 +632,7 @@ def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pn
         pnmr.verbose = 0
     pnmr.mb, pnmr.gauge_orig, pnmr.temperature = balance, gauge, temperature
     pnmr.kernel()
-    soft = float(np.abs([i['soft_mode_energies'] for i in pnmr.info]).max())
-    if soft > x4o.MAX_SOFT_MODE:
-        raise RuntimeError('xdens2c_open: the spin-rotation modes of the determinants have '
-                           'Hessian values up to %.1e hartree; the state is not a Kramers '
-                           'pair that can be rotated freely' % soft)
+    x4o.check_soft_modes(pnmr, 'xdens2c_open')
     p0, p1, err = fourc_determinants(pnmr)
     if not err <= 1e-6:
         raise RuntimeError('xdens2c_open: the two-component densities do not reproduce the '
@@ -653,6 +646,7 @@ def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pn
         'scf_gradient_rest': [i['scf_gradient_rest'] for i in pnmr.info],
         'back_transformation_error': err,
         'spin_constraint': [i['spin_constraint'] for i in pnmr.info],
+        'zero_field_splitting': x4o.zero_field_splitting(pnmr),
     }
     info = {'producer': '4c', 'hamiltonian': 'Dirac-Coulomb, decoupled with the converged Fock '
             'matrix of each determinant', 'method': 'DKS' if hasattr(pnmr, 'xc') else 'DHF',

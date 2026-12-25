@@ -59,6 +59,34 @@ MAX_SOFT_MODE = 1e-4          # hartree; 1e-8 (HF) to 1e-6 (LDA) in NH2
 MAX_FORMAT_ERROR = 1e-10
 
 
+def check_soft_modes(pnmr, name):
+    """Stop where the determinants cannot be turned at (almost) no cost in
+    energy: the thermal average of the format assumes that."""
+    soft = float(np.abs([i['soft_mode_energies'] for i in pnmr.info]).max())
+    if soft > MAX_SOFT_MODE:
+        raise RuntimeError('%s: the spin-rotation modes of the determinants have Hessian values '
+                           'up to %.1e hartree (%.0f cm-1). The effective spin cannot be turned '
+                           'freely: for S > 1/2 the zero-field splitting is too large for the '
+                           'thermal average of this format; for S = 1/2 the state is not a '
+                           'Kramers pair' % (name, soft, soft * 219474.63))
+    return soft
+
+
+def zero_field_splitting(pnmr):
+    """Entry of the JSON file: estimate of the zero-field splitting from the
+    energies of the three determinants (None for S = 1/2)."""
+    d = pnmr.zero_field_splitting()
+    if d is None:
+        return None
+    return {'D_diagonal_hartree': [float(x) for x in d],
+            'D_diagonal_cm-1': [float(x) * 219474.63 for x in d],
+            'axes': np.asarray(pnmr.reference_axes).tolist(),
+            'note': 'E_u - mean(E) = S (S - 1/2) D_uu for the determinant along the axis u '
+                    '(rows of axes). Only the part that the Hamiltonian has (spin-orbit; no '
+                    'spin-spin part without the Breit term). The thermal average of the file '
+                    'neglects it: use temperatures with kT well above it.'}
+
+
 def check_molecule(mol):
     if mol.spin == 0 and mol.nelectron % 2 == 0:
         raise NotImplementedError('xdens4c_open: the molecule has no unpaired electrons; '
@@ -164,11 +192,7 @@ def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=
     pnmr.mb, pnmr.gauge_orig, pnmr.temperature = balance, gauge, temperature
     pnmr.kernel()
     spin = dhf_ku.effective_spin(mol)
-    soft = float(np.abs([i['soft_mode_energies'] for i in pnmr.info]).max())
-    if soft > MAX_SOFT_MODE:
-        raise RuntimeError('xdens4c_open: the spin-rotation modes of the determinants have '
-                           'Hessian values up to %.1e hartree; the state is not a Kramers '
-                           'pair that can be rotated freely' % soft)
+    check_soft_modes(pnmr, 'xdens4c_open')
     dm0 = [mf.make_rdm1() for mf in pnmr.mfs]
     dm1, finv = pnmr.density_response()         # dD/dB_b = sum_i finv[b, i] dD_i
     fields = pnmr.fields
@@ -257,6 +281,7 @@ def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=
             'residual_torque': [i['residual_torque'] for i in pnmr.info],
             # field on the spin that holds the magnetisation of each determinant, hartree
             'spin_constraint': [i['spin_constraint'] for i in pnmr.info],
+            'zero_field_splitting': zero_field_splitting(pnmr),
             'format_vs_spinors_max_error': err,
             # how much N and S^n depend on the direction of the magnetisation
             'unperturbed_direction_dependence': float(abs(m0 - mean).max()),

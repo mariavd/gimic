@@ -326,16 +326,26 @@ NH2 radical in a general orientation, PySCF 2.15.1, 25 December 2026.
 | Kohn–Sham `x2c` (LDA): molecule rotated | g 4e-8, currents 5e-6 a.u. (grid level 2: the integration grid does not turn with the molecule) |
 | Kohn–Sham `x2c` vs `4c` (LDA, uncontracted STO-3G), g − 2 in ppm | 4c: −155, 1366, 8456; X2C: −143, 1953, 11479; X2C with screening: −152, 1443, 8298 |
 | Kohn–Sham `x2c` vs `4c`, currents (LDA, rms at 4 points) | orbital part 0.27 %, zero-field 0.15 %; with screening 0.03 % and 0.01 % |
+| Triplet CH2 (S = 1, `--spin 2`): GIMIC vs the reference points (`test/two-component-open`, `ch2/`, producer `4c`) | orbital part 5e-11 a.u., Curie part 4e-8 a.u. of 241 |
+| Triplet CH2, `x2c`: molecule shifted by 7.8 bohr / rotated (Hartree–Fock) | g 1e-9, currents 7e-9 a.u. / g 3e-11, currents 9e-11 a.u. |
+| Triplet CH2, `x2c`, LDA: molecule shifted / rotated (grid level 2) | g 1e-12, currents 3e-10 a.u. / g 1e-10, currents 1e-7 a.u. |
+| Triplet CH2, `x2c` vs `4c`, g − 2 in ppm (uncontracted STO-3G), Hartree–Fock | 4c: −89, 64, 95; X2C: −30, 226, 283; X2C with screening: −59, 139, 177 |
+| the same with LDA | 4c: −84, 153, 192; X2C: −26, 303, 360; X2C with screening: −56, 195, 233 |
 
 The checks of the `x2c` producer are in
-`tools/pyscf2gimic/check_xdens2c_open.py` (`--xc` for Kohn–Sham).
+`tools/pyscf2gimic/check_xdens2c_open.py` (`--xc` for Kohn–Sham,
+`--triplet` for CH2 with S = 1).
 
 ### Limits
 
 - Hartree–Fock, or Kohn–Sham with LDA, GGA and global hybrids; one unpaired
-  electron, or a state whose zero-field splitting
-  is small compared with kT; no orbital degeneracy. See the limits of version
-  3 of the four-component format, which apply here too.
+  electron, or a high-spin state (`--spin N`) whose zero-field splitting
+  is small compared with kT; no orbital degeneracy. See "Higher spin" and
+  the limits of version 3 of the four-component format, which apply here
+  too. For CH2 the g shifts of the unscreened X2C Hamiltonian are about
+  three times those of the four-component calculation, and still twice with
+  screening: the shifts are small there (below 400 ppm), and the missing
+  two-electron spin–orbit terms weigh more than in NH2.
 - In mean-field theory the energy of a determinant depends slightly on the
   direction of its magnetisation (10⁻⁸ hartree for NH2 with Hartree–Fock,
   10⁻⁷ with LDA), which would turn the spin slowly during the

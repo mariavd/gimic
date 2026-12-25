@@ -14,9 +14,10 @@ Checks of the open-shell X2C producer of xdens2c_open.py (experimental).
 
 With --xc the checks 2 and 3 are done with that functional (generalised
 Kohn-Sham and Dirac-Kohn-Sham; LDA, GGA or a global hybrid) and check 1,
-which has no exact value then, is left out.
+which has no exact value then, is left out. With --triplet the molecule of
+the checks 2 and 3 is CH2 in its triplet ground state (S = 1).
 
-    check_xdens2c_open.py [--basis unc-sto-3g] [--skip-4c] [--xc LDA] [--grid 3]
+    check_xdens2c_open.py [--basis unc-sto-3g] [--skip-4c] [--xc LDA] [--grid 3] [--triplet]
 """
 import argparse
 import importlib.util
@@ -39,17 +40,28 @@ TOL_MOVED = 1e-7
 TOL_ROTATED_GRID = 1e-4       # Kohn-Sham: the integration grid does not turn with the molecule
 
 
+# CH2 in its triplet ground state, general orientation (bohr)
+GEOMETRY_CH2 = np.array([[-0.13228083, 0.17007535, 0.22676713],
+                         [-1.00599010, 1.44717234, -1.06367517],
+                         [-0.05735778, 0.06056065, 2.23723463]])
+TRIPLET = False
+
+
 def nh2(basis, rot=np.eye(3), shift=np.zeros(3)):
+    """the molecule of the checks 2 and 3: NH2, or CH2 with --triplet"""
     from pyscf import gto
+    if TRIPLET:
+        return gto.M(atom=[[s, x] for s, x in zip('CHH', GEOMETRY_CH2 @ rot.T + shift)], unit='Bohr',
+                     basis=basis, spin=2, verbose=0)
     return gto.M(atom=[[s, x] for s, x in zip('NHH', GEOMETRY @ rot.T + shift)], unit='Bohr',
                  basis=basis, spin=1, verbose=0)
 
 
 def tensors(mol, p0, p1, fields, directions, xyz):
-    """T_orb[point, a, b] and J[point, a, u] per unit of spin (S = 1/2)"""
+    """T_orb[point, a, b] and J[point, a, u] per unit of spin"""
     ref = [xo.current_from_spinors(mol, p0[i], p1[i], fields[i], xyz) for i in range(3)]
     t = np.einsum('bi,ipa->pab', np.linalg.inv(fields), np.array([r[1] for r in ref]))
-    j = np.einsum('ui,ipa->pau', np.linalg.inv(directions), np.array([r[0] for r in ref])) * 2
+    j = np.einsum('ui,ipa->pau', np.linalg.inv(directions), np.array([r[0] for r in ref])) / (mol.spin * .5)
     return t, j
 
 
@@ -72,7 +84,11 @@ def main():
     ap.add_argument('--skip-4c', action='store_true')
     ap.add_argument('--xc', default=None, help='Kohn-Sham functional instead of Hartree-Fock')
     ap.add_argument('--grid', type=int, default=3, help='PySCF grid level for --xc (default 3)')
+    ap.add_argument('--triplet', action='store_true', help='checks 2 and 3 with triplet CH2 (S = 1)')
     a = ap.parse_args()
+    global TRIPLET
+    TRIPLET = a.triplet
+    name = 'CH2 (triplet)' if TRIPLET else 'NH2'
     ks = (a.xc, a.grid) if a.xc else (None, None)
     from pyscf import gto, lib, scf
     from pyscf.prop.nmr import dhf_ku
@@ -94,8 +110,8 @@ def main():
         print('one electron, Z = %d: g = %.10f, exact %.10f, error %.1e' % (z, d.g[0, 0], exact, err))
 
     g, t, j = x2c_run(nh2(a.basis), POINTS, 'none', *ks)
-    print('NH2 %s %s, X2C: g - 2 (principal values, ppm) %s'
-          % (a.xc or 'HF', a.basis, shifts(g).round(1)))
+    print('%s %s %s, X2C: g - 2 (principal values, ppm) %s'
+          % (name, a.xc or 'HF', a.basis, shifts(g).round(1)))
     shift = np.array([4.0, -3.0, 6.0])
     g2, t2, j2 = x2c_run(nh2(a.basis, shift=shift), POINTS + shift, 'none', *ks)
     err = [abs(g2 - g).max(), abs(t2 - t).max(), abs(j2 - j).max()]

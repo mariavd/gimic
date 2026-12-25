@@ -700,13 +700,58 @@ Checks (NH2, uncontracted STO-3G, 25 December 2026):
 
 Not yet compared with another four-component program.
 
+### Higher spin (S ≥ 1)
+
+`--spin N` (the number of unpaired electrons) gives the high-spin
+determinant with S = N/2. Nothing in the file or in GIMIC changes: the
+effective spin S is in the file, g and the zero-field currents J_u are per
+unit of S, and the reader forms −S(S+1)/(6kT) Σ_u J_au g_bu.
+
+What is different from a doublet is the zero-field splitting. The three
+determinants are no longer degenerate: E_u − mean(E) = S(S − ½) D_uu for the
+determinant along the axis u, with the traceless tensor D of the
+effective-spin Hamiltonian S·D·S. Turning the spin then costs energy, and
+the Hessian values of the two spin-rotation modes of determinant u are
+2(E_v − E_u) instead of zero (checked for CH2 to 1e-9 hartree). The thermal
+average of the format neglects the splitting, which is right for |D| ≪ kT.
+The exporters
+
+- write the estimate of D from the three energies to the JSON file
+  (`checks.zero_field_splitting`, in hartree and cm⁻¹). It holds only the
+  part that the Hamiltonian has: the spin–orbit part for Dirac–Coulomb and
+  X2C. The spin–spin part, which dominates in light molecules, needs the
+  Breit or Gaunt term and is absent. Example: O2 (Hartree–Fock,
+  uncontracted STO-3G) gives D = 0.96 cm⁻¹ where the measured value with
+  both parts is 3.96 cm⁻¹;
+- stop when a spin-rotation mode exceeds 1e-4 hartree (22 cm⁻¹, a tenth of
+  kT at room temperature);
+- hold a determinant whose direction is not a principal axis of D with the
+  constraint −λ·Σ described above.
+
+Checks (25 December 2026; CH2 in its triplet ground state unless noted):
+
+| Check | Result |
+|---|---|
+| GIMIC vs the reference points of the exporter (`test/four-component-open`, `ch2/`, STO-3G, 250 K) | orbital part 3e-11 a.u., Curie part 4e-8 a.u. of 241 |
+| Molecule shifted by 7 bohr (STO-3G) | g 3e-9, hyperfine 3e-8 MHz, orbital shieldings 3e-6 ppm |
+| Molecule rotated | g 3e-9, hyperfine 1e-6 MHz, orbital shieldings 2e-5 ppm |
+| Speed of light × 16: orbital shieldings vs `nmr.UHF`; hyperfine tensors vs the Fermi-contact and dipolar terms of `pyscf.prop.hfc` | 2e-3 ppm; 1e-5 relative |
+| N atom, S = 3/2 | g isotropic to 1e-14, no splitting (1e-13 hartree) |
+| LDA: X2C molecule shifted by 7.8 bohr; four-component g and hyperfine tensors shifted | g 1e-12, currents 3e-10 a.u.; g below 1e-8 |
+| g − 2 in ppm, Hartree–Fock, uncontracted STO-3G | CH2 −89, 64, 95; NH 834 (⊥), −127 (∥); O2 3287 (⊥), −235 (∥); N −134 |
+
+Not yet compared with another four-component program for S ≥ 1.
+
 ### Limits
 
 - Hartree–Fock, or Kohn–Sham with LDA, GGA and global hybrids (no meta-GGA,
   no range separation).
 - One Kramers-unrestricted determinant per direction: no orbitally
   degenerate states. For S > 1/2 the zero-field splitting is neglected in
-  the thermal average, which is valid only when it is small compared with kT.
+  the thermal average, which is valid only when it is small compared with kT
+  (see "Higher spin"). For S ≥ 3/2 a determinant can also carry terms of
+  third order in the direction of the spin, which three determinants do not
+  resolve; they are of higher order in the spin–orbit coupling.
 - A determinant is a state of an effective spin only up to terms of second
   order in the spin-orbit coupling. The split between orbital and Curie part
   therefore carries a small arbitrariness: the component of the response
