@@ -190,6 +190,19 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/four-component-open
            --verbose
   )
+# two-component current density of open shells (xdens2c, format version
+# 2, experimental): orbital and Curie parts against the current of the
+# spinors at points
+add_test(
+  NAME
+    two-component-open
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/two-component-open/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/two-component-open
+           --verbose
+  )
+
 # two-component current density (xdens2c, experimental): against the
 # current of the spinors at points, the curl of a Gaussian and XDENS
 add_test(

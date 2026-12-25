@@ -51,6 +51,11 @@ two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
 four-component exporter for molecules with unpaired electrons
 (Kramers-unrestricted Hartree–Fock; orbital and Curie part of the current,
 see "Version 3" in `doc/four-component-density-format.md`).
+`xdens2c_open.py` does the same at the two-component level: an X2C
+calculation with London orbitals (`--producer x2c`, optionally with screened
+spin-orbit coupling), or the two-component form of the four-component state
+(`--producer 4c`); see "Version 2" in `doc/two-component-density-format.md`.
+`check_xdens2c_open.py` checks the X2C producer.
 
 ## Finite magnetic fields (experimental)
 

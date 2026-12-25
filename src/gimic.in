@@ -98,6 +98,10 @@ def parse_keywords(args):
     # current, or its orbital or its spin part
     top.add_kw('xdens2c', 'STR', ('',))
     top.add_kw('xdens2c_current', 'STR', ('total',))
+    # open-shell XDENS_2C files (format version 2): 'total' (thermal average
+    # at Properties.temperature), 'orbital' (temperature-independent part) or
+    # 'curie' (the part proportional to 1/T)
+    top.add_kw('xdens2c_part', 'STR', ('total',))
     # experimental: the current density in a finite magnetic field from the
     # density matrix of a calculation in that field, in the XDENS_FF format
     # (doc/finite-field-density-format.md): the total current, or its

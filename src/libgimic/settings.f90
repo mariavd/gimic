@@ -33,6 +33,9 @@ module settings_module
         ! computed from them is the 'total', the 'orbital' or the 'spin' one
         character(128) :: xdens2c=''
         character(16) :: xdens2c_current='total'
+        ! open-shell XDENS_2C files (format version 2): total, orbital or
+        ! curie, as xdens4c_part
+        character(16) :: xdens2c_part='total'
         logical :: two_c=.false.
         ! experimental: the density of a calculation in a finite magnetic
         ! field (XDENS_FF, see doc/finite-field-density-format.md) instead

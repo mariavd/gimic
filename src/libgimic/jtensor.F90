@@ -16,6 +16,8 @@ module jtensor_class
 
     ! number of grid points contracted per matrix-matrix product
     integer(I4), parameter :: JT_BLOCK=64
+    real(DP), dimension(3,3), parameter :: UNIT3 = reshape( &
+        [D1, D0, D0, D0, D1, D0, D0, D0, D1], [3, 3])
 
     type jtensor_t
         private
@@ -432,6 +434,10 @@ contains
             call contract_batch_ff(this, n, r, ct)
             return
         end if
+        if (this%xdens%two_c_v2) then
+            call contract_batch_2c_open(this, n, r, ct)
+            return
+        end if
 
         nv=this%na
         screened = (this%na < this%nv)
@@ -505,9 +511,121 @@ contains
         if (this%xdens%two_c) then
             if (settings%xdens2c_current == 'spin') ct(:,1:n)=D0
             if (settings%xdens2c_current /= 'orbital') then
-                call add_spin_current(this, n, r, ct)
+                call add_spin_current(this, n, ct)
+                if (this%xdens%london2c) then
+                    call add_spin_london(this, n, r, this%xdens%s2c0, &
+                        UNIT3, ct)
+                end if
             end if
         end if
+    end subroutine
+
+!
+! contract_batch for xdens2c of an open shell (format version 2 of
+! doc/two-component-density-format.md). The matrices of the response hold
+! the part of the current that was asked for, see read_dens2c. The terms
+! with the unperturbed density (the diamagnetic one and those of London
+! orbitals) are those of contract_batch and add_spin_london, taken for each
+! determinant i with its matrices and added to column b of the tensor with
+! the weights w(b,i,c) of the field direction c.
+!
+    subroutine contract_batch_2c_open(this, n, r, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(out) :: ct
+
+        integer(I4) :: b, c, i, m, k, ip, nv
+        logical :: orbital, spin
+        real(DP) :: diapam
+        real(DP), dimension(3) :: dia
+        real(DP), dimension(9,JT_BLOCK) :: tb
+        real(DP), dimension(:,:), pointer :: p
+
+        nv=this%na
+        orbital = (settings%xdens2c_current /= 'spin')
+        spin = (settings%xdens2c_current /= 'orbital')
+        ct(:,1:n)=D0
+
+        ! the density of the average of the determinants
+        p=>this%xdens%da(:,:,0)
+        call times('n', p, this%bfm, this%denbfm)
+        do ip=1,n
+            this%rhoblk(ip)=dot_product(this%denbfm(1:nv,ip), this%bfm(1:nv,ip))
+        end do
+
+        if (orbital) then
+            do b=1,3
+                p=>this%xdens%da(:,:,b)
+                call times('t', p, this%bfm, this%pdbfm)
+                do ip=1,n
+                    do m=1,3
+                        k=(b-1)*3+m
+                        ct(k,ip)=ZETA*dot_product(this%pdbfm(1:nv,ip), &
+                            this%drm(1:nv,m,ip))
+                    end do
+                end do
+            end do
+        end if
+        if (spin) call add_spin_current(this, n, ct)
+        if (this%xdens%curie_only2c) return
+
+        do i=1,3
+            if (orbital) then
+                p=>this%xdens%p2c0(:,:,0,i)
+                call times('n', p, this%bfm, this%denbfm)
+                tb(:,1:n)=D0
+                if (settings%use_giao) then
+                    do c=1,3
+                        call times('n', p, this%dbm(:,:,c), this%dendbm)
+                        do ip=1,n
+                            do m=1,3
+                                k=(c-1)*3+m
+                                tb(k,ip)=ZETA*(-dot_product( &
+                                    this%dendbm(1:nv,ip), this%drm(1:nv,m,ip)) &
+                                    +dot_product(this%denbfm(1:nv,ip), &
+                                    this%d2m(1:nv,k,ip)))
+                            end do
+                        end do
+                    end do
+                end if
+                do ip=1,n
+                    ! the diamagnetic term, as in contract_batch
+                    diapam=dot_product(this%denbfm(1:nv,ip), this%bfm(1:nv,ip))
+                    dia=diapam*dia_vector(r(:,ip))
+                    tb(4,ip)=tb(4,ip)+dia(3)
+                    tb(7,ip)=tb(7,ip)-dia(2)
+                    tb(2,ip)=tb(2,ip)-dia(3)
+                    tb(8,ip)=tb(8,ip)+dia(1)
+                    tb(3,ip)=tb(3,ip)+dia(2)
+                    tb(6,ip)=tb(6,ip)-dia(1)
+                    do b=1,3
+                        do c=1,3
+                            ct(3*b-2:3*b,ip)=ct(3*b-2:3*b,ip)+ &
+                                this%xdens%w2c(b,i,c)*tb(3*c-2:3*c,ip)
+                        end do
+                    end do
+                end do
+            end if
+            if (spin .and. this%xdens%london2c) then
+                call add_spin_london(this, n, r, &
+                    this%xdens%p2c0(:,:,1:3,i), this%xdens%w2c(:,i,:), ct)
+            end if
+        end do
+
+    contains
+        subroutine times(trans, d, x, y)
+            character, intent(in) :: trans
+            real(DP), dimension(:,:), intent(in) :: d, x
+            real(DP), dimension(:,:), intent(inout) :: y
+
+            if (this%na < this%nv) then
+                call gather_sub(this, d, this%psub)
+                call dens_times(this, trans, this%psub, x, y, n)
+            else
+                call dens_times(this, trans, d, x, y, n)
+            end if
+        end subroutine
     end subroutine
 
 !
@@ -680,16 +798,13 @@ contains
 !   d_m s_{n,b} += sum_k z_k d_m phi_k - sum_k y_k f_k d_m phi_k
 !                  - (e_m x sum_k y_k phi_k R_k)_b.
 !
-    subroutine add_spin_current(this, n, r, ct)
+    subroutine add_spin_current(this, n, ct)
         type(jtensor_t) :: this
         integer(I4), intent(in) :: n
-        real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(inout) :: ct
 
-        integer(I4) :: b, q, m, k, ip, nv
-        real(DP), dimension(3) :: w, v
-        ! f(k,b) = (r x R_k)_b
-        real(DP), dimension(this%na,3) :: f
+        integer(I4) :: b, q, m, ip, nv
+        real(DP), dimension(3) :: w
 
         nv=this%na
         do q=1,3
@@ -702,15 +817,52 @@ contains
                     call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, w)
                 end do
             end do
-            if (.not.this%xdens%london2c) cycle
+        end do
 
-            call times(this%xdens%s2c0(:,:,q), this%bfm, this%pdbfm)
-            do b=1,3
+    contains
+        ! y = d x over the active functions
+        subroutine times(d, x, y)
+            real(DP), dimension(:,:), intent(in) :: d, x
+            real(DP), dimension(:,:), intent(inout) :: y
+
+            if (this%na < this%nv) then
+                call gather_sub(this, d, this%psub)
+                call dens_times(this, 'n', this%psub, x, y, n)
+            else
+                call dens_times(this, 'n', d, x, y, n)
+            end if
+        end subroutine
+    end subroutine
+
+!
+! The terms of the spin current that London orbitals add, see
+! add_spin_current. s0(:,:,q) holds Im P^q for q = x, y, z. The terms for
+! the field direction c enter column b of the tensor with the weight
+! wt(b,c): the unit matrix for closed shells, one determinant's share for
+! open shells (format version 2).
+!
+    subroutine add_spin_london(this, n, r, s0, wt, ct)
+        type(jtensor_t) :: this
+        integer(I4), intent(in) :: n
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:,:), intent(in) :: s0
+        real(DP), dimension(3,3), intent(in) :: wt
+        real(DP), dimension(:,:), intent(inout) :: ct
+
+        integer(I4) :: b, c, q, m, k, ip, nv
+        real(DP), dimension(3) :: w, v
+        ! f(k,c) = (r x R_k)_c
+        real(DP), dimension(this%na,3) :: f
+
+        nv=this%na
+        do q=1,3
+            call times(s0(:,:,q), this%bfm, this%pdbfm)
+            do c=1,3
                 do ip=1,n
                     call london_factors(this, r(:,ip), f)
-                    this%lbfm(1:nv,ip)=f(:,b)*this%bfm(1:nv,ip)
+                    this%lbfm(1:nv,ip)=f(:,c)*this%bfm(1:nv,ip)
                 end do
-                call times(this%xdens%s2c0(:,:,q), this%lbfm, this%dlbfm)
+                call times(s0(:,:,q), this%lbfm, this%dlbfm)
                 do ip=1,n
                     call london_factors(this, r(:,ip), f)
                     v=D0
@@ -720,10 +872,10 @@ contains
                     end do
                     do m=1,3
                         w(m)=sum((this%dlbfm(1:nv,ip)- &
-                            this%pdbfm(1:nv,ip)*f(:,b))*this%drm(1:nv,m,ip))
+                            this%pdbfm(1:nv,ip)*f(:,c))*this%drm(1:nv,m,ip))
                     end do
-                    ! minus (e_m x v)_b
-                    select case (b)
+                    ! minus (e_m x v)_c
+                    select case (c)
                     case (1)
                         w(2)=w(2)-v(3)
                         w(3)=w(3)+v(2)
@@ -734,7 +886,11 @@ contains
                         w(1)=w(1)-v(2)
                         w(2)=w(2)+v(1)
                     end select
-                    call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, DP50*w)
+                    do b=1,3
+                        if (wt(b,c) == D0) cycle
+                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, &
+                            DP50*wt(b,c)*w)
+                    end do
                 end do
             end do
         end do
@@ -772,8 +928,6 @@ contains
         real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(out) :: ct
 
-        real(DP), dimension(3,3), parameter :: UNIT3 = reshape( &
-            [D1, D0, D0, D0, D1, D0, D0, D0, D1], [3, 3])
         integer(I4) :: b, q, m, ip, nv
         logical :: screened
         real(DP), dimension(3) :: w

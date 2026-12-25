@@ -80,7 +80,8 @@ xdens2c=XDENS\_2C
     Experimental. Compute the Pauli current (orbital current plus half the
     curl of the induced spin density) from two-component, spin-orbit
     densities in the ``XDENS_2C`` format, written by
-    ``tools/pyscf2gimic/xdens2c.py``; see
+    ``tools/pyscf2gimic/xdens2c.py``, or by ``xdens2c_open.py`` for
+    molecules with unpaired electrons; see
     ``doc/two-component-density-format.md``. The current operator is the
     non-relativistic one, so do not trust the current close to heavy nuclei.
     ``GIAO=on`` and ``spherical=on`` are errors, and ``openshell``,
@@ -90,6 +91,13 @@ xdens2c=XDENS\_2C
 xdens2c\_current=total
     With ``xdens2c``: ``total``, or only the ``orbital`` or the ``spin``
     part of the current.
+
+xdens2c\_part=total
+    With an open-shell ``XDENS_2C`` file (format version 2): ``total`` gives
+    the thermal average of the current at ``Properties.temperature``,
+    ``orbital`` the temperature-independent part and ``curie`` the part
+    proportional to 1/T, as ``xdens4c_part``. Anything but ``total`` is an
+    error for a closed-shell file.
 
 xdensff=XDENS\_FF
     Experimental. Compute the current density in a finite magnetic field

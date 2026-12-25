@@ -49,6 +49,17 @@ module dens_class
         logical :: two_c=.false., london2c=.false.
         real(DP), dimension(:,:,:,:), pointer :: s2c => null()
         real(DP), dimension(:,:,:), pointer :: s2c0 => null()
+        ! format version 2 (open shells): p2c0(:,:,k,i) holds Re P^0 (k=0)
+        ! and Im P^k of the determinant magnetised along i, and w2c(b,i,c)
+        ! the weight of its field-dependent terms for the field direction c
+        ! in the response to the field along b. spin2c is the effective
+        ! spin S and g2c(b,u) the g tensor (field b, effective spin u). da
+        ! and s2c hold the part of the current that the input asks for
+        logical :: two_c_v2=.false., curie_only2c=.false.
+        real(DP) :: spin2c=D0
+        real(DP), dimension(3,3) :: g2c=D0
+        real(DP), dimension(3,3,3) :: w2c=D0
+        real(DP), dimension(:,:,:,:), pointer :: p2c0 => null()
         ! xdensff (experimental, doc/finite-field-density-format.md): the
         ! density of a calculation in the field ff_field (atomic units).
         ! ffre(:,:,q) and ffim(:,:,q) are the real and the imaginary part
@@ -519,13 +530,31 @@ contains
     ! matrices P^0, P^x, P^y, P^z, each as real part and imaginary part.
     ! Hermiticity and the time-reversal symmetry of a closed shell leave one
     ! part of each: the other one is checked to be zero and dropped.
-    subroutine read_dens2c(this, fname)
+    !
+    ! Version 2 is for open shells: after the gauge origin come the
+    ! effective spin S, the g tensor (three lines, g(b,u) for the field
+    ! along b and the effective spin along u), the weights w(b,i,c) (nine
+    ! lines) and 36 matrices: Re P^0, Im P^x, Im P^y, Im P^z of the
+    ! determinants i = 1, 2, 3; Im dP^0/dB_b and Re dP^k/dB_b of the orbital
+    ! response for b = x, y, z; Im P^0 and Re P^k of the zero-field state
+    ! with the effective spin along u = x, y, z, per unit of spin. The
+    ! response matrices that are kept hold
+    !
+    !   M_b - S(S+1)/(6kT) sum_u g(b,u) M_u
+    !
+    ! for part='total', and one of the two terms for 'orbital' and 'curie'.
+    ! temperature is in K. Version 1 accepts part='total' only.
+    subroutine read_dens2c(this, fname, part, temperature)
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: fname
+        character(*), intent(in), optional :: part
+        real(DP), intent(in), optional :: temperature
 
+        real(DP), parameter :: KBOLTZ_AU = 3.166811563d-6
         character(64) :: tag, dtype
-        integer(I4) :: version, n, ncgto, b, k, ios, lambda
-        real(DP) :: extra
+        character(16) :: what
+        integer(I4) :: version, n, ncgto, b, k, ios, lambda, i, u
+        real(DP) :: extra, fac
         real(DP), dimension(3) :: origin
         real(DP), dimension(:,:,:), allocatable :: re, im
         type(reorder_t) :: order
@@ -544,12 +573,27 @@ contains
                 &with GIMIC-XDENS2C')
             stop 1
         end if
-        if (version /= 1) then
+        if (version < 1 .or. version > 2) then
             write(str_g, '(a,i0,a)') 'xdens2c: format version ', version, &
-                ' is not supported (only 1)'
+                ' is not supported (only 1 and 2)'
             call msg_error(str_g)
             stop 1
         end if
+        what='total'
+        if (present(part)) what=part
+        if (what /= 'total' .and. what /= 'orbital' .and. what /= 'curie') then
+            call msg_error('xdens2c_part must be total, orbital or curie, &
+                &not ' // trim(what))
+            stop 1
+        end if
+        if (version /= 2 .and. what /= 'total') then
+            call msg_error('xdens2c_part=' // trim(what) // ' needs an &
+                &open-shell file (format version 2); ' // trim(fname) // &
+                ' is for a closed shell')
+            stop 1
+        end if
+        this%two_c_v2=(version == 2)
+        this%curie_only2c=(version == 2 .and. what == 'curie')
         dtype=''
         read(XDFD, *, iostat=ios) dtype
         if (ios /= 0 .or. trim(dtype) /= '2c_pauli') then
@@ -581,7 +625,13 @@ contains
 
         if (associated(this%s2c)) deallocate(this%s2c)
         if (associated(this%s2c0)) deallocate(this%s2c0)
+        if (associated(this%p2c0)) deallocate(this%p2c0)
         allocate(this%s2c(n,n,3,3))
+        if (this%two_c_v2) then
+            call read_open_shell()
+            call finish()
+            return
+        end if
         if (this%london2c) allocate(this%s2c0(n,n,3))
         allocate(re(n,n,0:3), im(n,n,0:3))
         do b=0,3
@@ -602,37 +652,176 @@ contains
             end if
         end do
         deallocate(re, im)
-        read(XDFD, *, iostat=ios) extra
-        if (ios == 0) then
-            call msg_error('xdens2c: ' // trim(fname) // ' has more data &
-                &than the 32 matrices of its header')
-            stop 1
-        end if
-        close(XDFD)
-
-        this%two_c=.true.
-        ! the orbital current is that of the code for XDENS
-        settings%use_giao=this%london2c
-        settings%gauge_origin=D0
-        if (.not.this%london2c) settings%gauge_origin=origin
-
-        if (is_turbomole) then
-            call new_reorder(order, this%mol)
-            call msg_info('Reordering densities [TURBOMOLE]')
-            call turbo_reorder(order)
-            do b=0,3
-                call reorder_matrix(order, this%da(:,:,b))
-                do k=1,3
-                    if (b > 0) call reorder_matrix(order, this%s2c(:,:,k,b))
-                    if (b == 0 .and. this%london2c) then
-                        call reorder_matrix(order, this%s2c0(:,:,k))
-                    end if
-                end do
-            end do
-            call del_reorder(order)
-        end if
+        call finish()
 
     contains
+        subroutine finish()
+            ! more numbers mean another basis set or another format version
+            read(XDFD, *, iostat=ios) extra
+            if (ios == 0) then
+                write(str_g, '(a,i0,a)') 'xdens2c: ' // trim(fname) // &
+                    ' has more data than the ', merge(36, 32, this%two_c_v2), &
+                    ' matrices of its header'
+                call msg_error(str_g)
+                stop 1
+            end if
+            close(XDFD)
+
+            this%two_c=.true.
+            ! the orbital current is that of the code for XDENS
+            settings%use_giao=this%london2c
+            settings%gauge_origin=D0
+            if (.not.this%london2c) settings%gauge_origin=origin
+
+            if (is_turbomole) then
+                call new_reorder(order, this%mol)
+                call msg_info('Reordering densities [TURBOMOLE]')
+                call turbo_reorder(order)
+                do b=0,3
+                    call reorder_matrix(order, this%da(:,:,b))
+                    do k=1,3
+                        if (b > 0) call reorder_matrix(order, this%s2c(:,:,k,b))
+                        if (b == 0 .and. associated(this%s2c0)) then
+                            call reorder_matrix(order, this%s2c0(:,:,k))
+                        end if
+                    end do
+                end do
+                if (this%two_c_v2) then
+                    do i=1,3
+                        do k=0,3
+                            call reorder_matrix(order, this%p2c0(:,:,k,i))
+                        end do
+                    end do
+                end if
+                call del_reorder(order)
+            end if
+        end subroutine
+
+        ! format version 2: the rest of the header and the 36 matrices
+        subroutine read_open_shell()
+            integer(I4) :: imat
+            real(DP), dimension(:,:,:,:), allocatable :: zf
+
+            this%spin2c=huge(D1)
+            this%g2c=huge(D1)
+            this%w2c=huge(D1)
+            read(XDFD, *, iostat=ios) this%spin2c
+            do b=1,3
+                if (ios == 0) read(XDFD, *, iostat=ios) this%g2c(b,:)
+            end do
+            do b=1,3
+                do i=1,3
+                    if (ios == 0) read(XDFD, *, iostat=ios) this%w2c(b,i,:)
+                end do
+            end do
+            if (ios == 0) then
+                if (.not.all_set([this%spin2c]) .or. &
+                    .not.all_set(reshape(this%g2c, [9])) .or. &
+                    .not.all_set(reshape(this%w2c, [27]))) ios=1
+            end if
+            if (ios == 0) then
+                ! half-integer or integer, at least 1/2
+                if (this%spin2c < DP50 .or. abs(D2*this%spin2c- &
+                    nint(D2*this%spin2c)) > 1.d-10) ios=1
+            end if
+            if (ios /= 0) then
+                call msg_error('xdens2c: the header of ' // trim(fname) // &
+                    ' has no valid spin, g tensor and weights')
+                stop 1
+            end if
+            if (what /= 'orbital') then
+                if (.not.present(temperature)) then
+                    call msg_error('xdens2c: a temperature is needed')
+                    stop 1
+                end if
+                if (.not.temperature > D0) then
+                    call msg_error('xdens2c: the temperature must be positive')
+                    stop 1
+                end if
+            end if
+
+            allocate(this%p2c0(n,n,0:3,3), zf(n,n,0:3,3))
+            imat=0
+            do i=1,3
+                do k=0,3
+                    imat=imat+1
+                    call read_checked_matrix('xdens2c', fname, imat, 36, &
+                        this%p2c0(:,:,k,i))
+                end do
+                call check_parts(this%p2c0(:,:,:,i), .true., &
+                    'the unperturbed matrices')
+            end do
+            ! the density of the average of the three determinants
+            this%da(:,:,0)=(this%p2c0(:,:,0,1)+this%p2c0(:,:,0,2)+ &
+                this%p2c0(:,:,0,3))/3.d0
+            do b=1,3
+                do k=0,3
+                    imat=imat+1
+                    call read_checked_matrix('xdens2c', fname, imat, 36, &
+                        zf(:,:,k,b))
+                end do
+                call check_parts(zf(:,:,:,b), .false., 'the response matrices')
+                ! the convention of XDENS for a perturbed density
+                this%da(:,:,b)=-D2*zf(:,:,0,b)
+                this%s2c(:,:,:,b)=zf(:,:,1:3,b)
+            end do
+            do u=1,3
+                do k=0,3
+                    imat=imat+1
+                    call read_checked_matrix('xdens2c', fname, imat, 36, &
+                        zf(:,:,k,u))
+                end do
+                call check_parts(zf(:,:,:,u), .false., &
+                    'the zero-field current matrices')
+            end do
+            if (what == 'curie') then
+                this%da(:,:,1:3)=D0
+                this%s2c=D0
+            end if
+            if (what /= 'orbital') then
+                ! thermal average of the effective spin in the field:
+                ! <S_u> = -S(S+1)/(3kT) mu_B g_bu B_b with mu_B = 1/2
+                fac=-this%spin2c*(this%spin2c+D1)/ &
+                    (6.d0*KBOLTZ_AU*temperature)
+                do b=1,3
+                    do u=1,3
+                        this%da(:,:,b)=this%da(:,:,b)- &
+                            D2*fac*this%g2c(b,u)*zf(:,:,0,u)
+                        this%s2c(:,:,:,b)=this%s2c(:,:,:,b)+ &
+                            fac*this%g2c(b,u)*zf(:,:,1:3,u)
+                    end do
+                end do
+            end if
+            deallocate(zf)
+        end subroutine
+
+        ! Re P^0 and Re P^k are symmetric, Im P^0 and Im P^k antisymmetric.
+        ! even: m holds Re P^0, Im P^k; otherwise Im P^0, Re P^k
+        subroutine check_parts(m, even, name)
+            real(DP), dimension(:,:,0:), intent(in) :: m
+            logical, intent(in) :: even
+            character(*), intent(in) :: name
+
+            integer(I4) :: q
+            real(DP) :: err, scal
+
+            err=D0
+            scal=max(D1, maxval(abs(m)))
+            do q=0,3
+                if (even .eqv. (q == 0)) then
+                    err=max(err, maxval(abs(m(:,:,q)-transpose(m(:,:,q)))))
+                else
+                    err=max(err, maxval(abs(m(:,:,q)+transpose(m(:,:,q)))))
+                end if
+            end do
+            if (err > SYM_TOL_2C*scal) then
+                write(str_g, '(a,es9.2)') 'xdens2c: ' // name // ' do not &
+                    &belong to Hermitian density matrices: ', err
+                call msg_error(str_g)
+                stop 1
+            end if
+        end subroutine
+
         ! P^0 and P^k are Hermitian. Time reversal makes P^0 real and P^k
         ! imaginary at zero field, and the other way round to first order
         subroutine check_symmetry(b, scal)
@@ -923,7 +1112,9 @@ contains
         this%four_c=.false.
         if (associated(this%s2c)) deallocate(this%s2c)
         if (associated(this%s2c0)) deallocate(this%s2c0)
+        if (associated(this%p2c0)) deallocate(this%p2c0)
         this%two_c=.false.
+        this%two_c_v2=.false.
         if (associated(this%ffre)) deallocate(this%ffre)
         if (associated(this%ffim)) deallocate(this%ffim)
         this%ff=.false.
