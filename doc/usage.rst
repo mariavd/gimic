@@ -460,6 +460,23 @@ a calculation that is set up in Python, call ``pyscf2gimic.run(mf)`` with the
 converged SCF object. See ``tools/pyscf2gimic/README.md`` for the conventions
 and the validation against TURBOMOLE.
 
+Meta-GGA functionals (TPSS, TPSSh, M06-L, r2SCAN, ...) need the fork
+https://github.com/mariavd/pyscf-properties, whose NMR module has their
+magnetic response (set ``PYSCF_EXT_PATH`` to a clone of it); the released
+``pyscf-properties`` stops with ``NotImplementedError``. The kinetic energy
+density of these functionals is not gauge invariant in a magnetic field,
+and ``--tau-gauge`` chooses how it is generalized: ``dobson`` (default)
+uses :math:`\tau - |\mathbf{j}_p|^2/2n`, which makes the functional depend on
+the induced current density, and ``ms`` uses the kinetic energy density with
+the vector potential of the external field (Maximoff and Scuseria). They
+correspond to the default of TURBOMOLE's ``mpshift`` and to its
+``$curswitchdisengage``. The two give different current densities; for
+open-shell molecules the difference can be large (tens of ppm in the
+nitrogen shielding of NH\ :sub:`2` with TPSS). ``check_mgga.py`` in
+``tools/pyscf2gimic`` compares the shieldings that GIMIC integrates with the
+analytic ones of PySCF. The densities of nuclear moments (``--nuclei``) are
+not available for meta-GGA functionals.
+
 With ``--nuclei 1,4`` (or ``--nuclei all``) the script also writes
 ``XDENS_NUC``, the densities for the currents induced by the magnetic
 moments of those nuclei; see :doc:`nuclear-moment`.
