@@ -113,6 +113,7 @@ contains
         call getkw(input, 'Advanced.paramag',settings%use_paramag)
         call getkw(input, 'xdens4c', settings%xdens4c)
         settings%four_c = (len_trim(settings%xdens4c) > 0)
+        call getkw(input, 'xdens4c_part', settings%xdens4c_part)
         call getkw(input, 'xdens2c', settings%xdens2c)
         call getkw(input, 'xdens2c_current', settings%xdens2c_current)
         settings%two_c = (len_trim(settings%xdens2c) > 0)
@@ -327,9 +328,28 @@ contains
 
         balance='RKB'
         if (xdens%rmb4c) balance='RMB'
+        if (xdens%four_c_v3) then
+            write(str_g, '(a,f4.1,a,3f11.7)') 'xdens4c: open shell, S =', &
+                xdens%spin4c, ', g (diagonal)', xdens%g4c(1,1), &
+                xdens%g4c(2,2), xdens%g4c(3,3)
+            call msg_info(str_g)
+            select case (settings%xdens4c_part)
+                case ('orbital')
+                    call msg_info('xdens4c: only the orbital part of the &
+                        &current (independent of the temperature)')
+                case ('curie')
+                    write(str_g, '(a,f10.3,a)') 'xdens4c: only the Curie &
+                        &part of the current, at', settings%temperature, ' K'
+                    call msg_info(str_g)
+                case default
+                    write(str_g, '(a,f10.3,a)') 'xdens4c: thermal average &
+                        &of the current at', settings%temperature, ' K'
+                    call msg_info(str_g)
+            end select
+        end if
         if (xdens%london4c) then
             call msg_info('xdens4c: ' // balance // ', London orbitals')
-        else if (xdens%four_c_v2) then
+        else if (xdens%four_c_v2 .or. xdens%four_c_v3) then
             write(str_g, '(3a,3f12.6)') 'xdens4c: ', balance, &
                 ', common gauge origin (bohr)', xdens%gauge4c
             call msg_info(str_g)
@@ -622,7 +642,8 @@ contains
 
     subroutine read_run_dens()
         if (settings%four_c) then
-            call read_dens4c(xdens, settings%xdens4c)
+            call read_dens4c(xdens, settings%xdens4c, settings%xdens4c_part, &
+                settings%temperature)
         else if (settings%two_c) then
             call read_dens2c(xdens, settings%xdens2c)
         else if (settings%finite_field) then

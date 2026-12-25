@@ -47,7 +47,10 @@ from the field response. Agreement for HF and B3LYP: 1e-7 or better.
 
 `xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`
 two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
-`doc/two-component-density-format.md`.
+`doc/two-component-density-format.md`. `xdens4c_open.py` is the
+four-component exporter for molecules with unpaired electrons
+(Kramers-unrestricted Hartree–Fock; orbital and Curie part of the current,
+see "Version 3" in `doc/four-component-density-format.md`).
 
 ## Finite magnetic fields (experimental)
 

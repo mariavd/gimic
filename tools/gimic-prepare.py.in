@@ -202,9 +202,33 @@ def four_c_setting(args, rec, quiet=False):
                        ('--spin-rotation', getattr(args, 'spin_rotation', False) or (rec and rec.get('spin_rotation')))):
         if given:
             sys.exit('%s does not go with four-component densities (XDENS4C)' % opt)
+    # open shells (format version 3): the part of the current and the
+    # temperature of the thermal average
+    FOUR_C_OPEN.clear()
+    part = getattr(args, 'part', None) or (rec and rec.get('four_c_part'))
+    temperature = args.temperature if args.temperature is not None else (rec and rec.get('four_c_temperature'))
+    if model.startswith('open shell'):
+        if temperature is not None and not temperature > 0.0:
+            sys.exit('--temperature: a positive temperature in K')
+        FOUR_C_OPEN.update(four_c_part=part or 'total',
+                           four_c_temperature=298.15 if temperature is None else float(temperature))
+        if FOUR_C_OPEN['four_c_part'] == 'orbital':
+            model += '; only the orbital part of the current (independent of the temperature)'
+        elif FOUR_C_OPEN['four_c_part'] == 'curie':
+            model += '; only the Curie part of the current, at %.2f K' % FOUR_C_OPEN['four_c_temperature']
+        else:
+            model += '; thermal average of the current at %.2f K' % FOUR_C_OPEN['four_c_temperature']
+    elif part and part != 'total':
+        sys.exit('--part %s needs an open-shell XDENS4C file (format version 3)' % part)
+    elif args.temperature is not None:
+        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C file')
     if not quiet:
         print('Four-component current from XDENS4C (experimental): %s' % model)
     return True
+
+
+# set by four_c_setting for an open-shell XDENS4C file; saved with the run
+FOUR_C_OPEN = {}
 
 
 def four_c_model():
@@ -217,22 +241,31 @@ def four_c_model():
         size = f.readline().split()
         flags = f.readline().split()      # version 2: London orbitals, magnetic balance
         origin = f.readline().split()     # version 2: common gauge origin
-    if head not in (['GIMIC-XDENS4C', '1'], ['GIMIC-XDENS4C', '2']):
-        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1" or "GIMIC-XDENS4C 2"')
+        spin = f.readline().split()       # version 3: effective spin
+    if head not in (['GIMIC-XDENS4C', '1'], ['GIMIC-XDENS4C', '2'], ['GIMIC-XDENS4C', '3']):
+        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C" and the version 1, 2 or 3')
     version = int(head[1])
     if len(size) != 1 or not size[0].isdigit() or int(size[0]) < 1:
         sys.exit('XDENS4C: the second line is not the number of basis functions')
     london = rmb = False
-    if version == 2:
+    if version >= 2:
         try:
             ok = len(origin) == 3 and all(math.isfinite(float(x.replace('D', 'E').replace('d', 'e'))) for x in origin)
         except ValueError:
             ok = False
         if len(flags) != 2 or not set(flags) <= {'0', '1'} or not ok:
-            sys.exit('XDENS4C: version 2 needs a line with two switches, each 0 or 1 (London orbitals, magnetic '
+            sys.exit('XDENS4C: versions 2 and 3 need a line with two switches, each 0 or 1 (London orbitals, magnetic '
                      'balance), and a line with the three coordinates of the gauge origin')
         london, rmb = flags[0] == '1', flags[1] == '1'
     model = '%s, %s' % ('RMB' if rmb else 'RKB', 'London orbitals' if london else 'common gauge origin of the export')
+    if version == 3:
+        try:
+            ok = len(spin) == 1 and float(spin[0]) >= 0.5 and (2 * float(spin[0])).is_integer()
+        except ValueError:
+            ok = False
+        if not ok:
+            sys.exit('XDENS4C: version 3 needs a line with the effective spin after the gauge origin')
+        model = 'open shell, S = %s, %s' % (spin[0], model)
     if not os.path.isfile('xdens4c.json'):
         print('XDENS4C: no xdens4c.json here, so it is not verified that MOL and XDENS4C belong together')
         return model
@@ -260,6 +293,15 @@ def four_c_model():
 def four_c_input(text):
     """the input for XDENS4C instead of XDENS"""
     text = text.replace('xdens="../XDENS"\n', 'xdens4c="../XDENS4C"   # experimental, four-component\n', 1)
+    if FOUR_C_OPEN:
+        text = text.replace('xdens4c="../XDENS4C"   # experimental, four-component\n',
+                            'xdens4c="../XDENS4C"   # experimental, four-component, open shell\n'
+                            'xdens4c_part=%s\n' % FOUR_C_OPEN['four_c_part'], 1)
+        line = '    temperature=%r\n' % FOUR_C_OPEN['four_c_temperature']
+        if 'Properties {\n' in text:
+            text = text.replace('Properties {\n', 'Properties {\n' + line, 1)
+        else:
+            text = text.rstrip('\n') + '\nProperties {\n' + line + '}\n'
     return text.replace('    GIAO=on\n', '', 1)
 
 
@@ -488,6 +530,7 @@ def write_input(p, dirname):
                         down=-p['down'], up=p['up'], inn=-p['in'], out=p['out'],
                         dw=dw, dh=dh, rotation=rotation)
     if p.get('four_component'):
+        p.update(FOUR_C_OPEN)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -1249,6 +1292,7 @@ def main_3d(args, ask, atoms, rec):
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
+        p.update(FOUR_C_OPEN)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -1725,8 +1769,8 @@ def main_shielding(args, ask, rec):
         sys.exit('--gtensor needs an open-shell density (--openshell)')
     if (args.so_charges or args.nuclear_so_charges) and not gtensor:
         sys.exit('--so-charges and --nuclear-so-charges need --gtensor')
-    if args.temperature is not None and not hyperfine:
-        sys.exit('--temperature needs --hyperfine')
+    if args.temperature is not None and not hyperfine and not FOUR_C_OPEN:
+        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C file')
     if hyperfine and not openshell:
         sys.exit('--hyperfine needs an open-shell density (--openshell)')
     if args.temperature is not None and args.temperature <= 0.0:
@@ -1917,6 +1961,7 @@ def main_shielding(args, ask, rec):
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
+        p.update(FOUR_C_OPEN)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -2104,7 +2149,11 @@ def parse_args():
     ap.add_argument('--so-charges', nargs='+', type=float, metavar='Z',
                     help='--gtensor: charge of each atom in the spin-orbit operator, 0 for the default')
     ap.add_argument('--temperature', type=float, metavar='T',
-                    help='--hyperfine: temperature in K of the spin part of the shieldings [298.15]')
+                    help='--hyperfine: temperature in K of the spin part of the shieldings [298.15]; '
+                         'open-shell XDENS4C: temperature of the thermal average of the current')
+    ap.add_argument('--part', choices=('total', 'orbital', 'curie'),
+                    help='open-shell XDENS4C: the thermal average of the current [total], its '
+                         'temperature-independent part (orbital) or the part proportional to 1/T (curie)')
     ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
                     help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
     ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',

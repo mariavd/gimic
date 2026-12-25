@@ -31,6 +31,17 @@ module dens_class
         logical :: london4c=.false., rmb4c=.false.
         real(DP), dimension(3) :: gauge4c=D0
         real(DP), dimension(:,:,:), pointer :: s4c0 => null()
+        ! format version 3 (open shells): s4c0r(:,:,q,i) holds N and S^n of
+        ! the determinant magnetised along i, and w4c(b,i,c) the weight of
+        ! its field-dependent basis terms for the field direction c in the
+        ! response to the field along b. spin4c is the effective spin S,
+        ! g4c(b,u) the g tensor (field b, effective spin u). s4c holds the
+        ! part of the current that the input asks for, see read_dens4c
+        logical :: four_c_v3=.false., curie_only4c=.false.
+        real(DP) :: spin4c=D0
+        real(DP), dimension(3,3) :: g4c=D0
+        real(DP), dimension(3,3,3) :: w4c=D0
+        real(DP), dimension(:,:,:,:), pointer :: s4c0r => null()
         ! xdens2c (experimental, doc/two-component-density-format.md): the
         ! spin-free matrices are in da as for a closed-shell XDENS file.
         ! s2c(:,:,k,b) = Re dP^k/dB_b and, for London orbitals only,
@@ -276,13 +287,33 @@ contains
     ! the matrices N, S^x, S^y, S^z before the twelve. The matrices are not
     ! symmetric; with a TURBOMOLE MOL file both indices are reordered as for
     ! XDENS.
-    subroutine read_dens4c(this, fname)
+    !
+    ! Version 3 is for open shells: after the gauge origin come the effective
+    ! spin S, the g tensor (one line per field direction), the weights
+    ! w(b,i,c) (nine lines, b outermost, c within a line) and 36 matrices:
+    ! N, S^x, S^y, S^z of the determinants magnetised along x, y, z, then
+    ! A, B^x, B^y, B^z of the orbital response to the field along x, y, z,
+    ! then A, B^x, B^y, B^z of the zero-field current J_u per unit of spin
+    ! for the effective spin along u = x, y, z. The matrices kept in s4c are
+    !
+    !   A^b - S(S+1)/(6kT) sum_u g_bu A_u   (and the same for B)
+    !
+    ! for part='total', and one of the two terms for 'orbital' and 'curie'.
+    ! temperature is in K. Versions 1 and 2 are closed shells and accept
+    ! part='total' only.
+    subroutine read_dens4c(this, fname, part, temperature)
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: fname
+        character(*), intent(in), optional :: part
+        real(DP), intent(in), optional :: temperature
 
+        real(DP), parameter :: KBOLTZ_AU = 3.166811563d-6
         character(64) :: tag
+        character(16) :: what
         integer(I4) :: version, n, ncgto, b, q, ios, lambda, mu, nmat, imat
-        real(DP) :: extra
+        integer(I4) :: i, u
+        real(DP) :: extra, fac
+        real(DP), dimension(:,:,:,:), allocatable :: zf
         type(reorder_t) :: order
 
         ncgto=get_ncgto(this%mol)
@@ -302,9 +333,9 @@ contains
                 &with GIMIC-XDENS4C')
             stop 1
         end if
-        if (version /= 1 .and. version /= 2) then
+        if (version < 1 .or. version > 3) then
             write(str_g, '(a,i0,a)') 'xdens4c: format version ', version, &
-                ' is not supported (only 1 and 2)'
+                ' is not supported (only 1, 2 and 3)'
             call msg_error(str_g)
             stop 1
         end if
@@ -316,11 +347,26 @@ contains
             stop 1
         end if
 
+        what='total'
+        if (present(part)) what=part
+        if (what /= 'total' .and. what /= 'orbital' .and. what /= 'curie') then
+            call msg_error('xdens4c_part must be total, orbital or curie, &
+                &not ' // trim(what))
+            stop 1
+        end if
+        if (version /= 3 .and. what /= 'total') then
+            call msg_error('xdens4c_part=' // trim(what) // ' needs an &
+                &open-shell file (format version 3); ' // trim(fname) // &
+                ' is for a closed shell')
+            stop 1
+        end if
         this%four_c_v2=(version == 2)
+        this%four_c_v3=(version == 3)
+        this%curie_only4c=(version == 3 .and. what == 'curie')
         this%london4c=.false.
         this%rmb4c=.false.
         this%gauge4c=D0
-        if (this%four_c_v2) then
+        if (version >= 2) then
             lambda=-1
             mu=-1
             this%gauge4c=huge(D1)
@@ -338,9 +384,49 @@ contains
             this%london4c=(lambda == 1)
             this%rmb4c=(mu == 1)
         end if
+        if (this%four_c_v3) then
+            this%spin4c=huge(D1)
+            this%g4c=huge(D1)
+            this%w4c=huge(D1)
+            read(XDFD, *, iostat=ios) this%spin4c
+            do b=1,3
+                if (ios == 0) read(XDFD, *, iostat=ios) this%g4c(b,:)
+            end do
+            do b=1,3
+                do i=1,3
+                    if (ios == 0) read(XDFD, *, iostat=ios) this%w4c(b,i,:)
+                end do
+            end do
+            if (ios == 0) then
+                if (.not.all_set([this%spin4c]) .or. &
+                    .not.all_set(reshape(this%g4c, [9])) .or. &
+                    .not.all_set(reshape(this%w4c, [27]))) ios=1
+            end if
+            if (ios == 0) then
+                ! half-integer or integer, at least 1/2
+                if (this%spin4c < DP50 .or. abs(D2*this%spin4c- &
+                    nint(D2*this%spin4c)) > 1.d-10) ios=1
+            end if
+            if (ios /= 0) then
+                call msg_error('xdens4c: the header of ' // trim(fname) // &
+                    ' has no valid spin, g tensor and weights')
+                stop 1
+            end if
+            if (what /= 'orbital') then
+                if (.not.present(temperature)) then
+                    call msg_error('xdens4c: a temperature is needed')
+                    stop 1
+                end if
+                if (.not.temperature > D0) then
+                    call msg_error('xdens4c: the temperature must be positive')
+                    stop 1
+                end if
+            end if
+        end if
 
         if (associated(this%s4c)) deallocate(this%s4c)
         if (associated(this%s4c0)) deallocate(this%s4c0)
+        if (associated(this%s4c0r)) deallocate(this%s4c0r)
         allocate(this%s4c(n,n,0:3,3))
         nmat=12
         imat=0
@@ -351,11 +437,42 @@ contains
                 call read_matrix(this%s4c0(:,:,q))
             end do
         end if
+        if (this%four_c_v3) then
+            nmat=36
+            allocate(this%s4c0r(n,n,0:3,3))
+            do i=1,3
+                do q=0,3
+                    call read_matrix(this%s4c0r(:,:,q,i))
+                end do
+            end do
+        end if
         do b=1,3
             do q=0,3
                 call read_matrix(this%s4c(:,:,q,b))
             end do
         end do
+        if (this%four_c_v3) then
+            allocate(zf(n,n,0:3,3))
+            do u=1,3
+                do q=0,3
+                    call read_matrix(zf(:,:,q,u))
+                end do
+            end do
+            if (what == 'curie') this%s4c=D0
+            if (what /= 'orbital') then
+                ! thermal average of the effective spin in the field:
+                ! <S_u> = -S(S+1)/(3kT) mu_B g_bu B_b with mu_B = 1/2
+                fac=-this%spin4c*(this%spin4c+D1)/ &
+                    (6.d0*KBOLTZ_AU*temperature)
+                do b=1,3
+                    do u=1,3
+                        this%s4c(:,:,:,b)=this%s4c(:,:,:,b)+ &
+                            fac*this%g4c(b,u)*zf(:,:,:,u)
+                    end do
+                end do
+            end if
+            deallocate(zf)
+        end if
         ! more numbers mean another basis set or another format version
         read(XDFD, *, iostat=ios) extra
         if (ios == 0) then
@@ -376,6 +493,9 @@ contains
             do q=0,3
                 if (this%four_c_v2) call reorder_matrix(order, this%s4c0(:,:,q))
                 do b=1,3
+                    if (this%four_c_v3) then
+                        call reorder_matrix(order, this%s4c0r(:,:,q,b))
+                    end if
                     call reorder_matrix(order, this%s4c(:,:,q,b))
                 end do
             end do
@@ -799,6 +919,7 @@ contains
         end if
         if (associated(this%s4c)) deallocate(this%s4c)
         if (associated(this%s4c0)) deallocate(this%s4c0)
+        if (associated(this%s4c0r)) deallocate(this%s4c0r)
         this%four_c=.false.
         if (associated(this%s2c)) deallocate(this%s2c)
         if (associated(this%s2c0)) deallocate(this%s2c0)

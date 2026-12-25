@@ -67,6 +67,15 @@ xdens4c=XDENS4C
     ``openshell``, ``nucleus``, ``calc=edens`` and the rotational
     properties are refused. Default: empty, not used.
 
+xdens4c\_part=total
+    For ``XDENS4C`` files of open-shell molecules (format version 3, written
+    by ``tools/pyscf2gimic/xdens4c_open.py``): ``total`` is the thermal
+    average of the current density at ``Properties.temperature``,
+    ``orbital`` its temperature-independent part and ``curie`` the part
+    proportional to 1/T, which comes from the unequal population of the
+    spin states in the field. Anything but ``total`` is an error for a
+    closed-shell file.
+
 xdens2c=XDENS\_2C
     Experimental. Compute the Pauli current (orbital current plus half the
     curl of the induced spin density) from two-component, spin-orbit
@@ -557,7 +566,8 @@ hyperfine=off
     and write ``hfc_<N>.vtu`` (see :doc:`hyperfine`).
 
 temperature=298.15
-    The temperature in K for the spin part of the shieldings.
+    The temperature in K for the spin part of the shieldings, and for the
+    thermal average of the current of open-shell ``XDENS4C`` files.
 
 gtensor=off
     Open shells only: compute the EPR g tensor from the spin current and

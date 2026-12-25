@@ -124,7 +124,7 @@ contains
             allocate(this%dbm(ncgto,JT_BLOCK,3))
             allocate(this%d2m(ncgto,9,JT_BLOCK))
         end if
-        if (xdens%four_c_v2) then
+        if (xdens%four_c_v2 .or. xdens%four_c_v3) then
             ! dbm: London factor times basis function
             allocate(this%dendbm(ncgto,JT_BLOCK))
             allocate(this%dbm(ncgto,JT_BLOCK,3))
@@ -772,6 +772,8 @@ contains
         real(DP), dimension(:,:), intent(in) :: r
         real(DP), dimension(:,:), intent(out) :: ct
 
+        real(DP), dimension(3,3), parameter :: UNIT3 = reshape( &
+            [D1, D0, D0, D0, D1, D0, D0, D0, D1], [3, 3])
         integer(I4) :: b, q, m, ip, nv
         logical :: screened
         real(DP), dimension(3) :: w
@@ -799,7 +801,17 @@ contains
                 end do
             end do
         end do
-        if (this%xdens%four_c_v2) call add_4c_v2(this, n, r, ct)
+        if (this%xdens%four_c_v2) then
+            call add_4c_v2(this, n, r, this%xdens%s4c0, UNIT3, ct)
+        else if (this%xdens%four_c_v3 .and. &
+            .not.this%xdens%curie_only4c) then
+            ! open shells: the unperturbed density of each determinant
+            ! with its own weights, see doc/four-component-density-format.md
+            do b=1,3
+                call add_4c_v2(this, n, r, this%xdens%s4c0r(:,:,:,b), &
+                    this%xdens%w4c(:,b,:), ct)
+            end do
+        end if
     end subroutine
 
 !
@@ -813,16 +825,22 @@ contains
 ! where rho_k = r - R_k with London orbitals and r - G without. N adds w_a
 ! to T_ab and S^n subtracts eps_amn w_m.
 !
-    subroutine add_4c_v2(this, n, r, ct)
+! s0(:,:,1:4) holds N, S^x, S^y, S^z. The terms for the field direction c
+! enter column b of the tensor with the weight wt(b,c): the unit matrix for
+! closed shells, one determinant's share for open shells (format version 3).
+!
+    subroutine add_4c_v2(this, n, r, s0, wt, ct)
         type(jtensor_t) :: this
         integer(I4), intent(in) :: n
         real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:,:), intent(in), target :: s0
+        real(DP), dimension(3,3), intent(in) :: wt
         real(DP), dimension(:,:), intent(inout) :: ct
 
         integer(I4) :: b, q, m, k, ip, nv
         logical :: screened, london, rmb
         real(DP) :: yf
-        real(DP), dimension(3) :: rr, v
+        real(DP), dimension(3) :: rr, v, wb
         ! w(m,b) at each point; f(k,b) = (r x R_k)_b
         real(DP), dimension(3,3,JT_BLOCK) :: w
         real(DP), dimension(this%na,3) :: f
@@ -844,7 +862,7 @@ contains
         end if
 
         do q=0,3
-            s=>this%xdens%s4c0(:,:,q)
+            s=>s0(:,:,q+1)
             w(:,:,1:n)=D0
             if (screened) then
                 call gather_sub(this, s, this%psub)
@@ -904,12 +922,11 @@ contains
 
             do ip=1,n
                 do b=1,3
+                    wb=matmul(w(:,:,ip), wt(b,:))
                     if (q == 0) then
-                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, &
-                            DP50*w(:,b,ip))
+                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, DP50*wb)
                     else
-                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, &
-                            -DP50*w(:,b,ip))
+                        call add_4c_term(ct(3*(b-1)+1:3*b,ip), q, -DP50*wb)
                     end if
                 end do
             end do
