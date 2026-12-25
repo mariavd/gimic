@@ -1,8 +1,9 @@
 # Four-component current densities: the `XDENS4C` file format
 
-Status: experimental, versions 1 and 2, both implemented. Version 2 (London
-orbitals and magnetic balance) is the one to use for results; version 1 is
-for testing. Approved as the interface for the
+Status: experimental, versions 1 to 3, all implemented. Version 2 (London
+orbitals and magnetic balance) is the one to use for closed-shell results;
+version 1 is for testing; version 3 is for open shells (see "Version 3: open
+shells" at the end). Approved as the interface for the
 four-component (4c) work on 21 December 2026. This document is the
 specification that the exporter (PySCF side, `tools/pyscf2gimic/xdens4c.py`)
 and the evaluator (GIMIC keyword `xdens4c`) are written against; see "Using it"
@@ -535,3 +536,239 @@ The Hartree-Fock state of HOF is unstable (three response eigenvalues of about
 these three modes contain 99-100 % of the difference. Use H2O, not HOF, to
 compare programs. The current with RMB has not been compared point by point
 with another relativistic program.
+
+## Version 3: open shells
+
+Added 25 December 2026. Hartree–Fock only; written by
+`tools/pyscf2gimic/xdens4c_open.py` from `pyscf.prop.nmr.dhf_ku` of
+mariavd/pyscf-properties. The derivation is in the note "Magnetically induced
+currents of open-shell molecules at the relativistic level" (25 December
+2026); this section states what the file holds and how GIMIC uses it.
+
+### What is computed
+
+The ground level of a molecule with unpaired electrons is described by an
+effective spin S (a Kramers pair for S = 1/2). In a magnetic field the level
+splits, and at the temperature T the two states are populated unequally. The
+current density per unit field, averaged over the thermal populations, is
+
+    T_ab(r; T) = T^orb_ab(r) − S(S+1)/(6kT) Σ_u J_au(r) g_bu            (3)
+
+- T^orb is the linear response of the level without its splitting. It does
+  not depend on the temperature.
+- J_u(r) is the current density at zero field of the state with the
+  effective spin along u, per unit of spin. An open-shell relativistic state
+  carries a current without any field.
+- g_bu is the g tensor (field direction b, effective-spin direction u), and
+  −S(S+1)/(6kT) Σ_u g_bu B_b is the thermal average of the spin component u
+  (μ_B = 1/2 in atomic units). The second term of (3) is the Curie part.
+
+Sign and units are those of the rest of this document: minus the electronic
+charge current, per unit field, contracted with +B. The Biot–Savart
+integral of (3) is the shielding of paramagnetic NMR in the form of Kurland
+and McGarvey, σ = σ_orb − S(S+1) μ_B/(3kT g_K μ_N) g·A, with the hyperfine
+tensor A_uv = α² g_K μ_N ∫ (r_K × J_u)_v / r_K³ d³r.
+
+### Three determinants
+
+The producer converges three Kramers-unrestricted determinants, magnetised
+along three orthogonal directions (the principal axes of g gᵀ, so that the
+result does not depend on the orientation of the molecule). Their zero-field
+densities give J_u and g. For the orbital part each determinant i is used
+with the one field direction f_i that exerts no torque on its magnetisation,
+with the two spin-rotation modes removed from the response equations; a
+field in another direction would turn the spin at no cost in energy, which
+is what the Curie part already describes. The response to a field along b is
+the combination Σ_i (F⁻¹)_bi (response of determinant i to f_i), where the
+rows of F are the f_i.
+
+Equations (1) and (2) hold for each determinant unchanged, because they are
+identities of the spin algebra. Two things differ from a closed shell:
+
+- N and S^n depend on the determinant (in second order of the spin-orbit
+  coupling). The file therefore holds N_i, S^n_i for i = 1, 2, 3 and the
+  weights w(b,i,c) = (F⁻¹)_bi f_ic: the terms of (2) that contain the
+  unperturbed density, evaluated with N_i, S^n_i for the field direction c,
+  enter column b of the tensor with the weight w(b,i,c). For a closed shell
+  the three sets are equal and Σ_i w(b,i,c) = δ_bc.
+- The zero-field current is equation (1) with A_u = Im n and
+  B^n_u = Re s^n of the zero-field density, combined linearly from the three
+  determinants and divided by S.
+
+### File layout
+
+    line 1       GIMIC-XDENS4C 3
+    line 2       n
+    line 3       λ μ                  (as version 2)
+    line 4       G_x G_y G_z          (as version 2)
+    line 5       S                    (effective spin: 0.5, 1, 1.5, ...)
+    lines 6–8    g_bx g_by g_bz       (one line per field direction b)
+    lines 9–17   w(b,i,x) w(b,i,y) w(b,i,z)    (b outermost, then i)
+    then         for i = 1, 2, 3:  N_i, S^x_i, S^y_i, S^z_i           (12 matrices)
+    then         for b = x, y, z:  A^b, B^{b,x}, B^{b,y}, B^{b,z}     (12 matrices, orbital response)
+    then         for u = x, y, z:  A_u, B^x_u, B^y_u, B^z_u           (12 matrices, zero-field current per unit spin)
+
+with the matrix layout, basis order and normalisation of version 1. The JSON
+file has `"version": 3`, `"spin"`, the g tensor, the hyperfine tensors (MHz),
+the analytic shieldings (orbital and Curie part at the stated temperature),
+and under `reference_points` the tensors `T_orb` and `J` from the
+four-component trace.
+
+### In GIMIC
+
+`xdens4c="XDENS4C"` as before. `xdens4c_part` selects `total` (default:
+equation (3) at `Properties.temperature`, default 298.15 K), `orbital` or
+`curie`. The reader forms A^b − S(S+1)/(6kT) Σ_u g_bu A_u (and the same for
+B) once, so the evaluation of the first twelve-matrix term is that of a
+closed shell; the terms of the field-dependent basis are evaluated per
+determinant with the weights (`add_4c_v2` in `jtensor.F90`, three times the
+cost of version 2 for that part). `gimic-prepare` recognises the file and
+has `--part` and `--temperature`. Everything that is refused for closed-shell
+XDENS4C files is refused here too, including `openshell=on`, which is for
+non-relativistic alpha and beta densities.
+
+The Curie part is large: for a radical at room temperature it exceeds the
+orbital part by one to two orders of magnitude near the atoms that carry
+spin density. It is the zero-field current of the spin-polarised state,
+weighted with the thermal polarisation, and not a response of the orbitals
+to the field. Look at the two parts separately before interpreting
+integrated current strengths.
+
+### Verification
+
+NH2 radical, Dirac–Coulomb HF, RMB with London orbitals, PySCF 2.15.1,
+25 December 2026.
+
+| Check | Result |
+|---|---|
+| Matrices of the file vs four-component trace, 10 points, molecule in a general orientation (STO-3G) | 1e-15 a.u. for T^orb and J |
+| GIMIC vs four-component trace at the same points (`test/four-component-open`) | orbital 5e-10 a.u.; Curie and total 2e-10 relative (250 K) |
+| Shieldings integrated by GIMIC vs analytic (`dhf_ku.PNMR`), 298.15 K | orbital 5e-4 ppm; total 0.003 ppm of −31 000 (N), 0.12 ppm of 4 300 (H) |
+| g from ∫ r × J_u vs expectation value, common origin (uncontracted 6-31G, 240 000 grid points) | 1e-8 |
+| Speed of light × 16: orbital shieldings vs non-relativistic UHF (`pyscf.prop.nmr`) | 0.005 ppm |
+| Molecule rotated: g, hyperfine and shielding tensors turn with it | g 2e-9, shieldings 1e-4 ppm |
+| Molecule shifted by 7 bohr | g 1e-10, shieldings 4e-6 ppm |
+
+### Kohn–Sham references
+
+`xdens4c_open.py --xc PBE0 [--grid 5] [--spin-density betasigma|sigma]`
+(from Python `export(mol, outdir, xc='PBE0')`) uses Kramers-unrestricted
+Dirac–Kohn–Sham determinants (`pyscf.prop.nmr.dks_ku`). The file and GIMIC
+are the same; `xdens4c.json` records `method: "DKS"`, `xc`, `collinear`,
+`spin_density` and `xc_grid_level`. What differs from the closed-shell
+Kohn–Sham reference:
+
+- The functional must not change when the spin is turned, or there would be
+  no states to average over. It is the locally collinear form e(n, |m|) for
+  LDA (`collinear: "ncol"`, in closed form) and the multicollinear approach
+  for GGA (`"mcol"`, needs the `mcfun` library; for LDA the two are the same
+  functional). PySCF's default collinear form is refused.
+- The reference has a spin density m, so the kernel couples n and the three
+  components of m (16 blocks instead of 3 equal ones), the first-order charge
+  density does not vanish (Coulomb response), and the London phases and the
+  magnetic balance change n as well as m of the unperturbed density matrix.
+- g is the energy derivative with the term ∫ v_xc · ρ^(b), where ρ^(b) is
+  the density and spin density made by the basis-function derivatives.
+- With `spin_density` the reference itself changes (for closed shells only
+  the response does). ReSpect uses `sigma`.
+
+LDA, GGA and global hybrids. The multicollinear GGA is slow (a numerical
+average over 770 spin directions at every grid point): NH2 with PBE in an
+uncontracted STO-3G basis takes 40 minutes on 4 cores where LDA takes 3.
+
+In every self-consistent iteration a term −λ·Σ is added to the Fock matrix,
+with λ chosen so that no torque acts on the spin (`dhf_ku.constrain_spin`;
+also for Hartree–Fock). Without it the iterations never converge away from
+the directions where the mean-field energy is stationary, because that
+energy depends slightly on the direction of the magnetisation (10⁻⁸ hartree
+for NH2 with Hartree–Fock, 10⁻⁷ with LDA), which turns the spin slowly. λ is
+of that size and is listed as `spin_constraint` in the JSON file.
+
+Checks (NH2, uncontracted STO-3G, 25 December 2026):
+
+| Check | Result |
+|---|---|
+| Exchange-correlation matrix vs numerical derivative of the energy (LDA, PBE, B88, LYP) | 2e-15 |
+| Kernel vs numerical derivative of the potential (LDA, PBE, PBE0; both spin densities) | 1e-12 of 2e-3 |
+| No spin density (H2O): first-order Fock matrix and induced potential vs the closed-shell code (LDA, PBE) | 1e-11 |
+| Exact exchange only vs the Hartree–Fock code | energies 1e-9, g 1e-8 |
+| Molecule shifted by 3 bohr, LDA | g 2e-11, shieldings 7e-7 ppm, hyperfine 4e-8 MHz |
+| Molecule shifted by 3 bohr, PBE | g 2e-11, shieldings 6e-8 ppm, hyperfine 4e-8 MHz |
+| GIMIC vs the reference points of the exporter (LDA) | orbital part 5e-10 a.u., Curie part 5e-8 a.u. of 147 |
+| g − 2 in ppm (principal values), HF / LDA / PBE | −142, 816, 4912 / −165, 1356, 8474 / −154, 1182, 5555 |
+| the same from perturbation theory (`pyscf.prop.gtensor`, g − g_e, non-relativistic orbitals) | −124, 513, 4056 / −125, 1200, 8704 / −122, 1028, 5666 |
+
+Not yet compared with another four-component program.
+
+### Higher spin (S ≥ 1)
+
+`--spin N` (the number of unpaired electrons) gives the high-spin
+determinant with S = N/2. Nothing in the file or in GIMIC changes: the
+effective spin S is in the file, g and the zero-field currents J_u are per
+unit of S, and the reader forms −S(S+1)/(6kT) Σ_u J_au g_bu.
+
+What is different from a doublet is the zero-field splitting. The three
+determinants are no longer degenerate: E_u − mean(E) = S(S − ½) D_uu for the
+determinant along the axis u, with the traceless tensor D of the
+effective-spin Hamiltonian S·D·S. Turning the spin then costs energy, and
+the Hessian values of the two spin-rotation modes of determinant u are
+2(E_v − E_u) instead of zero (checked for CH2 to 1e-9 hartree). The thermal
+average of the format neglects the splitting, which is right for |D| ≪ kT.
+The exporters
+
+- write the estimate of D from the three energies to the JSON file
+  (`checks.zero_field_splitting`, in hartree and cm⁻¹). It holds only the
+  part that the Hamiltonian has: the spin–orbit part for Dirac–Coulomb and
+  X2C. The spin–spin part, which dominates in light molecules, needs the
+  Breit or Gaunt term and is absent. Example: O2 (Hartree–Fock,
+  uncontracted STO-3G) gives D = 0.96 cm⁻¹ where the measured value with
+  both parts is 3.96 cm⁻¹;
+- stop when a spin-rotation mode exceeds 1e-4 hartree (22 cm⁻¹, a tenth of
+  kT at room temperature);
+- hold a determinant whose direction is not a principal axis of D with the
+  constraint −λ·Σ described above.
+
+Checks (25 December 2026; CH2 in its triplet ground state unless noted):
+
+| Check | Result |
+|---|---|
+| GIMIC vs the reference points of the exporter (`test/four-component-open`, `ch2/`, STO-3G, 250 K) | orbital part 3e-11 a.u., Curie part 4e-8 a.u. of 241 |
+| Molecule shifted by 7 bohr (STO-3G) | g 3e-9, hyperfine 3e-8 MHz, orbital shieldings 3e-6 ppm |
+| Molecule rotated | g 3e-9, hyperfine 1e-6 MHz, orbital shieldings 2e-5 ppm |
+| Speed of light × 16: orbital shieldings vs `nmr.UHF`; hyperfine tensors vs the Fermi-contact and dipolar terms of `pyscf.prop.hfc` | 2e-3 ppm; 1e-5 relative |
+| N atom, S = 3/2 | g isotropic to 1e-14, no splitting (1e-13 hartree) |
+| LDA: X2C molecule shifted by 7.8 bohr; four-component g and hyperfine tensors shifted | g 1e-12, currents 3e-10 a.u.; g below 1e-8 |
+| g − 2 in ppm, Hartree–Fock, uncontracted STO-3G | CH2 −89, 64, 95; NH 834 (⊥), −127 (∥); O2 3287 (⊥), −235 (∥); N −134 |
+
+Not yet compared with another four-component program for S ≥ 1.
+
+### Limits
+
+- Hartree–Fock, or Kohn–Sham with LDA, GGA and global hybrids (no meta-GGA,
+  no range separation).
+- One Kramers-unrestricted determinant per direction: no orbitally
+  degenerate states. For S > 1/2 the zero-field splitting is neglected in
+  the thermal average, which is valid only when it is small compared with kT
+  (see "Higher spin"). For S ≥ 3/2 a determinant can also carry terms of
+  third order in the direction of the spin, which three determinants do not
+  resolve; they are of higher order in the spin–orbit coupling.
+- A determinant is a state of an effective spin only up to terms of second
+  order in the spin-orbit coupling. The split between orbital and Curie part
+  therefore carries a small arbitrariness: the component of the response
+  along the spin rotations is set to zero in the gauge with the origin at
+  the centre of nuclear charge, and moving that reference point by 1 bohr
+  changes the orbital shielding of N in NH2 by 0.002 ppm (STO-3G). g with
+  the determinants along x, y, z instead of the principal axes differs by
+  3e-5 in a general orientation.
+- With London orbitals g is the derivative of the energy in the
+  field-dependent basis. The expectation value of the Zeeman operator with
+  a common origin, which equals ∫ r × J_u, depends on the origin in a
+  finite basis (by 5e-3 for a 7 bohr shift in STO-3G) and is not what the
+  file holds.
+- Compared with ReSpect 5.2 (NH2, uncontracted cc-pVDZ, 25 December 2026):
+  energies 3e-10 Eh, g with a common origin 4e-8, hyperfine tensors
+  1e-5 MHz, orbital shieldings 5e-5 ppm (N). g with London orbitals differs
+  by 5e-5, the same for all components; for hydrogen-like ions the value
+  here is the exact one to 1e-9, while ReSpect's London g of a hydrogen atom
+  is 2.8e-5 below it. ReSpect multiplies g and A by g_e/2; here the Dirac
+  value 2 is used.

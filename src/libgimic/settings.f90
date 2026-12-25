@@ -24,12 +24,18 @@ module settings_module
         ! experimental: four-component first-order densities (XDENS4C, see
         ! doc/four-component-density-format.md) instead of xdens
         character(128) :: xdens4c=''
+        ! open-shell XDENS4C files (format version 3): total, orbital or
+        ! curie; the Curie part is for Properties.temperature
+        character(16) :: xdens4c_part='total'
         logical :: four_c=.false.
         ! experimental: two-component densities (XDENS_2C, see
         ! doc/two-component-density-format.md) instead of xdens; the current
         ! computed from them is the 'total', the 'orbital' or the 'spin' one
         character(128) :: xdens2c=''
         character(16) :: xdens2c_current='total'
+        ! open-shell XDENS_2C files (format version 2): total, orbital or
+        ! curie, as xdens4c_part
+        character(16) :: xdens2c_part='total'
         logical :: two_c=.false.
         ! experimental: the density of a calculation in a finite magnetic
         ! field (XDENS_FF, see doc/finite-field-density-format.md) instead
