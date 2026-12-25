@@ -113,6 +113,11 @@ module stagnation_module
         real(DP), dimension(3) :: wr, wi
         real(DP) :: div
         integer(I4) :: rank, signature
+        ! for glyphs: the direction of the eigenvector that stands alone (see
+        ! add_zero), whether the current leaves (1) or arrives (-1) along it,
+        ! and whether the other two eigenvalues are a complex pair
+        real(DP), dimension(3) :: axis = 0.d0
+        integer(I4) :: flow = 0, focus = 0
     end type
 
     type line_t
@@ -162,7 +167,18 @@ module stagnation_module
         ! OpenMP thread (index: thread number)
         type(jtensor_t), dimension(:), allocatable :: jt
         ! wall time of the stages
-        real(DP), dimension(5) :: seconds = 0.d0
+        real(DP), dimension(7) :: seconds = 0.d0
+        ! streamlines around the vortex lines: wanted, distance of their
+        ! seeds from the line and along it, their length; how many
+        logical :: streamlines = .false.
+        real(DP) :: sl_radius = 0.3d0, sl_spacing = 1.d0, sl_length = 12.d0
+        integer(I4) :: nstream = 0
+        ! domains: wanted, grid spacing, length within which a streamline
+        ! has to close; grid points inside the region, with a closed
+        ! streamline, and with a line through it
+        logical :: domains = .false.
+        real(DP) :: dom_spacing = 0.5d0, dom_length = 40.d0
+        integer(I4), dimension(3) :: ndomain = 0
         ! separatrix surfaces: wanted, length of their streamlines, and per
         ! saddle part of a line: line, first and last point, streamlines,
         ! triangles; mean and largest |J.n|/|J| on the triangles
@@ -247,6 +263,18 @@ contains
             call separatrix_surfaces(sg, mol, xdens, 'separatrix.vtp')
             call system_clock(c1)
             sg%seconds(5)=real(c1-c0,DP)/real(rate,DP)
+            c0=c1
+        end if
+        if (sg%streamlines) then
+            call vortex_streamlines(sg, mol, xdens, 'streamlines.vtp')
+            call system_clock(c1)
+            sg%seconds(6)=real(c1-c0,DP)/real(rate,DP)
+            c0=c1
+        end if
+        if (sg%domains) then
+            call vortex_domains(sg, mol, xdens, 'domains.vti')
+            call system_clock(c1)
+            sg%seconds(7)=real(c1-c0,DP)/real(rate,DP)
         end if
         call report(sg, planes)
         call write_lines_vtp(sg, 'stagnation.vtp')
@@ -337,6 +365,19 @@ contains
         call getkw(input, 'Stagnation.separatrix_length', sg%sep_length)
         if (sg%sep_length <= 0.d0) then
             call msg_error('Stagnation.separatrix_length must be positive')
+            stop 1
+        end if
+        call getkw(input, 'Stagnation.streamlines', sg%streamlines)
+        call getkw(input, 'Stagnation.streamline_radius', sg%sl_radius)
+        call getkw(input, 'Stagnation.streamline_spacing', sg%sl_spacing)
+        call getkw(input, 'Stagnation.streamline_length', sg%sl_length)
+        call getkw(input, 'Stagnation.domains', sg%domains)
+        call getkw(input, 'Stagnation.domain_spacing', sg%dom_spacing)
+        call getkw(input, 'Stagnation.domain_length', sg%dom_length)
+        if (min(sg%sl_radius, sg%sl_spacing, sg%sl_length, sg%dom_spacing, &
+            sg%dom_length) <= 0.d0) then
+            call msg_error('Stagnation: the streamline and domain lengths &
+                &must be positive')
             stop 1
         end if
         sg%has_direction=keyword_is_set(input, 'Stagnation.direction')
@@ -1233,8 +1274,9 @@ contains
 
         type(zero_t), dimension(:), allocatable :: tmp
         real(DP), dimension(3,3) :: m
-        real(DP) :: big
-        integer(I4) :: k
+        real(DP), dimension(3) :: v
+        real(DP) :: big, best
+        integer(I4) :: k, alone
 
         if (ln%nzero == size(ln%zero)) then
             allocate(tmp(2*ln%nzero))
@@ -1260,6 +1302,39 @@ contains
                 end if
             end do
             z%div=m(1,1)+m(2,2)+m(3,3)
+            ! The eigenvalue that stands alone: the real one beside a complex
+            ! pair, else the one whose sign differs from the other two, else
+            ! the smallest (the direction of the line through a point of
+            ! rank 2). Its eigenvector is the cross product of two rows of
+            ! m - w, here turned into Cartesian axes.
+            alone=0
+            do k=1,3
+                if (z%wi(k) /= 0.d0) z%focus=1
+            end do
+            if (z%focus == 1) then
+                do k=1,3
+                    if (z%wi(k) == 0.d0) alone=k
+                end do
+            else
+                do k=1,3
+                    if (z%wr(k)*z%wr(mod(k,3)+1) < 0.d0 .and. &
+                        z%wr(k)*z%wr(mod(k+1,3)+1) < 0.d0) alone=k
+                end do
+                if (alone == 0) alone=minloc(abs(z%wr), 1)
+            end if
+            do k=1,3
+                m(k,k)=m(k,k)-z%wr(alone)
+            end do
+            best=0.d0
+            do k=1,3
+                v=cross(m(k,:), m(mod(k,3)+1,:))
+                if (norm(v) > best) then
+                    best=norm(v)
+                    z%axis=matmul(transpose(sg%e), v)/best
+                end if
+            end do
+            if (abs(z%wr(alone)) > RANK_TOL*big) &
+                z%flow=merge(1, -1, z%wr(alone) > 0.d0)
         end associate
     end subroutine
 
@@ -1753,6 +1828,393 @@ contains
         end subroutine
     end subroutine
 
+! ------------------------------------------------- streamlines and domains
+
+    ! One step of the length h along the current (sense 1) or against it
+    ! (sense -1) for the points x with go set, by the midpoint rule. go is
+    ! cleared where the current or the density vanishes or the point leaves
+    ! the region.
+    subroutine stream_step(sg, mol, xdens, x, sense, h, go)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), dimension(:,:), intent(inout) :: x
+        integer(I4), intent(in) :: sense
+        real(DP), intent(in) :: h
+        logical, dimension(:), intent(inout) :: go
+
+        real(DP), dimension(:,:), allocatable :: y, xm, f
+        real(DP), dimension(:), allocatable :: rho
+        integer(I4), dimension(:), allocatable :: idx
+        real(DP), dimension(3) :: jc, v
+        real(DP) :: q
+        integer(I4) :: n, a, j
+
+        n=count(go)
+        if (n == 0) return
+        allocate(idx(n), y(3,n), xm(3,n), f(3,n), rho(n))
+        n=0
+        do j=1,size(go)
+            if (go(j)) then
+                n=n+1
+                idx(n)=j
+                y(:,n)=x(:,j)
+            end if
+        end do
+        call jfield(sg, mol, xdens, y, f, rho)
+        do a=1,n
+            jc=matmul(transpose(sg%e), f(:,a))
+            q=norm(jc)
+            xm(:,a)=y(:,a)
+            if (q > SEP_JMIN .and. rho(a) > sg%rho_trace) then
+                xm(:,a)=y(:,a)+0.5d0*h*real(sense,DP)*jc/q
+            else
+                go(idx(a))=.false.
+            end if
+        end do
+        call jfield(sg, mol, xdens, xm, f, rho)
+        do a=1,n
+            j=idx(a)
+            if (.not.go(j)) cycle
+            jc=matmul(transpose(sg%e), f(:,a))
+            q=norm(jc)
+            if (q <= SEP_JMIN) then
+                go(j)=.false.
+                cycle
+            end if
+            y(:,a)=y(:,a)+h*real(sense,DP)*jc/q
+            v=matmul(sg%e, y(:,a)-sg%centre)
+            if (abs(v(3)) > sg%zmax .or. sqrt(v(1)**2+v(2)**2) > sg%radius) then
+                go(j)=.false.
+            else
+                x(:,j)=y(:,a)
+            end if
+        end do
+        deallocate(idx, y, xm, f, rho)
+    end subroutine
+
+    ! Streamlines that show what each vortex line organises: six of them
+    ! start on a ring of the radius sl_radius around the line, every
+    ! sl_spacing along its diatropic and paratropic parts, and are followed
+    ! with the current until they close, leave the region or reach
+    ! sl_length. They carry the number and the type of the line.
+    subroutine vortex_streamlines(sg, mol, xdens, fname)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        character(*), intent(in) :: fname
+
+        integer(I4), parameter :: RING = 6
+        real(DP), parameter :: ROW = 2.d0*SEP_STEP
+        real(DP), dimension(:,:,:), allocatable :: pos
+        real(DP), dimension(:,:), allocatable :: x, start, tmp
+        integer(I4), dimension(:), allocatable :: cnt, sline, skind, tmpi
+        logical, dimension(:), allocatable :: go
+        real(DP), dimension(3) :: t, a1, a2
+        real(DP) :: len, ang
+        integer(I4) :: ns, nrow, l, i, k, j, fd, npt, off, sub
+
+        nrow=nint(sg%sl_length/ROW)
+        ns=0
+        allocate(start(3,256), sline(256), skind(256))
+        do l=1,sg%nlines
+            associate (ln => sg%lines(l))
+                len=0.5d0*sg%sl_spacing
+                do i=2,ln%n
+                    len=len+norm(ln%p(i)%r-ln%p(i-1)%r)
+                    if (len < sg%sl_spacing) cycle
+                    len=0.d0
+                    if (ln%kind(i) /= KIND_PARA .and. ln%kind(i) /= KIND_DIA) cycle
+                    t=ln%p(i)%t
+                    a1=0.d0
+                    a1(minloc(abs(t), 1))=1.d0
+                    a1=a1-dot_product(a1, t)*t
+                    a1=a1/norm(a1)
+                    a2=cross(t, a1)
+                    if (ns+RING > size(sline)) then
+                        allocate(tmp(3,2*ns+RING))
+                        tmp(:,1:ns)=start(:,1:ns)
+                        call move_alloc(tmp, start)
+                        allocate(tmpi(2*ns+RING))
+                        tmpi(1:ns)=sline(1:ns)
+                        call move_alloc(tmpi, sline)
+                        allocate(tmpi(2*ns+RING))
+                        tmpi(1:ns)=skind(1:ns)
+                        call move_alloc(tmpi, skind)
+                    end if
+                    do k=1,RING
+                        ang=2.d0*PII*(real(k,DP)-0.5d0)/real(RING,DP)
+                        ns=ns+1
+                        start(:,ns)=ln%p(i)%r+sg%sl_radius*(cos(ang)*a1+sin(ang)*a2)
+                        sline(ns)=l
+                        skind(ns)=ln%kind(i)
+                    end do
+                end do
+            end associate
+        end do
+        sg%nstream=ns
+
+        allocate(pos(3,0:nrow,ns), x(3,ns), cnt(ns), go(ns))
+        x=start(:,1:ns)
+        pos(:,0,:)=x
+        cnt=0
+        go=.true.
+        do k=1,nrow
+            if (.not.any(go)) exit
+            do sub=1,2
+                call stream_step(sg, mol, xdens, x, 1, SEP_STEP, go)
+            end do
+            do j=1,ns
+                if (.not.go(j)) cycle
+                cnt(j)=k
+                pos(:,k,j)=x(:,j)
+                ! back at its start: closed
+                if (k > 5 .and. norm(x(:,j)-pos(:,0,j)) < 1.5d0*ROW) then
+                    if (k < nrow) then
+                        cnt(j)=k+1
+                        pos(:,k+1,j)=pos(:,0,j)
+                    end if
+                    go(j)=.false.
+                end if
+            end do
+        end do
+
+        npt=sum(cnt(1:ns)+1)
+        call getfd(fd)
+        open(fd, file=trim(fname), status='unknown')
+        write(fd, '(a)') '<?xml version="1.0"?>'
+        write(fd, '(a)') '<VTKFile type="PolyData" version="0.1" &
+            &byte_order="LittleEndian">'
+        write(fd, '(a)') '<PolyData>'
+        write(fd, '(a,i0,a,i0,a)') '<Piece NumberOfPoints="', npt, &
+            '" NumberOfVerts="0" NumberOfLines="', ns, &
+            '" NumberOfStrips="0" NumberOfPolys="0">'
+        write(fd, '(a)') '<PointData Scalars="kind">'
+        write(fd, '(a)') '<DataArray type="Int32" Name="kind" format="ascii">'
+        do j=1,ns
+            write(fd, '(30i2)') (skind(j), k=0,cnt(j))
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="line" format="ascii">'
+        do j=1,ns
+            write(fd, '(15i5)') (sline(j), k=0,cnt(j))
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</PointData>'
+        write(fd, '(a)') '<Points>'
+        write(fd, '(a)') '<DataArray type="Float64" NumberOfComponents="3" &
+            &format="ascii">'
+        do j=1,ns
+            write(fd, '(3f11.5)') pos(:,0:cnt(j),j)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Points>'
+        write(fd, '(a)') '<Lines>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="connectivity" &
+            &format="ascii">'
+        if (npt > 0) write(fd, '(12i8)') (i, i=0,npt-1)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="offsets" format="ascii">'
+        off=0
+        do j=1,ns
+            off=off+cnt(j)+1
+            write(fd, '(i8)') off
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Lines>'
+        write(fd, '(a)') '</Piece>'
+        write(fd, '(a)') '</PolyData>'
+        write(fd, '(a)') '</VTKFile>'
+        call closefd(fd)
+        deallocate(pos, x, cnt, go, start, sline, skind)
+    end subroutine
+
+    ! Domains of the current density on a grid along x, y and z. The
+    ! streamline through each grid point is followed until it comes back to
+    ! the point. A closed streamline has a sense of circulation about the
+    ! field (tropicity 1 diatropic, -1 paratropic), and the true stagnation
+    ! line that passes through it (closed lines and lines through the whole
+    ! region) is the vortex it belongs to. 0 where the streamline does not
+    ! close within dom_length or no such line passes through it.
+    subroutine vortex_domains(sg, mol, xdens, fname)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        character(*), intent(in) :: fname
+
+        integer(I4), parameter :: BATCH = 4096
+        real(DP), parameter :: ROW = 4.d0*SEP_STEP
+        integer(I4), dimension(:), allocatable :: vortex, trop, gid, cnt
+        real(DP), dimension(:,:,:), allocatable :: pos
+        real(DP), dimension(:,:), allocatable :: pts, f, x
+        real(DP), dimension(:), allocatable :: rho
+        logical, dimension(:), allocatable :: go, closed
+        real(DP), dimension(3) :: lo, hi, d, c, area, p0, p1
+        real(DP) :: ext, cross_at, best
+        integer(I4), dimension(3) :: ng
+        integer(I4) :: i, j, k, n, nrow, q, nb, b0, m, l, s, link, fd, sub, k2
+        logical :: hit
+
+        ! the box around the cylinder of the region
+        do i=1,3
+            ! the cylinder, not its corners, bounds the box along an axis
+            ext=sg%radius*sqrt(max(0.d0, 1.d0-sg%e(3,i)**2))+sg%zmax*abs(sg%e(3,i))
+            lo(i)=sg%centre(i)-ext
+            hi(i)=sg%centre(i)+ext
+        end do
+        ng=int((hi-lo)/sg%dom_spacing)+1
+        ! centred in the box
+        lo=0.5d0*(lo+hi)-0.5d0*real(ng-1,DP)*sg%dom_spacing
+        n=ng(1)*ng(2)*ng(3)
+        allocate(pts(3,n), f(3,n), rho(n), vortex(n), trop(n), gid(n))
+        do k=1,ng(3)
+            do j=1,ng(2)
+                do i=1,ng(1)
+                    pts(:,i+(j-1)*ng(1)+(k-1)*ng(1)*ng(2))=lo+ &
+                        real((/i-1, j-1, k-1/),DP)*sg%dom_spacing
+                end do
+            end do
+        end do
+        call jfield(sg, mol, xdens, pts, f, rho)
+        vortex=0
+        trop=0
+        m=0
+        do q=1,n
+            d=matmul(sg%e, pts(:,q)-sg%centre)
+            if (abs(d(3)) > sg%zmax .or. sqrt(d(1)**2+d(2)**2) > sg%radius) cycle
+            if (rho(q) <= sg%rho_min) cycle
+            m=m+1
+            gid(m)=q
+        end do
+        sg%ndomain=(/m, 0, 0/)
+
+        nrow=nint(sg%dom_length/ROW)
+        nb=min(BATCH, max(m, 1))
+        allocate(pos(3,0:nrow,nb), x(3,nb), cnt(nb), go(nb), closed(nb))
+        do b0=1,m,BATCH
+            nb=min(BATCH, m-b0+1)
+            do j=1,nb
+                x(:,j)=pts(:,gid(b0+j-1))
+            end do
+            pos(:,0,1:nb)=x(:,1:nb)
+            cnt(1:nb)=0
+            go(1:nb)=.true.
+            closed(1:nb)=.false.
+            do k=1,nrow
+                if (.not.any(go(1:nb))) exit
+                do sub=1,4
+                    call stream_step(sg, mol, xdens, x(:,1:nb), 1, SEP_STEP, &
+                        go(1:nb))
+                end do
+                do j=1,nb
+                    if (.not.go(j)) cycle
+                    cnt(j)=k
+                    pos(:,k,j)=x(:,j)
+                    if (k > 3 .and. norm(x(:,j)-pos(:,0,j)) < ROW) then
+                        closed(j)=.true.
+                        go(j)=.false.
+                    end if
+                end do
+            end do
+            !$omp parallel do default(shared) schedule(dynamic,16) &
+            !$omp private(j, q, c, area, k, k2, link, l, s, p0, p1, hit, cross_at, best)
+            do j=1,nb
+                if (.not.closed(j)) cycle
+                q=gid(b0+j-1)
+                c=sum(pos(:,0:cnt(j),j), 2)/real(cnt(j)+1,DP)
+                area=0.d0
+                do k=0,cnt(j)
+                    k2=mod(k+1, cnt(j)+1)
+                    area=area+0.5d0*cross(pos(:,k,j)-c, pos(:,k2,j)-c)
+                end do
+                ! the current of an atom in a field runs around the field
+                ! in the positive sense
+                trop(q)=merge(1, -1, dot_product(area, sg%e(3,:)) > 0.d0)
+                ! the true line that passes through the fan of the loop
+                best=-1.d0
+                do l=1,sg%nlines
+                    if (sg%lines(l)%strength == 0) cycle
+                    link=0
+                    do s=1,sg%lines(l)%n-1+merge(1, 0, sg%lines(l)%closed)
+                        p0=sg%lines(l)%p(s)%r
+                        p1=sg%lines(l)%p(mod(s, sg%lines(l)%n)+1)%r
+                        do k=0,cnt(j)
+                            k2=mod(k+1, cnt(j)+1)
+                            call segment_triangle(p0, p1, c, pos(:,k,j), &
+                                pos(:,k2,j), hit, cross_at)
+                            if (hit) link=link+merge(1, -1, cross_at > 0.d0)
+                        end do
+                    end do
+                    ! of several lines, the one with the largest strength
+                    if (link /= 0 .and. abs(sg%lines(l)%flux(1)) > best) then
+                        vortex(q)=l
+                        best=abs(sg%lines(l)%flux(1))
+                    end if
+                end do
+            end do
+            !$omp end parallel do
+        end do
+        sg%ndomain(2)=count(trop /= 0)
+        sg%ndomain(3)=count(vortex /= 0)
+
+        call getfd(fd)
+        open(fd, file=trim(fname), status='unknown')
+        write(fd, '(a)') '<?xml version="1.0"?>'
+        write(fd, '(a)') '<VTKFile type="ImageData" version="0.1" &
+            &byte_order="LittleEndian">'
+        write(fd, '(a,6i6,a,3f14.8,a,3f12.8,a)') '<ImageData WholeExtent="', &
+            0, ng(1)-1, 0, ng(2)-1, 0, ng(3)-1, '" Origin="', lo, &
+            '" Spacing="', (sg%dom_spacing, i=1,3), '">'
+        write(fd, '(a,6i6,a)') '<Piece Extent="', 0, ng(1)-1, 0, ng(2)-1, 0, &
+            ng(3)-1, '">'
+        write(fd, '(a)') '<PointData Scalars="tropicity">'
+        write(fd, '(a)') '<DataArray type="Int32" Name="tropicity" format="ascii">'
+        write(fd, '(30i3)') trop
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="vortex" format="ascii">'
+        write(fd, '(20i5)') vortex
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="electron_density" &
+            &format="ascii">'
+        write(fd, '(6es12.4)') rho
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</PointData>'
+        write(fd, '(a)') '</Piece>'
+        write(fd, '(a)') '</ImageData>'
+        write(fd, '(a)') '</VTKFile>'
+        call closefd(fd)
+        deallocate(pts, f, rho, vortex, trop, gid, pos, x, cnt, go, closed)
+    end subroutine
+
+    ! Does the segment p0-p1 pass through the triangle a, b, c? cross_at is
+    ! the component of the segment along the normal of the triangle.
+    subroutine segment_triangle(p0, p1, a, b, c, hit, cross_at)
+        real(DP), dimension(3), intent(in) :: p0, p1, a, b, c
+        logical, intent(out) :: hit
+        real(DP), intent(out) :: cross_at
+
+        real(DP), dimension(3) :: nrm, e1, e2, d, pv, tv, qv
+        real(DP) :: det, u, v, t
+
+        hit=.false.
+        e1=b-a
+        e2=c-a
+        d=p1-p0
+        nrm=cross(e1, e2)
+        cross_at=dot_product(d, nrm)
+        pv=cross(d, e2)
+        det=dot_product(e1, pv)
+        if (abs(det) < 1.d-14) return
+        tv=p0-a
+        u=dot_product(tv, pv)/det
+        if (u < 0.d0 .or. u > 1.d0) return
+        qv=cross(tv, e1)
+        v=dot_product(d, qv)/det
+        if (v < 0.d0 .or. u+v > 1.d0) return
+        t=dot_product(e2, qv)/det
+        hit=t >= 0.d0 .and. t < 1.d0
+    end subroutine
+
 ! ------------------------------------------------------- current strengths
 
     ! The current that circulates around a true stagnation line is the flux
@@ -2105,8 +2567,23 @@ contains
                 ' saddle parts of true stagnation lines (separatrix.vtp)'
             call msg_out(str_g)
         end if
-        write(str_g, '(a,5f8.1)') 'Wall time (s) of seeding and tracing, &
-            &stagnation points, strengths, index count, separatrices:', sg%seconds
+        if (sg%streamlines) then
+            write(str_g, '(i0,a)') sg%nstream, &
+                ' streamlines around the vortex lines (streamlines.vtp)'
+            call msg_out(str_g)
+        end if
+        if (sg%domains) then
+            write(str_g, '(a,i0,a,i0,a,i0,a)') 'Domains (domains.vti): of ', &
+                sg%ndomain(1), ' grid points in the region ', sg%ndomain(2), &
+                ' have a closed streamline, ', sg%ndomain(3), &
+                ' of them around a true stagnation line'
+            call msg_out(str_g)
+        end if
+        write(str_g, '(a,4f8.1)') 'Wall time (s) of seeding and tracing, &
+            &stagnation points, strengths, index count:', sg%seconds(1:4)
+        call msg_out(str_g)
+        write(str_g, '(a,3f8.1)') 'Wall time (s) of separatrices, &
+            &streamlines, domains:', sg%seconds(5:7)
         call msg_out(str_g)
         write(str_g, '(i0,a)') sg%neval, ' evaluations of the current density'
         call msg_out(str_g)
@@ -2165,6 +2642,22 @@ contains
             &format="ascii">'
         do l=1,sg%nlines
             write(fd, '(4es16.7)') sg%lines(l)%p(1:sg%lines(l)%n)%f(3)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        ! the current strength of the line, zero where none was computed,
+        ! and its magnitude for tubes of varying thickness
+        write(fd, '(a)') '<DataArray type="Float64" Name="strength" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(8f10.4)') (merge(sg%lines(l)%flux(1), 0.d0, &
+                sg%lines(l)%strength /= 0), i=1,sg%lines(l)%n)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="strength_magnitude" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(8f10.4)') (merge(abs(sg%lines(l)%flux(1)), 0.d0, &
+                sg%lines(l)%strength /= 0), i=1,sg%lines(l)%n)
         end do
         write(fd, '(a)') '</DataArray>'
         write(fd, '(a)') '<DataArray type="Float64" Name="div_J" format="ascii">'
@@ -2244,6 +2737,27 @@ contains
         do l=1,sg%nlines
             if (sg%lines(l)%nzero > 0) write(fd, '(20i3)') &
                 sg%lines(l)%zero(1:sg%lines(l)%nzero)%signature
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="flow_along_axis" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            if (sg%lines(l)%nzero > 0) write(fd, '(20i3)') &
+                sg%lines(l)%zero(1:sg%lines(l)%nzero)%flow
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="focus" format="ascii">'
+        do l=1,sg%nlines
+            if (sg%lines(l)%nzero > 0) write(fd, '(20i3)') &
+                sg%lines(l)%zero(1:sg%lines(l)%nzero)%focus
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="axis" &
+            &NumberOfComponents="3" format="ascii">'
+        do l=1,sg%nlines
+            do k=1,sg%lines(l)%nzero
+                write(fd, '(3f12.6)') sg%lines(l)%zero(k)%axis
+            end do
         end do
         write(fd, '(a)') '</DataArray>'
         write(fd, '(a)') '</PointData>'

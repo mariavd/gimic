@@ -146,6 +146,45 @@ and above 0.1 on a fifth of the triangles. The surfaces of the saddle-type
 isolated stagnation points are not drawn. For benzene the surfaces add 12 s
 to a run of 6 s on four cores, and 24 MB of output.
 
+Pictures of the graph
+---------------------
+
+Four outputs are meant for ParaView.
+
+*Thickness from strength.* ``stagnation.vtp`` carries the current strength
+of each line as ``strength`` and its magnitude as ``strength_magnitude``
+(zero on lines without one). A Tube filter with *Vary Radius: By Scalar* on
+``strength_magnitude`` draws the lines as thick as the current they carry.
+
+*Stagnation points as arrows.* ``stagnation_points.vtp`` carries a vector
+``axis`` for each isolated stagnation point: the eigenvector of the Jacobian
+that stands alone, that is the real one beside a complex pair, or the one
+whose eigenvalue has the other sign than the remaining two. The current
+leaves the point along it where ``flow_along_axis`` is 1 and arrives along
+it where it is -1; ``focus`` is 1 where the other two eigenvalues are a
+complex pair and the current spirals in the plane across the axis. A Glyph
+filter oriented by ``axis`` draws them.
+
+*Streamlines around the vortex lines.* With ``streamlines=on`` six
+streamlines start on a ring of the radius ``streamline_radius`` around each
+line, every ``streamline_spacing`` along its diatropic and paratropic parts,
+and are followed with the current until they close, leave the region or
+reach ``streamline_length``. ``streamlines.vtp`` gives them the ``line``
+they belong to and its ``kind`` there, so that they take the colour of
+their vortex.
+
+*Domains.* With ``domains=on`` the streamline through every point of a grid
+(``domain_spacing``, along x, y and z) is followed until it returns to the
+point, or for ``domain_length``. A closed streamline has a sense of
+circulation about the field, written as ``tropicity`` (1 diatropic, -1
+paratropic), and ``vortex`` is the number of the true stagnation line that
+passes through the loop; if several do, the one with the largest current
+strength. Both are 0 where the streamline does not close or no such line
+passes through it; only closed lines and lines through the whole region
+count. ``domains.vti`` is a regular grid for volume rendering, thresholds
+and slices. This is the slow part: for benzene with the test density, 8869
+points take 109 s on four cores, and 63 % of the streamlines close.
+
 Running it
 ----------
 
@@ -198,6 +237,23 @@ Keywords
     Length in bohr to which the streamlines of the separatrix surfaces are
     followed. Default: 4.
 
+``streamlines``
+    Write streamlines seeded around the vortex lines (``streamlines.vtp``).
+    Default: off.
+
+``streamline_radius``, ``streamline_spacing``, ``streamline_length``
+    Distance of the seeds from the line (0.3 bohr), between the rings of
+    seeds along the line (1 bohr), and the length to which the streamlines
+    are followed (12 bohr).
+
+``domains``
+    Write the tropicity and the vortex of the points of a grid
+    (``domains.vti``). Default: off.
+
+``domain_spacing``, ``domain_length``
+    Spacing of that grid (0.5 bohr) and the length within which a streamline
+    has to close (40 bohr).
+
 Output
 ------
 
@@ -228,6 +284,9 @@ Output
 ``mol-bohr.cml``
     The molecule in CML format with the coordinates in bohr, the unit of the
     two vtp files, for ParaView.
+
+``streamlines.vtp``, ``domains.vti``
+    With ``streamlines=on`` and ``domains=on``, see above.
 
 ``separatrix.vtp``
     With ``separatrices=on``: the separatrix surfaces as triangles, with the
