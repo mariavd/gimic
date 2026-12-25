@@ -50,7 +50,9 @@ def figure(outdir):
     h = [Line2D([], [], **STYLE[k]) for k in (1, 0, 2)] + [Line2D([], [], ls='', marker='o', ms=4, mfc='k', mec='w',
                                                               label='true stagnation point (J = 0)')]
     fig.legend(handles=h, loc='outside lower center', ncols=4)
-    fig.suptitle('Lines on which the current is parallel to B, PBE0/def2-SVP', x=0.01, ha='left')
+    import glob
+    level = open(sorted(glob.glob(str(sys.argv[1]) + '/*/stagnation.txt'))[0]).readline().split(',')[1].strip()
+    fig.suptitle('Lines on which the current is parallel to B, ' + level, x=0.01, ha='left')
     return fig
 
 
