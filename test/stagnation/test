@@ -130,4 +130,15 @@ st = [l['strength'] for l in lines if 'strength' in l]
 check(sum(q['kind'] == 'loop' and q['net'] > 2.0 for q in st) >= 2 and sum(q['kind'] == 'open' for q in st) == 1,
       'thiophene: current strengths for the closed lines and the open line')
 
+# the tracing runs in parallel: the result must not depend on the threads
+wd = os.path.join(a.work_dir, 'thiophene')
+ref = {n: open(os.path.join(wd, n)).read() for n in ('stagnation.vtp', 'stagnation_points.vtp')}
+txt = [l for l in open(os.path.join(wd, 'stagnation.txt')) if not l.startswith('#')]
+nthr = '1' if env.get('OMP_NUM_THREADS') != '1' else '3'
+r = subprocess.run(['gimic', 'gimic.inp'], cwd=wd, env=dict(env, OMP_NUM_THREADS=nthr), stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, universal_newlines=True)
+check(r.returncode == 0 and all(open(os.path.join(wd, n)).read() == ref[n] for n in ref)
+      and [l for l in open(os.path.join(wd, 'stagnation.txt')) if not l.startswith('#')] == txt,
+      'thiophene: the same lines, points and strengths with %s thread%s' % (nthr, '' if nthr == '1' else 's'))
+
 sys.exit(1 if failed else 0)

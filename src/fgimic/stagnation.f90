@@ -50,6 +50,7 @@ module stagnation_module
     use getkw_class
     use teletype_module
     use vortex_module, only: field_direction
+    !$ use omp_lib
     implicit none
 
     public stagnation_graph
@@ -143,8 +144,17 @@ module stagnation_module
         integer(I4), dimension(:), allocatable :: dnext
         integer(I4), dimension(:,:,:), allocatable :: dhead
         integer(I4), dimension(3) :: ncell
-        ! tensor evaluator for the small batches of the tracing
-        type(jtensor_t) :: jt
+        ! tensor evaluators for the small batches of the tracing, one per
+        ! OpenMP thread (index: thread number)
+        type(jtensor_t), dimension(:), allocatable :: jt
+        ! wall time of the stages
+        real(DP), dimension(4) :: seconds = 0.d0
+    end type
+
+    ! a seed traced both ways, before it is stored as a line
+    type traced_t
+        type(point_t), dimension(:), allocatable :: fw, bw
+        integer(I4) :: nf = 0, nb = 0, e0 = 0, e1 = 0
     end type
 
 contains
@@ -156,13 +166,20 @@ contains
 
         type(stag_t) :: sg
         type(plane_t), dimension(:), allocatable :: planes
-        integer(I4) :: i, l
+        integer(I4) :: i, l, nt
+        integer(I8) :: c0, c1, rate
 
         call msg_out('Tracing the stagnation graph')
         call msg_out('*****************************************')
         call setup(sg, input, mol)
         if (settings%dryrun) return
-        call new_jtensor(sg%jt, mol, xdens)
+        nt=1
+        !$ nt=omp_get_max_threads()
+        allocate(sg%jt(0:nt-1))
+        do i=0,nt-1
+            call new_jtensor(sg%jt(i), mol, xdens)
+        end do
+        call system_clock(c0, rate)
 
         allocate(planes(size(sg%planes)))
         allocate(sg%lines(64))
@@ -175,23 +192,42 @@ contains
             call seed_vertical(sg, mol, xdens, 2.43d0, 0.17d0)
         end if
         call nl
+        call system_clock(c1)
+        sg%seconds(1)=real(c1-c0,DP)/real(rate,DP)
+        c0=c1
+        ! the lines are independent of each other from here on
+        !$omp parallel do default(shared) private(l) schedule(dynamic)
         do l=1,sg%nlines
             call analyse_line(sg, sg%lines(l))
             call true_zeros(sg, mol, xdens, sg%lines(l))
         end do
+        !$omp end parallel do
+        call system_clock(c1)
+        sg%seconds(2)=real(c1-c0,DP)/real(rate,DP)
+        c0=c1
         if (sg%strengths) then
             do l=1,sg%nlines
                 call line_strength(sg, mol, xdens, sg%lines(l))
             end do
         end if
+        call system_clock(c1)
+        sg%seconds(3)=real(c1-c0,DP)/real(rate,DP)
+        c0=c1
+        !$omp parallel do default(shared) private(i) schedule(dynamic)
         do i=1,size(planes)
             call census(sg, mol, xdens, planes(i))
         end do
+        !$omp end parallel do
+        call system_clock(c1)
+        sg%seconds(4)=real(c1-c0,DP)/real(rate,DP)
         call report(sg, planes)
         call write_lines_vtp(sg, 'stagnation.vtp')
         call write_points_vtp(sg, 'stagnation_points.vtp')
         call write_cml(mol, 'mol-bohr.cml')
-        call del_jtensor(sg%jt)
+        do i=0,nt-1
+            call del_jtensor(sg%jt(i))
+        end do
+        deallocate(sg%jt)
         deallocate(planes)
     end subroutine
 
@@ -350,15 +386,20 @@ contains
         real(DP), dimension(:), intent(out) :: rho
 
         integer(I4), parameter :: CHUNK = 256
-        integer(I4) :: n, i0, i1, q
+        integer(I4) :: n, i0, i1, q, me
         real(DP), dimension(:,:), allocatable :: tens
         type(jtensor_t) :: jt
 
         n=size(r,2)
+        !$omp atomic
         sg%neval=sg%neval+n
         if (n <= CHUNK) then
+            ! called from a parallel region or outside one: the evaluator of
+            ! this thread
+            me=0
+            !$ me=omp_get_thread_num()
             allocate(tens(9,n))
-            call ctensor_batch(sg%jt, r, tens, 'total', rho)
+            call ctensor_batch(sg%jt(me), r, tens, 'total', rho)
             do q=1,n
                 f(:,q)=project(sg, tens(:,q))
             end do
@@ -509,11 +550,12 @@ contains
 
         real(DP), dimension(:,:), allocatable :: pts, f
         real(DP), dimension(:), allocatable :: rho
-        type(point_t), dimension(:), allocatable :: tmp
-        type(point_t) :: pt
-        real(DP), dimension(3) :: n, s0
+        type(point_t), dimension(:), allocatable :: tmp, cand
+        real(DP), dimension(:,:), allocatable :: start
+        logical, dimension(:), allocatable :: good
+        real(DP), dimension(3) :: n
         real(DP), dimension(4) :: c
-        integer(I4) :: na, nb, i, k, q, a
+        integer(I4) :: na, nb, i, k, q, a, nc, m
         logical :: ok, sign_change
 
         na=size(ga)
@@ -526,8 +568,9 @@ contains
         end do
         call jfield(sg, mol, xdens, pts, f, rho)
         n=cross(u, v)
-        allocate(zeros(64))
-        nz=0
+        ! the cells with a sign change, in a fixed order
+        allocate(start(3,(na-1)*(nb-1)))
+        nc=0
         do i=1,na-1
             do k=1,nb-1
                 sign_change=.true.
@@ -537,23 +580,36 @@ contains
                     if (minval(c) > 0.d0 .or. maxval(c) < 0.d0) sign_change=.false.
                 end do
                 if (.not.sign_change) cycle
-                s0=origin+(ga(i)+0.5d0*step)*u+(gb(k)+0.5d0*step)*v
-                call newton_plane(sg, mol, xdens, s0, n, 1.5d0*step, pt, ok)
-                if (.not.ok) cycle
-                do q=1,nz
-                    if (norm(pt%r-zeros(q)%r) < SAME) ok=.false.
-                end do
-                if (.not.ok) cycle
-                if (nz == size(zeros)) then
-                    allocate(tmp(2*nz))
-                    tmp(1:nz)=zeros
-                    call move_alloc(tmp, zeros)
-                end if
-                nz=nz+1
-                zeros(nz)=pt
+                nc=nc+1
+                start(:,nc)=origin+(ga(i)+0.5d0*step)*u+(gb(k)+0.5d0*step)*v
             end do
         end do
-        deallocate(pts, f, rho)
+        ! the searches do not depend on each other
+        allocate(cand(nc), good(nc))
+        !$omp parallel do default(shared) private(m) schedule(dynamic)
+        do m=1,nc
+            call newton_plane(sg, mol, xdens, start(:,m), n, 1.5d0*step, &
+                cand(m), good(m))
+        end do
+        !$omp end parallel do
+        allocate(zeros(64))
+        nz=0
+        do m=1,nc
+            ok=good(m)
+            if (.not.ok) cycle
+            do q=1,nz
+                if (norm(cand(m)%r-zeros(q)%r) < SAME) ok=.false.
+            end do
+            if (.not.ok) cycle
+            if (nz == size(zeros)) then
+                allocate(tmp(2*nz))
+                tmp(1:nz)=zeros
+                call move_alloc(tmp, zeros)
+            end if
+            nz=nz+1
+            zeros(nz)=cand(m)
+        end do
+        deallocate(pts, f, rho, start, cand, good)
     end subroutine
 
     ! grid from -extent - 0.37 step, shifted off the symmetry elements
@@ -648,13 +704,8 @@ contains
         info%grid_vortices=info%vortices
         info%grid_saddles=info%saddles
 
-        info%new_lines=0
-        do q=1,nz
-            if (.not.keep(q)) cycle
-            if (nearest(sg, zeros(q)%r) < NEAR) cycle
-            call new_line(sg, mol, xdens, zeros(q), .false.)
-            info%new_lines=info%new_lines+1
-        end do
+        call new_lines(sg, mol, xdens, zeros(1:nz), keep, .false., &
+            info%new_lines)
         write(str_g, '(a,f6.2,a,i0,a,i0,a,f6.2,a,i0,a)') 'Plane at ', z, ': ', &
             info%grid_vortices, ' vortices, ', info%grid_saddles, &
             ' saddle points (winding number ', info%winding, '), ', &
@@ -675,6 +726,7 @@ contains
         type(point_t), dimension(:), allocatable :: zeros
         real(DP), dimension(:), allocatable :: gu, gz
         real(DP), dimension(3) :: n, a
+        logical, dimension(:), allocatable :: keep
         integer(I4) :: nz, q, new
 
         n=cos(phi)*sg%e(1,:)+sin(phi)*sg%e(2,:)
@@ -683,14 +735,12 @@ contains
         call make_grid(sg%zmax, sg%step, gz)
         call grid_zeros(sg, mol, xdens, sg%centre+offset*n, a, sg%e(3,:), gu, gz, &
             sg%step, zeros, nz)
-        new=0
+        allocate(keep(nz))
         do q=1,nz
-            if (.not.inbox(sg, zeros(q))) cycle
-            if (zeros(q)%rho <= sg%rho_min) cycle
-            if (nearest(sg, zeros(q)%r) < NEAR) cycle
-            call new_line(sg, mol, xdens, zeros(q), .true.)
-            new=new+1
+            keep(q)=inbox(sg, zeros(q)) .and. zeros(q)%rho > sg%rho_min
         end do
+        call new_lines(sg, mol, xdens, zeros(1:nz), keep, .true., new)
+        deallocate(keep)
         write(str_g, '(a,f6.1,a,i0,a)') 'Plane containing B, normal at ', &
             phi*180.d0/PII, ' degrees: ', new, ' new lines'
         call msg_out(str_g)
@@ -800,26 +850,134 @@ contains
         ending=END_LONG
     end subroutine
 
-    ! trace the line through a seed both ways and store it
-    subroutine new_line(sg, mol, xdens, seed, vertical)
+    ! Trace the lines through the seeds marked in keep and store them. The
+    ! seeds are traced at the same time, each against the lines known when
+    ! the batch starts, and then merged in their order: a seed on a line
+    ! stored earlier in the batch is dropped and a trace is cut where it
+    ! joins such a line, so that the result does not depend on the number
+    ! of threads.
+    subroutine new_lines(sg, mol, xdens, seeds, keep, vertical, new)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(point_t), dimension(:), intent(in) :: seeds
+        logical, dimension(:), intent(in) :: keep
+        logical, intent(in) :: vertical
+        integer(I4), intent(out) :: new
+
+        type(traced_t), dimension(:), allocatable :: tr
+        logical, dimension(:), allocatable :: go
+        integer(I4) :: q, ns
+        logical :: was_closed
+
+        ns=size(seeds)
+        allocate(tr(ns), go(ns))
+        do q=1,ns
+            go(q)=keep(q)
+            if (go(q)) go(q)=nearest(sg, seeds(q)%r) >= NEAR
+        end do
+        !$omp parallel do default(shared) private(q) schedule(dynamic)
+        do q=1,ns
+            if (go(q)) call trace_both(sg, mol, xdens, seeds(q), tr(q))
+        end do
+        !$omp end parallel do
+        new=0
+        do q=1,ns
+            if (.not.go(q)) cycle
+            if (nearest(sg, seeds(q)%r) < NEAR) cycle
+            was_closed=tr(q)%e1 == END_CLOSED
+            call cut_at_known(sg, tr(q)%fw, tr(q)%nf, tr(q)%e1)
+            if (was_closed .and. tr(q)%e1 /= END_CLOSED) then
+                ! no longer a closed line: the other half is traced now
+                call trace_back(sg, mol, xdens, seeds(q), tr(q))
+            else if (.not.was_closed) then
+                call cut_at_known(sg, tr(q)%bw, tr(q)%nb, tr(q)%e0)
+            end if
+            call store_line(sg, tr(q), vertical)
+            new=new+1
+        end do
+        deallocate(tr, go)
+    end subroutine
+
+    ! trace the line through a seed both ways
+    subroutine trace_both(sg, mol, xdens, seed, tr)
         type(stag_t) :: sg
         type(molecule_t) :: mol
         type(dens_t) :: xdens
         type(point_t), intent(in) :: seed
+        type(traced_t), intent(out) :: tr
+
+        type(point_t), dimension(:), allocatable :: work
+
+        allocate(work(MAX_STEPS+1))
+        call trace(sg, mol, xdens, seed, 1.d0, work, tr%nf, tr%e1)
+        allocate(tr%fw(tr%nf))
+        tr%fw=work(1:tr%nf)
+        deallocate(work)
+        if (tr%e1 == END_CLOSED) then
+            tr%nb=1
+            tr%e0=END_CLOSED
+            allocate(tr%bw(1))
+            tr%bw(1)=seed
+        else
+            call trace_back(sg, mol, xdens, seed, tr)
+        end if
+    end subroutine
+
+    subroutine trace_back(sg, mol, xdens, seed, tr)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(point_t), intent(in) :: seed
+        type(traced_t), intent(inout) :: tr
+
+        type(point_t), dimension(:), allocatable :: work
+
+        allocate(work(MAX_STEPS+1))
+        call trace(sg, mol, xdens, seed, -1.d0, work, tr%nb, tr%e0)
+        if (allocated(tr%bw)) deallocate(tr%bw)
+        allocate(tr%bw(tr%nb))
+        tr%bw=work(1:tr%nb)
+        deallocate(work)
+    end subroutine
+
+    ! End a trace where it joins a line that became known after the trace
+    ! started: the test of trace for a known line, at each of its points.
+    subroutine cut_at_known(sg, pts, n, ending)
+        type(stag_t), intent(in) :: sg
+        type(point_t), dimension(:), intent(in) :: pts
+        integer(I4), intent(inout) :: n, ending
+
+        real(DP), dimension(3) :: tknown
+        real(DP) :: length
+        integer(I4) :: k
+
+        length=0.d0
+        do k=2,n
+            length=length+norm(pts(k)%r-pts(k-1)%r)
+            if (length <= 2.d0*NEAR) cycle
+            if (nearest(sg, pts(k)%r, tknown) >= NEAR) cycle
+            if (abs(dot_product(tknown, pts(k)%t)) <= 0.8d0) cycle
+            ! at its last point a trace that left the region, closed or
+            ! joined ended for that reason before this test
+            if (k == n .and. ending /= END_FAILED .and. ending /= END_LONG) return
+            n=k
+            ending=END_JOINED
+            return
+        end do
+    end subroutine
+
+    ! store a traced seed as a line
+    subroutine store_line(sg, tr, vertical)
+        type(stag_t) :: sg
+        type(traced_t), intent(in) :: tr
         logical, intent(in) :: vertical
 
-        type(point_t), dimension(:), allocatable :: fw, bw
         type(line_t), dimension(:), allocatable :: tmp
-        integer(I4) :: nf, nb, e0, e1, i
+        integer(I4) :: nf, nb, i
 
-        allocate(fw(MAX_STEPS+1), bw(MAX_STEPS+1))
-        call trace(sg, mol, xdens, seed, 1.d0, fw, nf, e1)
-        if (e1 == END_CLOSED) then
-            nb=1
-            e0=END_CLOSED
-        else
-            call trace(sg, mol, xdens, seed, -1.d0, bw, nb, e0)
-        end if
+        nf=tr%nf
+        nb=tr%nb
         if (sg%nlines == size(sg%lines)) then
             allocate(tmp(2*sg%nlines))
             do i=1,sg%nlines
@@ -832,17 +990,16 @@ contains
             ln%n=nb+nf-1
             allocate(ln%p(ln%n))
             do i=1,nb-1
-                ln%p(i)=bw(nb+1-i)
+                ln%p(i)=tr%bw(nb+1-i)
                 ! one sense along the whole line
                 ln%p(i)%t=-ln%p(i)%t
             end do
-            ln%p(nb:ln%n)=fw(1:nf)
-            ln%ends=(/e0, e1/)
-            ln%closed=e1 == END_CLOSED
+            ln%p(nb:ln%n)=tr%fw(1:nf)
+            ln%ends=(/tr%e0, tr%e1/)
+            ln%closed=tr%e1 == END_CLOSED
             ln%vertical=vertical
             call add_known(sg, ln)
         end associate
-        deallocate(fw, bw)
     end subroutine
 
     subroutine move_line(a, b)
@@ -1469,6 +1626,9 @@ contains
         write(str_g, '(i0,a,i0,a,i0,a)') sg%nlines, ' lines, ', ntrue, &
             ' of them true stagnation lines; ', nzero, &
             ' isolated stagnation points on the others'
+        call msg_out(str_g)
+        write(str_g, '(a,4f8.1)') 'Wall time (s) of seeding and tracing, &
+            &stagnation points, strengths, index count:', sg%seconds
         call msg_out(str_g)
         write(str_g, '(i0,a)') sg%neval, ' evaluations of the current density'
         call msg_out(str_g)
