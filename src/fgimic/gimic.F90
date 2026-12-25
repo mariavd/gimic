@@ -89,6 +89,7 @@ contains
         call getkw(input, 'xdens_nuc', settings%xdens_nuc)
         call getkw(input, 'magnet_axis', settings%magnet_axis)
         call getkw(input, 'magnet', settings%magnet)
+        settings%magnet_given=keyword_is_set(input, 'magnet')
         call getkw(input, 'openshell', settings%is_uhf)
         call getkw(input, 'dryrun', settings%dryrun)
         call getkw(input, 'calc', settings%calc)
@@ -757,7 +758,7 @@ contains
         ! xdensff in a dry run: the density was not read, the direction of
         ! the field is still that of its file
         if (settings%dryrun .and. settings%finite_field) then
-            call read_densff_field(settings%xdensff)
+            call read_densff_field(settings%xdensff, get_ncgto(mol))
         end if
 
         ! the electron density needs no magnetic field
@@ -909,7 +910,7 @@ contains
         end if
         ! xdensff in a dry run: the field is still that of its file
         if (settings%dryrun .and. settings%finite_field) then
-            call read_densff_field(settings%xdensff)
+            call read_densff_field(settings%xdensff, get_ncgto(mol))
         end if
         if (settings%is_uhf) then
             call msg_info('Open-shell calculation: the total current is searched')

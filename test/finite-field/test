@@ -39,6 +39,9 @@ CASES = {
     'h2o-cation': ('xdensff: common gauge origin (bohr)    0.300000   -0.200000    0.500000',
                    'xdensff: with spin matrices'),
     'h2o-london': ('xdensff: London orbitals', 'xdensff: with spin matrices'),
+    # self-consistent states of pyscf.london (generate_london.py), def2-SVP with d functions
+    'london-uhf': ('xdensff: London orbitals', 'xdensff: with spin matrices'),
+    'london-rhf': ('xdensff: London orbitals', 'xdensff: no spin matrices'),
 }
 TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
 # weak field, |B| = 0.001 au: the terms of order B^2 are 5e-7 au at these points
@@ -73,6 +76,18 @@ PLANE = """Grid(bond) {
     height=[-4.0, 4.0]
     width=[-3.0, 3.0]
 }"""
+
+
+BASE = """Grid(base) {{
+    type=gauss
+    origin=[{origin[0]}, {origin[1]}, {origin[2]}]
+    ivec=[{ivec[0]}, {ivec[1]}, {ivec[2]}]
+    jvec=[{jvec[0]}, {jvec[1]}, {jvec[2]}]
+    lengths=[{lengths[0]}, {lengths[1]}, 0.0]
+    gauss_order=9
+    grid_points=[90, 90, 0]
+}}"""
+TOL_FLUX = 2e-6                    # au per unit field; the result is printed with six decimals
 
 
 def fail(msg):
@@ -285,16 +300,87 @@ def check_origin(args):
               'common origin changes by {2:.2f}'.format(worst, both[0], change))
 
 
+def check_plane_flux(args, case):
+    """the signed flux through a rectangle with the normal ivec x jvec, against
+    the value pyscf.london.current gave when the case was written. The field
+    has a positive component along the normal and is not reversed"""
+    info = reference(case)
+    plane = info['plane_flux']
+    want = plane['value_au_per_unit_field']
+    rc, text, _ = run(args, case + '-flux', [[0.0, 0.0, 0.0]], case_files(case), calc='integral',
+                      grid=BASE.format(**plane))
+    if rc != 0 or 'reversing magnetic field' in text or 'the field conventions differ' not in text:
+        fail('{0}: the integration failed, reversed the field or does not say that the conventions differ\n{1}'
+             .format(case, text[-1500:]))
+    have = integrated(text, case + '-flux')
+    if abs(want) < 1e-3:
+        fail(case + ': the flux through the plane is zero, the test is void')
+    if not abs(have - want) <= TOL_FLUX:
+        fail('{0}: flux through the plane {1}, reference {2}'.format(case, have, want))
+    if args.verbose:
+        print('{0}: flux through the plane {1:.6f} against {2:.8f} au per unit field'.format(case, have, want))
+
+
+def check_pair(args):
+    """with the xdensff.json of the exporter beside the density, MOL and
+    XDENS_FF must be the files it was written with"""
+    case = 'london-rhf'
+    pts = [[0.1, 0.2, 0.3]]
+    side = ('path', os.path.join(HERE, case, 'xdensff.json'))
+    files = dict(case_files(case), **{'xdensff.json': side})
+    rc, text, _ = run(args, 'pair', pts, files)
+    if rc != 0 or 'agree with the SHA-256 sums' not in text:
+        fail('pair: a matching pair with xdensff.json is not accepted\n' + text[-1500:])
+    # the same number of basis functions, another molecule: gimic.bin cannot tell
+    with open(files['MOL'][1]) as f:
+        mol = f.read()
+    other = dict(files, MOL=('text', mol.replace('1.430522676', '1.430522677')))
+    if other['MOL'][1] == mol:
+        fail('pair: the MOL file was not changed, the test is void')
+    rc, text, _ = run(args, 'pair-other-mol', pts, other)
+    if rc == 0 or 'is not the MOL file that' not in text:
+        fail('pair: a MOL file of another geometry is not refused\n' + text[-1500:])
+    rc, text, _ = run(args, 'pair-other-dens', pts, dict(files, XDENS_FF=case_files('london-uhf')['XDENS_FF']))
+    if rc == 0 or 'is not the XDENS_FF file that' not in text:
+        fail('pair: an XDENS_FF file of another calculation is not refused\n' + text[-1500:])
+    rc, text, _ = run(args, 'pair-no-sums', pts, dict(files, **{'xdensff.json': ('text', '{}\n')}))
+    if rc != 0 or 'the pair is not checked' not in text:
+        fail('pair: an xdensff.json without sums stops the run or is not reported\n' + text[-1500:])
+    if args.verbose:
+        print('pair: MOL and XDENS_FF are compared with the sums in xdensff.json')
+
+
 def check_dry_run(args):
     """the direction of the field comes from the file in a dry run too"""
     info = reference('weak')
     pts = info['reference']['points_bohr'][:2]
-    for name, files, message in (
-            ('dryrun', case_files('weak'), 'direction of the field of the density file'),
-            ('dryrun-nofile', {'MOL': case_files('weak')['MOL']}, 'xdensff: cannot open')):
-        rc, text, _ = run(args, name, pts, files, more='dryrun=on')
-        if (rc == 0) != (name == 'dryrun') or message not in text or 'Magnetic field is zero' in text:
-            fail('{0}: gimic returned {1}\n{2}'.format(name, rc, text[-1500:]))
+    with open(os.path.join(HERE, 'weak', 'XDENS_FF')) as f:
+        good = f.read().split('\n')
+
+    def bad(line, text):
+        lines = good[:line] + [text] + good[line + 1:]
+        return dict(case_files('weak'), XDENS_FF=('text', '\n'.join(lines) + '\n'))
+    unit = [x / info['field_strength_au'] for x in info['field_au']]
+    tiny = 'magnet=[{0:.3e}, {1:.3e}, {2:.3e}]'.format(*[-1e-13 * x for x in unit])
+    # the header is checked as in a full run
+    for name, files, message, more in (
+            ('dryrun', case_files('weak'), 'direction of the field of the density file', ''),
+            ('dryrun-nofile', {'MOL': case_files('weak')['MOL']}, 'xdensff: cannot open', ''),
+            ('dryrun-size', bad(1, '3'), 'the file is for 3 basis functions', ''),
+            ('dryrun-lambda', bad(2, '2'), 'has no valid lambda', ''),
+            ('dryrun-field', bad(4, '{0} 0 /'.format(info['field_au'][0] or 1.0)), 'has no valid lambda', ''),
+            ('dryrun-matrices', bad(5, '2'), 'must be 1 (P^0) or 4', ''),
+            ('dryrun-spin', case_files('london-rhf'), 'has no spin matrices', 'xdensff_current=spin'),
+            ('dryrun-tiny-magnet', case_files('weak'), 'but the input asks for a field', tiny)):
+        for calc in ('cdens', 'integral') if name == 'dryrun-spin' else ('cdens',):
+            kw = dict(calc='integral', grid=PLANE) if calc == 'integral' else {}
+            rc, text, _ = run(args, name + '-' + calc, pts, files, more=('dryrun=on\n' + more), **kw)
+            if (rc == 0) != (name == 'dryrun') or message not in text or 'Magnetic field is zero' in text:
+                fail('{0} ({1}): gimic returned {2}\n{3}'.format(name, calc, rc, text[-1500:]))
+    # a tiny reversed magnet is a conflict in a full run too
+    rc, text, _ = run(args, 'tiny-magnet', pts, case_files('weak'), more=tiny)
+    if rc == 0 or 'but the input asks for a field' not in text:
+        fail('magnet of length 1e-13 against the field of the file: not refused\n' + text[-1500:])
     if args.verbose:
         print('dry run: field direction read from the header')
 
@@ -344,7 +430,9 @@ def check_refusals(args):
             ('nan', changed(off, 'NaN'), 'missing or non-finite numbers in matrix 1 of 8'),
             ('short', good[:start + 5 * block], 'in matrix 6 of 8'),
             ('extra', good + ['1.0'], 'has more data than the 8 matrices'),
-            ('hermitian', changed(off, '0.7'), 'is not Hermitian')):
+            ('hermitian', changed(off, '0.7'), 'is not Hermitian'),
+            # an imaginary diagonal of 4e-7 changes j/|B| by 4e-5 at 0.001 au
+            ('hermitian-small', changed(start + block, '4.0e-07'), 'is not Hermitian')):
         files = dict(case_files('h2o-cation'), XDENS_FF=('text', '\n'.join(lines) + '\n'))
         rc, text, _ = run(args, 'refuse-file-' + name, pts, files)
         if rc == 0 or message not in text:
@@ -361,6 +449,9 @@ def main():
     args = ap.parse_args()
     for case in CASES:
         check_points(args, case)
+    for case in ('london-uhf', 'london-rhf'):
+        check_plane_flux(args, case)
+    check_pair(args)
     check_weak_field(args)
     check_origin(args)
     check_dry_run(args)

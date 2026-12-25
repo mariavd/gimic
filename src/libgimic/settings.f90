@@ -50,6 +50,8 @@ module settings_module
         real(DP), dimension(3) :: gauge_origin=0.d0
         character(128) :: density
         real(DP), dimension(3) :: magnet
+        ! the magnet keyword is in the input (a tiny vector is not "absent")
+        logical :: magnet_given=.false.
         character(2) :: magnet_axis
         logical :: is_uhf=.false.
         logical :: use_spherical=.false.
