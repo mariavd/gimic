@@ -24,13 +24,15 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral,divj,edens
+calc=cdens,integral,divj,edens,vortex
     This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
     ’integral’ – integrate the current flow through a cut-plane,
     ’divj’ – calculate the divergence of the current density in every
     grid point, ’edens’ – calculate the electron density in every grid
-    point (see below for both). Each of these options
+    point (see below for both), ’vortex’ – search for the vortex origin,
+    the point where an integration plane should start (it needs no grid;
+    see “The vortex origin” in the chapter on grids). Each of these options
     have their own respective sections to specify options and grids.
 
 title

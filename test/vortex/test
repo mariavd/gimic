@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+calc=vortex and gimic-prepare --origin on thiophene, a ring whose vortex
+origin is not its centroid and whose C-S bonds are not symmetric with respect
+to either.
+
+1. calc=vortex from the centroid of the ring atoms finds a paratropic vortex
+   on the symmetry axis, a little off the centroid.
+2. The field-integrated current K of the search against the integration
+   code: the current through a strip 0.02 bohr wide along the field
+   (calc=integral, a base grid) is K across the strip times its width. At
+   the centroid it reproduces the K of the search, at the origin it
+   vanishes for both orientations of the strip.
+3. gimic-prepare --origin vortex gives the strength of the plane through the
+   origin, --origin centroid nearly the same, and the plane perpendicular to
+   the C-S bond, which misses the origin by 0.3 bohr, a clearly larger one.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse, json, os, shutil, subprocess, sys
+
+p = argparse.ArgumentParser()
+p.add_argument('--binary-dir', required=True)
+p.add_argument('--work-dir', required=True)
+p.add_argument('--verbose', action='store_true')
+a = p.parse_args()
+
+here = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(a.work_dir):
+    shutil.rmtree(a.work_dir)
+os.makedirs(os.path.join(a.work_dir, 'search'))
+for n in ('MOL', 'XDENS'):
+    shutil.copy(os.path.join(here, '..', 'thiophene', n), os.path.join(a.work_dir, n))
+env = dict(os.environ, PATH=a.binary_dir + os.pathsep + os.environ.get('PATH', ''),
+           OPENBLAS_NUM_THREADS='1', MPLBACKEND='Agg')
+
+
+def run(cmd, cwd):
+    r = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    if a.verbose or r.returncode != 0:
+        print(r.stdout)
+    if r.returncode != 0:
+        sys.exit('failed: ' + ' '.join(cmd))
+    return r.stdout
+
+
+# 1. the search
+with open(os.path.join(a.work_dir, 'search', 'gimic.inp'), 'w') as f:
+    f.write('calc=vortex\nbasis="../MOL"\nxdens="../XDENS"\nmagnet=[0.0, 0.0, 1.0]\n'
+            'Vortex {\n    start=[1,2,3,4,5]\n}\nAdvanced {\n    spherical=off\n}\n')
+run([os.path.join(a.binary_dir, 'gimic'), 'gimic.inp'], os.path.join(a.work_dir, 'search'))
+vx = {}
+with open(os.path.join(a.work_dir, 'search', 'vortex_origin.dat')) as f:
+    for line in f:
+        w = line.split()
+        if w[0] != '#':
+            vx[w[0]] = w[1:]
+start = [float(x) for x in vx['start']]
+origin = [float(x) for x in vx['origin']]
+curl = float(vx['curl'][0])
+print('origin', origin, 'start', start, 'curl', curl)
+if vx['type'] != ['vortex'] or vx['sense'] != ['paratropic']:
+    sys.exit('expected a paratropic vortex, found %s %s' % (vx['type'], vx['sense']))
+if abs(origin[0]) > 1e-5 or abs(origin[2]) > 1e-8:
+    sys.exit('the origin is not on the symmetry axis')
+shift = origin[1] - start[1]
+if not 0.01 < shift < 0.2:
+    sys.exit('origin %.4f bohr from the centroid along the axis, expected 0.01 to 0.2' % shift)
+if float(vx['residual'][0]) > 1e-5 or float(vx['at_start'][0]) < 1e-2:
+    sys.exit('residuals: %s at the origin, %s at the start' % (vx['residual'][0], vx['at_start'][0]))
+
+
+def strength(tag, extra, bond=('1', '2')):
+    cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'integral', '--bond', bond[0], bond[1],
+           '--ring', '1', '2', '3', '4', '5', '--out', '10', '--up', '8', '--down', '8', '--spacing', '0.1',
+           '--field', '0', '0', '1', '--threads', '2', '--yes', '--suffix', tag] + extra
+    out = run(cmd, a.work_dir)
+    d = os.path.join(a.work_dir, 'bond_int_%s.%s_%s' % (bond[0], bond[1], tag))
+    return current(d), d, out
+
+
+def current(d):
+    with open(os.path.join(d, 'gimic.out')) as f:
+        for line in f:
+            if 'Induced current (nA/T)' in line:
+                return float(line.split()[-1])
+    sys.exit('no current in %s' % d)
+
+
+def strip(tag, point, along):
+    """current through a strip of width 0.02 bohr along the field through
+    the point, per bohr of width: the component of K across the strip"""
+    width = 0.02
+    j = {'x': (1.0, 0.0, 0.0), 'y': (0.0, 1.0, 0.0)}[along]
+    o = [point[k] - 0.5 * width * j[k] for k in range(3)]
+    o[2] -= 8.0
+    d = os.path.join(a.work_dir, 'strip_' + tag)
+    os.makedirs(d)
+    with open(os.path.join(d, 'gimic.inp'), 'w') as f:
+        f.write('calc=integral\nbasis="../MOL"\nxdens="../XDENS"\nmagnet=[0.0, 0.0, 1.0]\n'
+                'Grid(std) {\n    type=gauss\n    origin=[%.8f, %.8f, %.8f]\n    ivec=[0.0, 0.0, 1.0]\n'
+                '    jvec=[%.1f, %.1f, %.1f]\n    lengths=[16.0, %.4f, 0.0]\n    gauss_order=9\n'
+                '    grid_points=[324, 9, 0]\n}\nAdvanced {\n    spherical=off\n}\n' % (o[0], o[1], o[2], j[0], j[1], j[2], width))
+    out = run([os.path.join(a.binary_dir, 'gimic'), 'gimic.inp'], d)
+    with open(os.path.join(d, 'gimic.out'), 'w') as f:
+        f.write(out)
+    return current(d) / width
+
+
+# 2. K against the integration code: the current through narrow strips
+k_start = float(vx['at_start'][0])
+across = {}
+for tag, point in (('origin', origin), ('start', start)):
+    for along in 'xy':
+        across[tag, along] = strip(tag + along, point, along)
+print('strips, nA/T per bohr:', across, 'calc=vortex at the start: %.6f' % k_start)
+# on the symmetry axis K is along x: a strip along y sees all of it
+if abs(abs(across['start', 'y']) - k_start) > 0.01 * k_start + 2e-4 or abs(across['start', 'x']) > 2e-4:
+    sys.exit('K at the start: the strips give %.6f and %.6f, calc=vortex %.6f and 0'
+             % (across['start', 'y'], across['start', 'x'], k_start))
+if max(abs(across['origin', 'x']), abs(across['origin', 'y'])) > 1e-3:
+    sys.exit('the current through the strips at the origin is not zero: %.6f, %.6f'
+             % (across['origin', 'x'], across['origin', 'y']))
+
+# 3. the three placements across the C-S bond
+s0, _, _ = strength('o', ['--origin'] + ['%.8f' % x for x in origin])
+sv, dv, out = strength('vortex', ['--origin', 'vortex'])
+sc, _, _ = strength('centroid', ['--origin', 'centroid'])
+sb, _, _ = strength('perp', [])
+print('vortex %.5f centroid %.5f perpendicular %.5f' % (sv, sc, sb))
+if abs(sv - s0) > 1e-5:
+    sys.exit('--origin vortex gives %.6f, the plane from the origin as coordinates %.6f' % (sv, s0))
+if not 0.0 < sc - sv < 0.06:
+    sys.exit('centroid minus vortex: %.5f, expected a small positive number' % (sc - sv))
+if not 0.1 < sb - sv < 0.6:
+    sys.exit('perpendicular minus vortex: %.5f, expected 0.1 to 0.6 nA/T' % (sb - sv))
+with open(os.path.join(dv, 'profile.json')) as f:
+    rec = json.load(f)
+if rec.get('origin_spec') != ['vortex'] or max(abs(rec['origin'][k] - origin[k]) for k in range(3)) > 1e-6:
+    sys.exit('profile.json does not record the vortex origin')
+if not os.path.exists(os.path.join(dv, 'vortex', 'vortex_origin.dat')):
+    sys.exit('the search is not kept in %s/vortex' % dv)
+if not 5.0 < rec['plane_turn'] < 12.0:
+    sys.exit('the plane is turned by %.2f degrees, expected about 8' % rec['plane_turn'])
+# the symmetric bond C3-C4: its perpendicular plane passes the origin
+# already, so the turned plane is the same plane
+s34v, _, _ = strength('vortex', ['--origin', 'vortex'], ('3', '4'))
+s34b, _, _ = strength('perp', ['--in', '%.8f' % (4.639608752849 - origin[1])], ('3', '4'))
+print('C3-C4: vortex %.5f perpendicular from the origin %.5f' % (s34v, s34b))
+if abs(s34v - s34b) > 1e-5:
+    sys.exit('C3-C4: the turned plane and the perpendicular one from the origin differ: %.6f, %.6f' % (s34v, s34b))
+print('ok')

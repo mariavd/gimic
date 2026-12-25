@@ -23,6 +23,7 @@ program gimic
     use divj_class
     use edens_class
     use velocity_class
+    use vortex_module
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -684,6 +685,19 @@ contains
             end if
         end if
 
+        ! the vortex origin search needs no grid
+        if (settings%calc(1:6) == 'vortex') then
+            call run_vortex(mol, xdens)
+            if (.not. settings%dryrun) then
+                if (settings%use_spherical) then
+                    call del_c2sop(c2s)
+                end if
+                call offload_finalize()
+                call del_dens(xdens)
+            end if
+            return
+        end if
+
         call new_grid(grid, input, mol)
         call plot_grid_xyz(grid, 'grid.xyz', mol)
 
@@ -834,6 +848,25 @@ contains
             end if
         end if
         call del_divj(dj)
+    end subroutine
+
+    subroutine run_vortex(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+
+        if (settings%nucleus /= 0) then
+            call msg_error('calc=vortex: not with nucleus (the current of a &
+                &nuclear moment has no ring-current strength)')
+            stop 1
+        end if
+        ! xdensff in a dry run: the field is still that of its file
+        if (settings%dryrun .and. settings%finite_field) then
+            call read_densff_field(settings%xdensff)
+        end if
+        if (settings%is_uhf) then
+            call msg_info('Open-shell calculation: the total current is searched')
+        end if
+        call vortex_search(input, mol, xdens)
     end subroutine
 
     subroutine run_edens(mol,xdens)

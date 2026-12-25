@@ -91,6 +91,23 @@ asked and all defaults are taken. Lengths are in bohr, or in Ångström with
    the normal of the plane through the ring atoms, three components, or ``X``
    for ``magnet_axis=X``.
 
+``--origin`` turns the plane. By default the plane is perpendicular to the
+bond, and it then passes through the middle of the ring only if the bond is
+symmetric with respect to it. With ``--origin vortex`` the vortex origin is
+searched from the ring centroid (``calc=vortex``, see "The vortex origin"
+in the chapter on grids; it takes seconds, and its files are kept in the
+subdirectory ``vortex``), and the plane is laid through the field line
+through the vortex origin and the point where it crosses the bond; it starts
+at the vortex origin unless ``--in`` is given. ``--origin centroid`` does the
+same with the ring centroid, without a search, and ``--origin X Y Z`` with a
+given point. The command reports where the origin is, how far it is from the
+ring centroid, the sense of the vortex and by how many degrees the plane is
+turned. Use it for rings without a centre of symmetry (heterocycles, fused
+rings); for all bonds of one ring the planes then start at the same point,
+and the spread of their strengths shows the basis-set error. ::
+
+   gimic-prepare --mode integral --bond 1 2 --ring 1 2 3 4 5 --origin vortex --field ring --yes
+
 ``--mode vertical`` slices the plane along its height instead, ``--mode
 squares`` along both axes (a map of the current through rectangles),
 ``--mode integral`` computes the plane without slices. ``--rotation`` and

@@ -243,3 +243,95 @@ one corner, ``ivec`` the edge along the field, ``jvec`` the edge along the
 profile, ``lengths`` the two edge lengths, ``type=gauss`` and
 ``slice_thickness=[d, 0.0]``; the profile then runs from the origin along ``jvec``.
 
+
+The vortex origin
+-----------------
+
+Where an integration plane starts matters. A plane that collects a ring
+current runs from a point inside the ring through a bond to "infinity", and
+its inner edge is a straight line along the field. Let **K** be the current
+density integrated along the field, a two-dimensional vector field in the
+plane perpendicular to the field. Moving the inner edge of the plane by
+d\ **P** changes the current through the plane by (**b** x d\ **P**) . **K**,
+with **b** the direction of the field, so the current strength is stationary
+where **K** = 0. That point is the centre of the vortex of **K** inside the
+ring, the *vortex origin*: a plane that starts there collects the whole ring
+current, and the strength changes only to second order when the start is a
+little off, by about \|curl **K**\| d\ :sup:`2`/4 for a distance d (0.03 nA/T
+for 0.1 bohr and 0.3 nA/T for 0.3 bohr in thiophene).
+
+In a ring with a centre of symmetry the vortex origin is the ring centre. In
+other rings it is not the centroid of the ring atoms, and, more importantly, a
+plane perpendicular to a bond does not pass through the middle of the ring
+unless the bond is symmetric with respect to it. The plane perpendicular to a
+C–S bond of thiophene misses the vortex origin by 0.3 bohr, whatever its
+``width``, and gives a strength that is about 0.3 nA/T too large.
+
+``calc=vortex`` searches for the zero of **K** with Newton's method::
+
+    calc=vortex
+    basis="MOL"
+    xdens="XDENS"
+    magnet=[0.0, 0.0, 1.0]
+
+    Vortex {
+        start=[1, 2, 3, 4, 5]   # the search starts at the centroid of these atoms
+        height=[-8.0, 8.0]      # integration along the field, relative to the start
+        radius=2.0              # the search stays within this distance of the start
+    }
+
+start=1, 2, 3, 4, 5
+    Atoms whose centroid is the starting point of the search (the ring).
+
+start_coord=0.0, 0.0, 0.0
+    The starting point as coordinates instead.
+
+height=-8.0, 8.0
+    Range of the integration along the field, relative to the starting point,
+    in bohr.
+
+radius=2.0
+    The search does not leave this distance from the starting point (bohr).
+
+spacing=0.05
+    Average distance of the quadrature points along the field (bohr).
+
+No ``Grid`` section is needed, and the field must be given as a vector
+(``magnet``) or as a Cartesian axis (``magnet_axis=x``, ``y`` or ``z``). The
+result is printed and written to ``vortex_origin.dat``: the origin, its
+distance from the starting point, the type of the zero from the Jacobian of
+**K** (a vortex; a saddle point, which separates two vortices and is no place
+to start a plane; or a node, which a divergence-free current cannot have and
+which therefore signals a poor basis set), the sense of the vortex
+(``paratropic`` or ``diatropic``; at the centre of the benzene ring it is
+paratropic), the size of **K** at the starting point
+and at the origin, and the curl and the divergence of **K** at the origin. If
+the search from the starting point does not end at a vortex, **K** is scanned
+within the search radius and the search is repeated from the minima of the
+scan, nearest first; the output says so, and the vortex found should then be
+checked against a plot of the current density. For open-shell molecules the
+total current is searched. A run takes seconds.
+
+Three things to keep in mind:
+
+* The zero of **K** is not the stagnation line of the current density itself.
+  That line is a curve in space which in general is neither straight nor
+  parallel to the field (in thiophene it leans by 0.2 bohr within 2 bohr above
+  the ring and ends there, where it meets a saddle line), whereas the edge of
+  an integration plane is straight. The zero of **K** is the best position of
+  that straight edge. When the stagnation line is strongly tilted, a single
+  plane is a poor tool, and the stagnation graph has to be analysed.
+* The plane has to be turned, not only moved: a bond grid is perpendicular to
+  its bond. To start it at the vortex origin **O** and let it cross the bond
+  at its midpoint **M**, give the plane by two points instead of two atoms:
+  with **w** the unit vector from **O** to **M** and **t** = **b** x **w**,
+  ``coord1`` = **M** - **t**, ``coord2`` = **M** + **t**, ``distance=1.0``,
+  ``towards_coord`` = **O** and ``width=[-|OM|, out]``. ``gimic-prepare
+  --origin vortex`` does the search and writes this input.
+* With a finite basis set the current is not exactly conserved. The
+  strengths through the different bonds of a ring then differ even when all
+  planes start at the vortex origin (by 0.7, 0.3 and 0.06 nA/T for thiophene
+  in double-, triple- and quadruple-zeta basis sets), and the strength of a
+  single plane is stationary at a point slightly different from the zero of
+  **K**. No placement removes this; the spread between the bonds is a measure
+  of the basis-set error.

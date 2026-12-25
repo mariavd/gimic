@@ -1,0 +1,27 @@
+# Vortex origin of benzene: the zero of the current integrated along the
+# field, searched from a point 0.36 bohr off the ring centre. By symmetry it
+# is the ring centre, and the vortex there is paratropic.
+
+calc=vortex
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell=false
+magnet=[0.0, 0.0, -1.0]
+
+Vortex {
+    start_coord=[0.3, 0.2, 0.0]
+    height=[-8.0, 8.0]
+    radius=1.5
+}
+
+Advanced {
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}

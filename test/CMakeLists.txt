@@ -59,6 +59,14 @@ add_test(
           --work-dir=${PROJECT_BINARY_DIR}/test/prepare-tool
   )
 gimic_test(benzene/profile-squares)
+gimic_test(benzene/vortex)
+# calc=vortex and gimic-prepare --origin on thiophene; see test/vortex/test
+add_test(
+  NAME vortex
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/vortex/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/vortex
+  )
 gimic_test(benzene/int-cdens)
 gimic_test(benzene/diamag-off)
 gimic_test(benzene/paramag-off)
