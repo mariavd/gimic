@@ -24,6 +24,7 @@ program gimic
     use edens_class
     use velocity_class
     use vortex_module
+    use stagnation_module
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -727,9 +728,14 @@ contains
             end if
         end if
 
-        ! the vortex origin search needs no grid
-        if (settings%calc(1:6) == 'vortex') then
-            call run_vortex(mol, xdens)
+        ! the vortex origin search and the stagnation graph need no grid
+        if (settings%calc(1:6) == 'vortex' .or. &
+            settings%calc(1:10) == 'stagnation') then
+            if (settings%calc(1:6) == 'vortex') then
+                call run_vortex(mol, xdens)
+            else
+                call run_stagnation(mol, xdens)
+            end if
             if (.not. settings%dryrun) then
                 if (settings%use_spherical) then
                     call del_c2sop(c2s)
@@ -909,6 +915,25 @@ contains
             call msg_info('Open-shell calculation: the total current is searched')
         end if
         call vortex_search(input, mol, xdens)
+    end subroutine
+
+    subroutine run_stagnation(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+
+        if (settings%nucleus /= 0) then
+            call msg_error('calc=stagnation: not with nucleus (the field of a &
+                &nuclear moment has no single direction)')
+            stop 1
+        end if
+        ! xdensff in a dry run: the field is still that of its file
+        if (settings%dryrun .and. settings%finite_field) then
+            call read_densff_field(settings%xdensff)
+        end if
+        if (settings%is_uhf) then
+            call msg_info('Open-shell calculation: the total current is traced')
+        end if
+        call stagnation_graph(input, mol, xdens)
     end subroutine
 
     subroutine run_edens(mol,xdens)

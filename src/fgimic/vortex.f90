@@ -41,7 +41,7 @@ module vortex_module
     use teletype_module
     implicit none
 
-    public vortex_search
+    public vortex_search, field_direction
     private
 
     integer(I4), parameter :: ZERO_NONE = 0, ZERO_VORTEX = 1, ZERO_SADDLE = 2, &
@@ -174,35 +174,7 @@ contains
             stop 1
         end if
 
-        ! the field: an explicit vector, a Cartesian axis, or the field of a
-        ! finite-field density
-        vx%b=settings%magnet
-        if (settings%finite_field .and. settings%ff_field_known) then
-            vx%b=settings%ff_field
-        else if (trim(settings%magnet_axis) /= '') then
-            vx%b=0.d0
-            i=len_trim(settings%magnet_axis)
-            select case (settings%magnet_axis(i:i))
-                case ('x')
-                    vx%b(1)=1.d0
-                case ('y')
-                    vx%b(2)=1.d0
-                case ('z')
-                    vx%b(3)=1.d0
-                case default
-                    call msg_error('calc=vortex: magnet_axis must be x, y or z &
-                        &(there is no grid), or give a magnet vector')
-                    stop 1
-            end select
-            if (settings%magnet_axis(1:1) == '-') vx%b=-vx%b
-        end if
-        if (settings%dryrun .and. settings%finite_field) vx%b=(/0.d0, 0.d0, 1.d0/)
-        if (sqrt(sum(vx%b**2)) < 1.d-12) then
-            call msg_error('calc=vortex: the direction of the magnetic field &
-                &must be set')
-            stop 1
-        end if
-        vx%b=vx%b/sqrt(sum(vx%b**2))
+        call field_direction('calc=vortex', vx%b)
 
         ! e1, e2, b right-handed
         t=0.d0
@@ -245,6 +217,44 @@ contains
         write(str_g, '(a,f9.3,a)') 'Search radius           :', vx%radius, ' bohr'
         call msg_out(str_g)
         call nl
+    end subroutine
+
+    ! The unit vector of the magnetic field without a grid: an explicit
+    ! vector, a Cartesian axis, or the field of a finite-field density.
+    ! what names the calculation in the error messages.
+    subroutine field_direction(what, b)
+        character(*), intent(in) :: what
+        real(DP), dimension(3), intent(out) :: b
+
+        integer(I4) :: i
+
+        b=settings%magnet
+        if (settings%finite_field .and. settings%ff_field_known) then
+            b=settings%ff_field
+        else if (trim(settings%magnet_axis) /= '') then
+            b=0.d0
+            i=len_trim(settings%magnet_axis)
+            select case (settings%magnet_axis(i:i))
+                case ('x')
+                    b(1)=1.d0
+                case ('y')
+                    b(2)=1.d0
+                case ('z')
+                    b(3)=1.d0
+                case default
+                    call msg_error(what // ': magnet_axis must be x, y or z &
+                        &(there is no grid), or give a magnet vector')
+                    stop 1
+            end select
+            if (settings%magnet_axis(1:1) == '-') b=-b
+        end if
+        if (settings%dryrun .and. settings%finite_field) b=(/0.d0, 0.d0, 1.d0/)
+        if (sqrt(sum(b**2)) < 1.d-12) then
+            call msg_error(what // ': the direction of the magnetic field &
+                &must be set')
+            stop 1
+        end if
+        b=b/sqrt(sum(b**2))
     end subroutine
 
     ! K at the points p(2,n), given in the (e1, e2) coordinates relative to

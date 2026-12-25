@@ -1,0 +1,1543 @@
+!
+! Stagnation graph of the current density (calc=stagnation).
+!
+! With b the unit vector of the magnetic field and e1, e2 two unit vectors
+! perpendicular to it, the lines traced here are those on which the current
+! density has no component perpendicular to the field,
+!
+!   J.e1 = 0,  J.e2 = 0.
+!
+! Two equations in three dimensions define lines. On these lines the current
+! is parallel to the field (the pseudo-stagnation graph of Monaco and Zanasi).
+! The stagnation graph proper, J = 0, is the part of them on which the
+! component along the field, J_par = J.b, vanishes as well: whole lines where
+! symmetry forces it (in a mirror plane that contains the field the current is
+! normal to the plane), isolated points elsewhere. J_par is reported along
+! every line and its zeros are searched and classified.
+!
+! Method:
+!
+! 1. Seeds. In a set of planes normal to the field, and in three planes that
+!    contain the field, the perpendicular current is evaluated on a grid. A
+!    cell in which both components change sign starts a Newton search within
+!    the plane. The planes that contain the field are needed for lines that
+!    run across the field, which a plane normal to it may never cross.
+! 2. Tracing. From each seed the line is followed in both directions by a
+!    predictor step along the tangent, t ~ grad(J.e1) x grad(J.e2), and a
+!    Newton corrector in the plane normal to the tangent. The Jacobian comes
+!    from central differences of the analytic current. A line ends where it
+!    leaves the region, closes, or runs into a line that is already known.
+! 3. Classification. A point of a line is a vortex or a saddle point of the
+!    current in the plane normal to the field (sign of the determinant of the
+!    2x2 Jacobian there); a vortex is diatropic if its curl is along the
+!    field. Where a line runs across the field that plane contains the line
+!    and the type is undefined.
+! 4. Check. In every plane normal to the field, the number of vortices minus
+!    the number of saddle points must equal the winding number of the
+!    perpendicular current on the boundary circle (Poincare-Hopf). The zeros
+!    are counted from the crossings of the traced lines with the plane, so a
+!    mismatch means that lines are missing.
+!
+! Lengths are in bohr and current densities in the unit of the output
+! (nA/T per bohr^2 for a uniform field).
+!
+module stagnation_module
+    use globals_module
+    use settings_module
+    use basis_class
+    use dens_class
+    use jtensor_class
+    use getkw_class
+    use teletype_module
+    use vortex_module, only: field_direction
+    implicit none
+
+    public stagnation_graph
+    private
+
+    integer(I4), parameter :: KIND_PARA = 0, KIND_DIA = 1, KIND_SADDLE = 2, &
+        KIND_UNDEF = 3
+    integer(I4), parameter :: END_LEFT = 1, END_CLOSED = 2, END_JOINED = 3, &
+        END_FAILED = 4, END_LONG = 5
+    ! step of the central differences (bohr)
+    real(DP), parameter :: FD_STEP = 1.d-3
+    ! Newton: convergence of the perpendicular current
+    real(DP), parameter :: CONV = 1.d-10
+    integer(I4), parameter :: MAX_ITER = 20
+    ! tracing: first, smallest and largest step (bohr), most steps one way
+    real(DP), parameter :: DS0 = 0.05d0, DS_MIN = 0.003d0, DS_MAX = 0.08d0
+    integer(I4), parameter :: MAX_STEPS = 4000
+    ! a line this close to a known line that runs the same way has joined it
+    real(DP), parameter :: NEAR = 0.03d0
+    ! spacing of the stored points of the known lines, cells of their index
+    real(DP), parameter :: DENSE = 0.01d0, CELL = 0.1d0
+    ! two zeros closer than this are the same
+    real(DP), parameter :: SAME = 1.d-3
+    ! a line with |t.b| below this runs across the field
+    real(DP), parameter :: ACROSS = 0.1d0
+    ! A line is a true stagnation line if |J_par| stays below this times the
+    ! mean norm of the Jacobian along it (times 1 bohr): the current a
+    ! displacement of 0.001 bohr would give. In a mirror plane that contains
+    ! the field J_par vanishes exactly, but only as far as the density has
+    ! the symmetry (a DFT quadrature grid does not have it exactly).
+    real(DP), parameter :: TRUE_LINE = 1.d-3
+    ! rank and signature of a zero: eigenvalues of the Jacobian smaller than
+    ! this times the largest count as zero
+    real(DP), parameter :: RANK_TOL = 1.d-4
+    ! points on the boundary circle for the winding number
+    integer(I4), parameter :: NCIRCLE = 1440
+
+    type point_t
+        real(DP), dimension(3) :: r, f, t
+        real(DP), dimension(3,3) :: g
+        real(DP) :: rho
+    end type
+
+    type zero_t
+        real(DP), dimension(3) :: r
+        real(DP), dimension(3) :: wr, wi
+        real(DP) :: div
+        integer(I4) :: rank, signature
+    end type
+
+    type line_t
+        integer(I4) :: n = 0
+        type(point_t), dimension(:), allocatable :: p
+        integer(I4), dimension(:), allocatable :: kind
+        integer(I4), dimension(2) :: ends
+        logical :: vertical = .false., true_line = .false., closed = .false.
+        integer(I4) :: nzero = 0
+        type(zero_t), dimension(:), allocatable :: zero
+    end type
+
+    type plane_t
+        real(DP) :: z, winding, step, expected
+        integer(I4) :: vortices, saddles, grid_vortices, grid_saddles
+        integer(I4) :: in_tail, tail_index, new_lines
+        logical :: grid_ok, ok
+    end type
+
+    type stag_t
+        real(DP), dimension(3) :: centre
+        ! rows: e1, e2, b (right-handed)
+        real(DP), dimension(3,3) :: e
+        real(DP) :: radius, zmax, step, rho_min, rho_trace, unit
+        real(DP), dimension(:), allocatable :: planes
+        logical :: vertical
+        integer(I8) :: neval = 0
+        ! the lines found so far
+        integer(I4) :: nlines = 0
+        type(line_t), dimension(:), allocatable :: lines
+        ! their points at a spacing of DENSE with the direction of the line,
+        ! in linked lists per cell
+        integer(I4) :: ndense = 0
+        real(DP), dimension(:,:), allocatable :: dr, dt
+        integer(I4), dimension(:), allocatable :: dnext
+        integer(I4), dimension(:,:,:), allocatable :: dhead
+        integer(I4), dimension(3) :: ncell
+        ! tensor evaluator for the small batches of the tracing
+        type(jtensor_t) :: jt
+    end type
+
+contains
+
+    subroutine stagnation_graph(input, mol, xdens)
+        type(getkw_t) :: input
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+
+        type(stag_t) :: sg
+        type(plane_t), dimension(:), allocatable :: planes
+        integer(I4) :: i, l
+
+        call msg_out('Tracing the stagnation graph')
+        call msg_out('*****************************************')
+        call setup(sg, input, mol)
+        if (settings%dryrun) return
+        call new_jtensor(sg%jt, mol, xdens)
+
+        allocate(planes(size(sg%planes)))
+        allocate(sg%lines(64))
+        do i=1,size(sg%planes)
+            call seed_plane(sg, mol, xdens, sg%planes(i), planes(i))
+        end do
+        if (sg%vertical) then
+            call seed_vertical(sg, mol, xdens, 0.31d0, 0.13d0)
+            call seed_vertical(sg, mol, xdens, 1.37d0, -0.21d0)
+            call seed_vertical(sg, mol, xdens, 2.43d0, 0.17d0)
+        end if
+        call nl
+        do l=1,sg%nlines
+            call analyse_line(sg, sg%lines(l))
+            call true_zeros(sg, mol, xdens, sg%lines(l))
+        end do
+        do i=1,size(planes)
+            call census(sg, mol, xdens, planes(i))
+        end do
+        call report(sg, planes)
+        call write_lines_vtp(sg, 'stagnation.vtp')
+        call write_points_vtp(sg, 'stagnation_points.vtp')
+        call del_jtensor(sg%jt)
+        deallocate(planes)
+    end subroutine
+
+    ! region, planes and thresholds
+    subroutine setup(sg, input, mol)
+        type(stag_t) :: sg
+        type(getkw_t) :: input
+        type(molecule_t) :: mol
+
+        integer(I4), dimension(:), pointer :: iptr
+        real(DP), dimension(:), pointer :: dptr
+        type(atom_t), pointer :: atom
+        real(DP), dimension(3) :: coord, b, t
+        character(2) :: symbol
+        integer(I4) :: i, n
+
+        if (keyword_is_set(input, 'Stagnation.centre')) then
+            nullify(iptr)
+            call getkw_ptr(input, 'Stagnation.centre', iptr)
+            sg%centre=0.d0
+            do i=1,size(iptr)
+                if (iptr(i) < 1 .or. iptr(i) > get_natoms(mol)) then
+                    call msg_error('Stagnation.centre: atom index out of range')
+                    stop 1
+                end if
+                call get_atom(mol, iptr(i), atom)
+                call get_coord(atom, coord)
+                sg%centre=sg%centre+coord
+            end do
+            sg%centre=sg%centre/real(size(iptr),DP)
+        else if (keyword_is_set(input, 'Stagnation.centre_coord')) then
+            call getkw(input, 'Stagnation.centre_coord', sg%centre)
+        else
+            ! the centroid of the atoms other than hydrogen
+            sg%centre=0.d0
+            n=0
+            do i=1,get_natoms(mol)
+                call get_atom(mol, i, atom)
+                call get_symbol(atom, symbol)
+                if (trim(adjustl(symbol)) == 'H' .or. &
+                    trim(adjustl(symbol)) == 'h') cycle
+                call get_coord(atom, coord)
+                sg%centre=sg%centre+coord
+                n=n+1
+            end do
+            if (n == 0) then
+                do i=1,get_natoms(mol)
+                    call get_atom(mol, i, atom)
+                    call get_coord(atom, coord)
+                    sg%centre=sg%centre+coord
+                    n=n+1
+                end do
+            end if
+            sg%centre=sg%centre/real(n,DP)
+        end if
+
+        call field_direction('calc=stagnation', b)
+        t=0.d0
+        t(minloc(abs(b), 1))=1.d0
+        sg%e(1,:)=cross(b, t)
+        sg%e(1,:)=sg%e(1,:)/norm(sg%e(1,:))
+        sg%e(2,:)=cross(b, sg%e(1,:))
+        sg%e(3,:)=b
+
+        sg%radius=-1.d0
+        sg%zmax=6.d0
+        sg%step=0.1d0
+        sg%rho_min=1.d-4
+        sg%rho_trace=1.d-6
+        sg%vertical=.true.
+        call getkw(input, 'Stagnation.radius', sg%radius)
+        call getkw(input, 'Stagnation.height', sg%zmax)
+        call getkw(input, 'Stagnation.step', sg%step)
+        call getkw(input, 'Stagnation.rho_min', sg%rho_min)
+        call getkw(input, 'Stagnation.across_field', sg%vertical)
+        if (sg%radius <= 0.d0) then
+            ! all atoms, and 3.5 bohr around them
+            do i=1,get_natoms(mol)
+                call get_atom(mol, i, atom)
+                call get_coord(atom, coord)
+                sg%radius=max(sg%radius, norm(coord-sg%centre))
+            end do
+            sg%radius=sg%radius+3.5d0
+        end if
+        if (sg%zmax <= 0.d0 .or. sg%step <= 0.d0 .or. sg%rho_min <= 0.d0) then
+            call msg_error('Stagnation: height, step and rho_min must be positive')
+            stop 1
+        end if
+        sg%rho_trace=min(sg%rho_trace, sg%rho_min)
+
+        if (keyword_is_set(input, 'Stagnation.planes')) then
+            nullify(dptr)
+            call getkw_ptr(input, 'Stagnation.planes', dptr)
+            allocate(sg%planes(size(dptr)))
+            sg%planes=dptr
+        else
+            allocate(sg%planes(9))
+            sg%planes=(/0.d0, 0.75d0, -0.75d0, 1.5d0, -1.5d0, 2.5d0, -2.5d0, &
+                4.d0, -4.d0/)
+        end if
+        if (any(abs(sg%planes) > sg%zmax)) then
+            call msg_error('Stagnation.planes: a plane lies outside the height')
+            stop 1
+        end if
+
+        ! index of the known lines: cells of the cylinder's bounding box
+        sg%ncell(1:2)=int(2.d0*sg%radius/CELL)+3
+        sg%ncell(3)=int(2.d0*sg%zmax/CELL)+3
+        if (.not.settings%dryrun) then
+            allocate(sg%dhead(sg%ncell(1), sg%ncell(2), sg%ncell(3)))
+            sg%dhead=0
+            allocate(sg%dr(3,4096), sg%dt(3,4096), sg%dnext(4096))
+        end if
+        ! the output unit of the current density per atomic unit
+        sg%unit=au2si(1.d0)
+
+        write(str_g, '(a,3f12.6)') 'Centre (bohr)            :', sg%centre
+        call msg_out(str_g)
+        write(str_g, '(a,3f12.6)') 'Field direction          :', sg%e(3,:)
+        call msg_out(str_g)
+        write(str_g, '(a,f9.3,a,f9.3,a)') 'Region                   : radius', &
+            sg%radius, ', height +-', sg%zmax, ' bohr'
+        call msg_out(str_g)
+        write(str_g, '(a,i0,a,f6.3,a)') 'Seed planes normal to B  : ', &
+            size(sg%planes), ', grid step ', sg%step, ' bohr'
+        call msg_out(str_g)
+        write(str_g, '(a,es9.2,a)') 'Zeros are dropped where the electron &
+            &density is below ', sg%rho_min, ' e/bohr^3'
+        call msg_out(str_g)
+        call nl
+    end subroutine
+
+! ---------------------------------------------------------------- the field
+
+    ! Current density at the points r(3,n): f(3,n) holds its components along
+    ! e1, e2 and b in the output unit, rho(n) the electron density.
+    subroutine jfield(sg, mol, xdens, r, f, rho)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), dimension(:,:), intent(in) :: r
+        real(DP), dimension(:,:), intent(out) :: f
+        real(DP), dimension(:), intent(out) :: rho
+
+        integer(I4), parameter :: CHUNK = 256
+        integer(I4) :: n, i0, i1, q
+        real(DP), dimension(:,:), allocatable :: tens
+        type(jtensor_t) :: jt
+
+        n=size(r,2)
+        sg%neval=sg%neval+n
+        if (n <= CHUNK) then
+            allocate(tens(9,n))
+            call ctensor_batch(sg%jt, r, tens, 'total', rho)
+            do q=1,n
+                f(:,q)=project(sg, tens(:,q))
+            end do
+            deallocate(tens)
+            return
+        end if
+        !$omp parallel default(none) shared(sg,mol,xdens,r,f,rho,n) &
+        !$omp private(jt,tens,i0,i1,q)
+        call new_jtensor(jt, mol, xdens)
+        allocate(tens(9,CHUNK))
+        !$omp do schedule(dynamic)
+        do i0=1,n,CHUNK
+            i1=min(n, i0+CHUNK-1)
+            call ctensor_batch(jt, r(:,i0:i1), tens(:,1:i1-i0+1), 'total', &
+                rho(i0:i1))
+            do q=i0,i1
+                f(:,q)=project(sg, tens(:,q-i0+1))
+            end do
+        end do
+        !$omp end do
+        deallocate(tens)
+        call del_jtensor(jt)
+        !$omp end parallel
+    end subroutine
+
+    ! J_a = sum_c T(a,c) b_c with T(a,c) = tens(a+3*(c-1)), in the field frame
+    function project(sg, tens) result(f)
+        type(stag_t), intent(in) :: sg
+        real(DP), dimension(9), intent(in) :: tens
+        real(DP), dimension(3) :: f
+
+        real(DP), dimension(3) :: jv
+
+        jv=matmul(reshape(tens, (/3,3/)), sg%e(3,:))
+        f=matmul(sg%e, jv)*sg%unit
+    end function
+
+    ! The current at r, f, and g(a,c) = d f_a / d x_c with x Cartesian
+    subroutine jacobian(sg, mol, xdens, r, f, g, rho)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), dimension(3), intent(in) :: r
+        real(DP), dimension(3), intent(out) :: f
+        real(DP), dimension(3,3), intent(out) :: g
+        real(DP), intent(out) :: rho
+
+        real(DP), dimension(3,7) :: pts, ff
+        real(DP), dimension(7) :: rr
+        integer(I4) :: c
+
+        pts=spread(r, 2, 7)
+        do c=1,3
+            pts(c,2*c)=r(c)+FD_STEP
+            pts(c,2*c+1)=r(c)-FD_STEP
+        end do
+        call jfield(sg, mol, xdens, pts, ff, rr)
+        f=ff(:,1)
+        rho=rr(1)
+        do c=1,3
+            g(:,c)=(ff(:,2*c)-ff(:,2*c+1))/(2.d0*FD_STEP)
+        end do
+    end subroutine
+
+    ! Zero of the perpendicular current in the plane through r with normal n.
+    ! On success pt holds the zero with the current and its Jacobian there.
+    subroutine newton_plane(sg, mol, xdens, r, n, maxmove, pt, ok)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), dimension(3), intent(in) :: r, n
+        real(DP), intent(in) :: maxmove
+        type(point_t), intent(out) :: pt
+        logical, intent(out) :: ok
+
+        real(DP), dimension(3,3) :: a
+        real(DP), dimension(3) :: step
+        integer(I4) :: it
+        logical :: regular
+
+        ok=.false.
+        pt%r=r
+        pt%t=0.d0
+        do it=1,MAX_ITER
+            call jacobian(sg, mol, xdens, pt%r, pt%f, pt%g, pt%rho)
+            if (sqrt(pt%f(1)**2+pt%f(2)**2) < CONV) then
+                ok=.true.
+                return
+            end if
+            a(1,:)=pt%g(1,:)
+            a(2,:)=pt%g(2,:)
+            a(3,:)=n
+            call solve3(a, (/pt%f(1), pt%f(2), 0.d0/), step, regular)
+            if (.not.regular) return
+            pt%r=pt%r-step
+            if (norm(pt%r-r) > maxmove) return
+        end do
+    end subroutine
+
+    ! Type of a zero of the perpendicular current, from the Jacobian in the
+    ! plane normal to the field. A current that circulates in the right-handed
+    ! sense around the field is diatropic (the convention of the tropicity
+    ! module): its curl is along the field.
+    function classify(sg, g) result(kind)
+        type(stag_t), intent(in) :: sg
+        real(DP), dimension(3,3), intent(in) :: g
+        integer(I4) :: kind
+
+        real(DP), dimension(2,2) :: m
+
+        m=matmul(g(1:2,:), transpose(sg%e(1:2,:)))
+        if (m(1,1)*m(2,2)-m(1,2)*m(2,1) < 0.d0) then
+            kind=KIND_SADDLE
+        else if (m(2,1)-m(1,2) > 0.d0) then
+            kind=KIND_DIA
+        else
+            kind=KIND_PARA
+        end if
+    end function
+
+    function inbox(sg, pt) result(ok)
+        type(stag_t), intent(in) :: sg
+        type(point_t), intent(in) :: pt
+        logical :: ok
+
+        real(DP), dimension(3) :: d
+
+        d=matmul(sg%e, pt%r-sg%centre)
+        ok=abs(d(3)) <= sg%zmax .and. sqrt(d(1)**2+d(2)**2) <= sg%radius &
+            .and. pt%rho > sg%rho_trace
+    end function
+
+! -------------------------------------------------------------------- seeds
+
+    ! Zeros of the perpendicular current on a grid in the plane spanned by u
+    ! and v through origin; the grid runs over ga along u and gb along v.
+    ! A cell in which both components change sign starts a Newton search in
+    ! the plane.
+    subroutine grid_zeros(sg, mol, xdens, origin, u, v, ga, gb, step, zeros, nz)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), dimension(3), intent(in) :: origin, u, v
+        real(DP), dimension(:), intent(in) :: ga, gb
+        real(DP), intent(in) :: step
+        type(point_t), dimension(:), allocatable, intent(out) :: zeros
+        integer(I4), intent(out) :: nz
+
+        real(DP), dimension(:,:), allocatable :: pts, f
+        real(DP), dimension(:), allocatable :: rho
+        type(point_t), dimension(:), allocatable :: tmp
+        type(point_t) :: pt
+        real(DP), dimension(3) :: n, s0
+        real(DP), dimension(4) :: c
+        integer(I4) :: na, nb, i, k, q, a
+        logical :: ok, sign_change
+
+        na=size(ga)
+        nb=size(gb)
+        allocate(pts(3,na*nb), f(3,na*nb), rho(na*nb))
+        do k=1,nb
+            do i=1,na
+                pts(:,i+(k-1)*na)=origin+ga(i)*u+gb(k)*v
+            end do
+        end do
+        call jfield(sg, mol, xdens, pts, f, rho)
+        n=cross(u, v)
+        allocate(zeros(64))
+        nz=0
+        do i=1,na-1
+            do k=1,nb-1
+                sign_change=.true.
+                do a=1,2
+                    c=(/f(a,i+(k-1)*na), f(a,i+1+(k-1)*na), f(a,i+k*na), &
+                        f(a,i+1+k*na)/)
+                    if (minval(c) > 0.d0 .or. maxval(c) < 0.d0) sign_change=.false.
+                end do
+                if (.not.sign_change) cycle
+                s0=origin+(ga(i)+0.5d0*step)*u+(gb(k)+0.5d0*step)*v
+                call newton_plane(sg, mol, xdens, s0, n, 1.5d0*step, pt, ok)
+                if (.not.ok) cycle
+                do q=1,nz
+                    if (norm(pt%r-zeros(q)%r) < SAME) ok=.false.
+                end do
+                if (.not.ok) cycle
+                if (nz == size(zeros)) then
+                    allocate(tmp(2*nz))
+                    tmp(1:nz)=zeros
+                    call move_alloc(tmp, zeros)
+                end if
+                nz=nz+1
+                zeros(nz)=pt
+            end do
+        end do
+        deallocate(pts, f, rho)
+    end subroutine
+
+    ! grid from -extent - 0.37 step, shifted off the symmetry elements
+    subroutine make_grid(extent, step, g)
+        real(DP), intent(in) :: extent, step
+        real(DP), dimension(:), allocatable, intent(out) :: g
+
+        integer(I4) :: i, n
+
+        n=int((2.d0*extent+1.37d0*step)/step)+1
+        allocate(g(n))
+        do i=1,n
+            g(i)=-extent-0.37d0*step+real(i-1,DP)*step
+        end do
+    end subroutine
+
+    ! Seeds in the plane normal to the field at the height z, and the lines
+    ! through them. The grid is refined until the index count closes.
+    subroutine seed_plane(sg, mol, xdens, z, info)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), intent(in) :: z
+        type(plane_t), intent(out) :: info
+
+        type(point_t), dimension(:), allocatable :: zeros
+        real(DP), dimension(:), allocatable :: g
+        real(DP), dimension(:,:), allocatable :: pts, f
+        real(DP), dimension(:), allocatable :: rho
+        logical, dimension(:), allocatable :: keep
+        real(DP), dimension(3) :: origin
+        real(DP) :: step, ang, prev, total, d
+        integer(I4) :: nz, q, level, kind
+
+        origin=sg%centre+z*sg%e(3,:)
+        ! winding number of the perpendicular current on the boundary circle
+        allocate(pts(3,NCIRCLE+1), f(3,NCIRCLE+1), rho(NCIRCLE+1))
+        do q=1,NCIRCLE+1
+            ang=2.d0*PII*real(q-1,DP)/real(NCIRCLE,DP)
+            pts(:,q)=origin+sg%radius*(cos(ang)*sg%e(1,:)+sin(ang)*sg%e(2,:))
+        end do
+        call jfield(sg, mol, xdens, pts, f, rho)
+        total=0.d0
+        prev=atan2(f(2,1), f(1,1))
+        do q=2,NCIRCLE+1
+            ang=atan2(f(2,q), f(1,q))
+            d=ang-prev
+            if (d > PII) d=d-2.d0*PII
+            if (d < -PII) d=d+2.d0*PII
+            total=total+d
+            prev=ang
+        end do
+        deallocate(pts, f, rho)
+        info%z=z
+        info%winding=total/(2.d0*PII)
+
+        step=sg%step
+        do level=1,3
+            if (allocated(zeros)) deallocate(zeros)
+            if (allocated(keep)) deallocate(keep)
+            call make_grid(sg%radius, step, g)
+            call grid_zeros(sg, mol, xdens, origin, sg%e(1,:), sg%e(2,:), g, g, &
+                step, zeros, nz)
+            deallocate(g)
+            allocate(keep(nz))
+            info%vortices=0
+            info%saddles=0
+            info%in_tail=0
+            info%tail_index=0
+            do q=1,nz
+                keep(q)=norm(zeros(q)%r-origin) < sg%radius
+                if (.not.keep(q)) cycle
+                kind=classify(sg, zeros(q)%g)
+                if (kind == KIND_SADDLE) then
+                    info%saddles=info%saddles+1
+                else
+                    info%vortices=info%vortices+1
+                end if
+                ! zeros in the tail of the density are counted, not traced
+                if (zeros(q)%rho <= sg%rho_min) then
+                    keep(q)=.false.
+                    info%in_tail=info%in_tail+1
+                    info%tail_index=info%tail_index+merge(-1, 1, kind == KIND_SADDLE)
+                end if
+            end do
+            info%step=step
+            info%grid_ok=abs(real(info%vortices-info%saddles,DP)-info%winding) &
+                < 0.01d0
+            if (info%grid_ok) exit
+            step=0.5d0*step
+        end do
+        info%grid_vortices=info%vortices
+        info%grid_saddles=info%saddles
+
+        info%new_lines=0
+        do q=1,nz
+            if (.not.keep(q)) cycle
+            if (nearest(sg, zeros(q)%r) < NEAR) cycle
+            call new_line(sg, mol, xdens, zeros(q), .false.)
+            info%new_lines=info%new_lines+1
+        end do
+        write(str_g, '(a,f6.2,a,i0,a,i0,a,f6.2,a,i0,a)') 'Plane at ', z, ': ', &
+            info%grid_vortices, ' vortices, ', info%grid_saddles, &
+            ' saddle points (winding number ', info%winding, '), ', &
+            info%new_lines, ' new lines'
+        call msg_out(str_g)
+        deallocate(zeros, keep)
+    end subroutine
+
+    ! Seeds in a plane that contains the field: its normal lies at the
+    ! azimuth phi, and it passes the centre at the distance offset. Generic
+    ! values keep the plane off the symmetry elements of the molecule.
+    subroutine seed_vertical(sg, mol, xdens, phi, offset)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        real(DP), intent(in) :: phi, offset
+
+        type(point_t), dimension(:), allocatable :: zeros
+        real(DP), dimension(:), allocatable :: gu, gz
+        real(DP), dimension(3) :: n, a
+        integer(I4) :: nz, q, new
+
+        n=cos(phi)*sg%e(1,:)+sin(phi)*sg%e(2,:)
+        a=cross(sg%e(3,:), n)
+        call make_grid(sg%radius, sg%step, gu)
+        call make_grid(sg%zmax, sg%step, gz)
+        call grid_zeros(sg, mol, xdens, sg%centre+offset*n, a, sg%e(3,:), gu, gz, &
+            sg%step, zeros, nz)
+        new=0
+        do q=1,nz
+            if (.not.inbox(sg, zeros(q))) cycle
+            if (zeros(q)%rho <= sg%rho_min) cycle
+            if (nearest(sg, zeros(q)%r) < NEAR) cycle
+            call new_line(sg, mol, xdens, zeros(q), .true.)
+            new=new+1
+        end do
+        write(str_g, '(a,f6.1,a,i0,a)') 'Plane containing B, normal at ', &
+            phi*180.d0/PII, ' degrees: ', new, ' new lines'
+        call msg_out(str_g)
+        deallocate(zeros, gu, gz)
+    end subroutine
+
+! ------------------------------------------------------------------ tracing
+
+    ! unit tangent of the line through a point: grad f1 x grad f2
+    function tangent(g, ok) result(t)
+        real(DP), dimension(3,3), intent(in) :: g
+        logical, intent(out) :: ok
+        real(DP), dimension(3) :: t
+
+        real(DP) :: len
+
+        t=cross(g(1,:), g(2,:))
+        len=norm(t)
+        ok=len > 0.d0
+        if (ok) t=t/len
+    end function
+
+    ! Follow the line from the seed in the direction dir * tangent. pts(1) is
+    ! the seed; n points are returned, and why the line ended.
+    subroutine trace(sg, mol, xdens, seed, dir, pts, n, ending)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(point_t), intent(in) :: seed
+        real(DP), intent(in) :: dir
+        type(point_t), dimension(:), intent(out) :: pts
+        integer(I4), intent(out) :: n, ending
+
+        type(point_t) :: pt
+        real(DP), dimension(3) :: t, tq, tknown
+        real(DP), dimension(:), allocatable :: arc
+        real(DP) :: ds, length, dist
+        integer(I4) :: it, k
+        logical :: ok
+
+        allocate(arc(size(pts)))
+        arc(1)=0.d0
+        n=1
+        pts(1)=seed
+        pts(1)%t=dir*tangent(seed%g, ok)
+        ending=END_FAILED
+        if (.not.ok) return
+        ds=DS0
+        length=0.d0
+        do it=1,MAX_STEPS
+            t=pts(n)%t
+            call newton_plane(sg, mol, xdens, pts(n)%r+ds*t, t, 3.d0*ds, pt, ok)
+            if (ok) then
+                tq=tangent(pt%g, ok)
+                if (ok) then
+                    if (dot_product(tq, t) < 0.d0) tq=-tq
+                    ! a corrector that turned sharply or slid along the line
+                    ok=dot_product(tq, t) >= 0.94d0 .and. &
+                        abs(norm(pt%r-pts(n)%r)-ds) <= 0.5d0*ds
+                end if
+            end if
+            if (.not.ok) then
+                ds=0.5d0*ds
+                if (ds < DS_MIN) then
+                    ending=END_FAILED
+                    return
+                end if
+                cycle
+            end if
+            length=length+norm(pt%r-pts(n)%r)
+            pt%t=tq
+            n=n+1
+            pts(n)=pt
+            arc(n)=length
+            if (.not.inbox(sg, pt)) then
+                ending=END_LEFT
+                return
+            end if
+            if (length > 4.d0*DS_MAX .and. norm(pt%r-seed%r) < 0.7d0*ds .and. &
+                dot_product(tq, pts(1)%t) > 0.5d0) then
+                ending=END_CLOSED
+                return
+            end if
+            ! a circuit that does not pass through the seed
+            do k=1,n-1
+                if (arc(k) >= length-1.d0) exit
+                if (norm(pts(k)%r-pt%r) < NEAR .and. &
+                    dot_product(pts(k)%t, tq) > 0.8d0) then
+                    ending=END_JOINED
+                    return
+                end if
+            end do
+            if (length > 2.d0*NEAR) then
+                ! an earlier line that runs the same way; lines that only
+                ! cross this one do not end it
+                dist=nearest(sg, pt%r, tknown)
+                if (dist < NEAR) then
+                    if (abs(dot_product(tknown, tq)) > 0.8d0) then
+                        ending=END_JOINED
+                        return
+                    end if
+                end if
+            end if
+            if (dot_product(tq, t) > 0.995d0) ds=min(1.5d0*ds, DS_MAX)
+            if (n == size(pts)) exit
+        end do
+        ending=END_LONG
+    end subroutine
+
+    ! trace the line through a seed both ways and store it
+    subroutine new_line(sg, mol, xdens, seed, vertical)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(point_t), intent(in) :: seed
+        logical, intent(in) :: vertical
+
+        type(point_t), dimension(:), allocatable :: fw, bw
+        type(line_t), dimension(:), allocatable :: tmp
+        integer(I4) :: nf, nb, e0, e1, i
+
+        allocate(fw(MAX_STEPS+1), bw(MAX_STEPS+1))
+        call trace(sg, mol, xdens, seed, 1.d0, fw, nf, e1)
+        if (e1 == END_CLOSED) then
+            nb=1
+            e0=END_CLOSED
+        else
+            call trace(sg, mol, xdens, seed, -1.d0, bw, nb, e0)
+        end if
+        if (sg%nlines == size(sg%lines)) then
+            allocate(tmp(2*sg%nlines))
+            do i=1,sg%nlines
+                call move_line(sg%lines(i), tmp(i))
+            end do
+            call move_alloc(tmp, sg%lines)
+        end if
+        sg%nlines=sg%nlines+1
+        associate (ln => sg%lines(sg%nlines))
+            ln%n=nb+nf-1
+            allocate(ln%p(ln%n))
+            do i=1,nb-1
+                ln%p(i)=bw(nb+1-i)
+                ! one sense along the whole line
+                ln%p(i)%t=-ln%p(i)%t
+            end do
+            ln%p(nb:ln%n)=fw(1:nf)
+            ln%ends=(/e0, e1/)
+            ln%closed=e1 == END_CLOSED
+            ln%vertical=vertical
+            call add_known(sg, ln)
+        end associate
+        deallocate(fw, bw)
+    end subroutine
+
+    subroutine move_line(a, b)
+        type(line_t), intent(inout) :: a, b
+
+        b%n=a%n
+        call move_alloc(a%p, b%p)
+        b%ends=a%ends
+        b%vertical=a%vertical
+        b%closed=a%closed
+    end subroutine
+
+    ! cell of a point in the index of the known lines
+    function cell_of(sg, r) result(c)
+        type(stag_t), intent(in) :: sg
+        real(DP), dimension(3), intent(in) :: r
+        integer(I4), dimension(3) :: c
+
+        real(DP), dimension(3) :: d
+
+        d=matmul(sg%e, r-sg%centre)
+        c(1)=int((d(1)+sg%radius)/CELL)+2
+        c(2)=int((d(2)+sg%radius)/CELL)+2
+        c(3)=int((d(3)+sg%zmax)/CELL)+2
+        c=max(1, min(sg%ncell, c))
+    end function
+
+    ! add the points of a line, at a spacing of DENSE, to the known lines
+    subroutine add_known(sg, ln)
+        type(stag_t) :: sg
+        type(line_t), intent(in) :: ln
+
+        real(DP), dimension(:,:), allocatable :: tr
+        integer(I4), dimension(:), allocatable :: ti
+        real(DP), dimension(3) :: a, b, dir
+        integer(I4), dimension(3) :: c
+        integer(I4) :: i, k, m, cap
+
+        do i=1,max(1, ln%n-1)
+            a=ln%p(i)%r
+            if (ln%n > 1) then
+                b=ln%p(i+1)%r
+            else
+                b=a
+            end if
+            m=max(1, ceiling(norm(b-a)/DENSE))
+            dir=b-a
+            if (norm(dir) > 0.d0) dir=dir/norm(dir)
+            do k=merge(0, 1, i == 1),m
+                if (sg%ndense == size(sg%dnext)) then
+                    cap=2*sg%ndense
+                    allocate(tr(3,cap))
+                    tr(:,1:sg%ndense)=sg%dr
+                    call move_alloc(tr, sg%dr)
+                    allocate(tr(3,cap))
+                    tr(:,1:sg%ndense)=sg%dt
+                    call move_alloc(tr, sg%dt)
+                    allocate(ti(cap))
+                    ti(1:sg%ndense)=sg%dnext
+                    call move_alloc(ti, sg%dnext)
+                end if
+                sg%ndense=sg%ndense+1
+                sg%dr(:,sg%ndense)=a+(b-a)*real(k,DP)/real(m,DP)
+                sg%dt(:,sg%ndense)=dir
+                c=cell_of(sg, sg%dr(:,sg%ndense))
+                sg%dnext(sg%ndense)=sg%dhead(c(1),c(2),c(3))
+                sg%dhead(c(1),c(2),c(3))=sg%ndense
+            end do
+        end do
+    end subroutine
+
+    ! distance from r to the nearest stored point of the known lines, if it
+    ! is within one cell, and the direction of the line there
+    function nearest(sg, r, t) result(dist)
+        type(stag_t), intent(in) :: sg
+        real(DP), dimension(3), intent(in) :: r
+        real(DP), dimension(3), intent(out), optional :: t
+        real(DP) :: dist
+
+        integer(I4), dimension(3) :: c
+        integer(I4) :: i, j, k, q
+        real(DP) :: d
+
+        dist=huge(1.d0)
+        if (present(t)) t=0.d0
+        c=cell_of(sg, r)
+        do k=max(1, c(3)-1),min(sg%ncell(3), c(3)+1)
+            do j=max(1, c(2)-1),min(sg%ncell(2), c(2)+1)
+                do i=max(1, c(1)-1),min(sg%ncell(1), c(1)+1)
+                    q=sg%dhead(i,j,k)
+                    do while (q /= 0)
+                        d=norm(sg%dr(:,q)-r)
+                        if (d < dist) then
+                            dist=d
+                            if (present(t)) t=sg%dt(:,q)
+                        end if
+                        q=sg%dnext(q)
+                    end do
+                end do
+            end do
+        end do
+    end function
+
+! ----------------------------------------------------------------- analysis
+
+    ! types along a line, and the zeros of the current along the field on it
+    subroutine analyse_line(sg, ln)
+        type(stag_t) :: sg
+        type(line_t) :: ln
+
+        real(DP) :: gnorm
+        integer(I4) :: i
+
+        allocate(ln%kind(ln%n))
+        do i=1,ln%n
+            ln%kind(i)=classify(sg, ln%p(i)%g)
+            ! a line across the field has no type in the plane normal to it
+            if (abs(dot_product(ln%p(i)%t, sg%e(3,:))) < ACROSS) &
+                ln%kind(i)=KIND_UNDEF
+        end do
+        gnorm=0.d0
+        do i=1,ln%n
+            gnorm=gnorm+sqrt(sum(ln%p(i)%g**2))
+        end do
+        ln%true_line=maxval(abs(ln%p(1:ln%n)%f(3))) < TRUE_LINE*gnorm/real(ln%n,DP)
+        ln%nzero=0
+        allocate(ln%zero(8))
+    end subroutine
+
+    ! True stagnation points on the lines that are not true stagnation lines:
+    ! where J_par changes sign between two points of a line, its zero is
+    ! found by bisection along the line, each midpoint put back on the line
+    ! by the corrector. Unlike a Newton search for J = 0, this also works
+    ! where lines cross and the Jacobian is singular.
+    subroutine true_zeros(sg, mol, xdens, ln)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(line_t) :: ln
+
+        type(point_t) :: pt
+        real(DP), dimension(3) :: a, b, q
+        real(DP), dimension(3,3) :: g
+        real(DP) :: fa, fb, len
+        integer(I4) :: i, j, it, k, last
+        logical :: found, ok
+
+        if (ln%true_line) return
+        last=ln%n-1
+        if (ln%closed) last=ln%n
+        do i=1,last
+            j=i+1
+            if (j > ln%n) j=1
+            fa=ln%p(i)%f(3)
+            fb=ln%p(j)%f(3)
+            if (.not.(fa*fb < 0.d0 .or. abs(fa) < 1.d-9)) cycle
+            a=ln%p(i)%r
+            b=ln%p(j)%r
+            q=a
+            g=ln%p(i)%g
+            found=abs(fa) < 1.d-9
+            do it=1,60
+                len=norm(b-a)
+                if (found .or. len == 0.d0) exit
+                call newton_plane(sg, mol, xdens, 0.5d0*(a+b), (b-a)/len, len, &
+                    pt, ok)
+                if (.not.ok) then
+                    ! at a crossing the corrector fails: the midpoint of the
+                    ! chord, which is on the line to second order in len
+                    pt%r=0.5d0*(a+b)
+                    call jacobian(sg, mol, xdens, pt%r, pt%f, pt%g, pt%rho)
+                end if
+                q=pt%r
+                g=pt%g
+                found=abs(pt%f(3)) < CONV .or. len < 1.d-9
+                if (pt%f(3)*fa < 0.d0) then
+                    b=q
+                else
+                    a=q
+                    fa=pt%f(3)
+                end if
+            end do
+            if (.not.found) cycle
+            do k=1,ln%nzero
+                if (norm(q-ln%zero(k)%r) < SAME) found=.false.
+            end do
+            if (found) call add_zero(sg, ln, q, g)
+        end do
+    end subroutine
+
+    ! store a zero of the current with the eigenvalues of its Jacobian
+    subroutine add_zero(sg, ln, q, g)
+        type(stag_t), intent(in) :: sg
+        type(line_t) :: ln
+        real(DP), dimension(3), intent(in) :: q
+        real(DP), dimension(3,3), intent(in) :: g
+
+        type(zero_t), dimension(:), allocatable :: tmp
+        real(DP), dimension(3,3) :: m
+        real(DP) :: big
+        integer(I4) :: k
+
+        if (ln%nzero == size(ln%zero)) then
+            allocate(tmp(2*ln%nzero))
+            tmp(1:ln%nzero)=ln%zero
+            call move_alloc(tmp, ln%zero)
+        end if
+        ln%nzero=ln%nzero+1
+        associate (z => ln%zero(ln%nzero))
+            z%r=q
+            ! Jacobian in the field frame
+            m=matmul(g, transpose(sg%e))
+            call eigenvalues3(m, z%wr, z%wi)
+            big=maxval(sqrt(z%wr**2+z%wi**2))
+            z%rank=0
+            z%signature=0
+            ! an eigenvalue below RANK_TOL times the largest counts as zero
+            do k=1,3
+                if (sqrt(z%wr(k)**2+z%wi(k)**2) > RANK_TOL*big) then
+                    z%rank=z%rank+1
+                    ! a purely imaginary pair (a centre) has no sign
+                    if (z%wr(k) > RANK_TOL*big) z%signature=z%signature+1
+                    if (z%wr(k) < -RANK_TOL*big) z%signature=z%signature-1
+                end if
+            end do
+            z%div=m(1,1)+m(2,2)+m(3,3)
+        end associate
+    end subroutine
+
+    ! Zeros of the perpendicular current in a seed plane from the crossings
+    ! of all traced lines with it, which finds the zeros the grid missed.
+    subroutine census(sg, mol, xdens, info)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(plane_t) :: info
+
+        real(DP), dimension(:,:), allocatable :: found
+        real(DP), dimension(:,:), allocatable :: tmp
+        type(point_t) :: pt
+        real(DP), dimension(3) :: q, origin
+        real(DP) :: za, zb, w
+        integer(I4) :: l, i, j, k, last, nf, kind
+        logical :: known, ok
+
+        origin=sg%centre+info%z*sg%e(3,:)
+        allocate(found(3,64))
+        nf=0
+        info%vortices=0
+        info%saddles=0
+        do l=1,sg%nlines
+            associate (ln => sg%lines(l))
+                last=ln%n-1
+                if (ln%closed) last=ln%n
+                do i=1,last
+                    j=i+1
+                    if (j > ln%n) j=1
+                    za=dot_product(ln%p(i)%r-origin, sg%e(3,:))
+                    zb=dot_product(ln%p(j)%r-origin, sg%e(3,:))
+                    if (.not.(za*zb < 0.d0 .or. za == 0.d0)) cycle
+                    ! the zero in the plane, from the point where the chord
+                    ! between the two points of the line crosses it
+                    w=0.d0
+                    if (za /= zb) w=za/(za-zb)
+                    q=ln%p(i)%r+(ln%p(j)%r-ln%p(i)%r)*w
+                    call newton_plane(sg, mol, xdens, q, sg%e(3,:), 0.2d0, pt, ok)
+                    if (.not.ok) cycle
+                    q=pt%r
+                    if (norm(q-origin) > sg%radius) cycle
+                    if (pt%rho < sg%rho_min) cycle
+                    known=.false.
+                    do k=1,nf
+                        if (norm(q-found(:,k)) < SAME) known=.true.
+                    end do
+                    if (known) cycle
+                    if (nf == size(found,2)) then
+                        allocate(tmp(3,2*nf))
+                        tmp(:,1:nf)=found
+                        call move_alloc(tmp, found)
+                    end if
+                    nf=nf+1
+                    found(:,nf)=q
+                    kind=classify(sg, pt%g)
+                    if (kind == KIND_SADDLE) then
+                        info%saddles=info%saddles+1
+                    else
+                        info%vortices=info%vortices+1
+                    end if
+                end do
+            end associate
+        end do
+        info%expected=info%winding-real(info%tail_index,DP)
+        info%ok=abs(real(info%vortices-info%saddles,DP)-info%expected) < 0.01d0
+        deallocate(found)
+    end subroutine
+
+! ------------------------------------------------------------------- output
+
+    function kind_name(kind) result(name)
+        integer(I4), intent(in) :: kind
+        character(10) :: name
+
+        select case (kind)
+            case (KIND_PARA)
+                name='paratropic'
+            case (KIND_DIA)
+                name='diatropic'
+            case (KIND_SADDLE)
+                name='saddle'
+            case default
+                name='undefined'
+        end select
+    end function
+
+    function end_name(ending) result(name)
+        integer(I4), intent(in) :: ending
+        character(11) :: name
+
+        select case (ending)
+            case (END_LEFT)
+                name='left region'
+            case (END_CLOSED)
+                name='closed'
+            case (END_JOINED)
+                name='joined'
+            case (END_FAILED)
+                name='step failed'
+            case default
+                name='too long'
+        end select
+    end function
+
+    subroutine report(sg, planes)
+        type(stag_t) :: sg
+        type(plane_t), dimension(:), intent(in) :: planes
+
+        integer(I4) :: fd, i, l, k, nk, ntrue, nzero, nbad
+        real(DP) :: length, zlo, zhi, z
+        real(DP), dimension(3) :: d
+        character(64) :: types
+        character(12) :: part
+        character(3) :: yesno
+
+        call getfd(fd)
+        open(fd, file='stagnation.txt', status='unknown')
+        write(fd, '(a)') '# Lines on which the current density is parallel to &
+            &the magnetic field (calc=stagnation)'
+        write(fd, '(a)') '# bohr, ' // trim(current_unit) // ' per bohr^2; &
+            &positions relative to the centre, along e1, e2 and the field'
+        write(fd, '(a,3f14.8)') 'centre ', sg%centre
+        write(fd, '(a,3f14.8)') 'e1     ', sg%e(1,:)
+        write(fd, '(a,3f14.8)') 'e2     ', sg%e(2,:)
+        write(fd, '(a,3f14.8)') 'field  ', sg%e(3,:)
+        write(fd, '(a,2f10.4)') 'region ', sg%radius, sg%zmax
+        write(fd, *)
+        write(fd, '(a)') '# Planes normal to the field. Vortices and saddle &
+            &points where the traced lines cross the plane;'
+        write(fd, '(a)') '# their difference must equal the winding number of &
+            &the current on the boundary circle,'
+        write(fd, '(a)') '# less the index of the zeros dropped in the tail &
+            &of the density.'
+        write(fd, '(a)') '#  height  vortices  saddles  expected  check     &
+            &grid step  on the grid  dropped'
+        nbad=0
+        do i=1,size(planes)
+            if (.not.planes(i)%ok) nbad=nbad+1
+            write(fd, '(a,f7.2,2i9,f10.2,2x,a8,f10.4,i7,i5,i8)') 'plane ', &
+                planes(i)%z, planes(i)%vortices, planes(i)%saddles, &
+                planes(i)%expected, merge('OK      ', 'MISMATCH', planes(i)%ok), &
+                planes(i)%step, planes(i)%grid_vortices, planes(i)%grid_saddles, &
+                planes(i)%in_tail
+        end do
+        write(fd, *)
+        write(fd, '(a)') '#     points  length  ends                      &
+            &lowest highest  max|J_par|  true  types (points)'
+        ntrue=0
+        nzero=0
+        do l=1,sg%nlines
+            associate (ln => sg%lines(l))
+                length=0.d0
+                zlo=huge(1.d0)
+                zhi=-huge(1.d0)
+                do i=1,ln%n
+                    if (i > 1) length=length+norm(ln%p(i)%r-ln%p(i-1)%r)
+                    z=dot_product(ln%p(i)%r-sg%centre, sg%e(3,:))
+                    zlo=min(zlo, z)
+                    zhi=max(zhi, z)
+                end do
+                types=''
+                do k=KIND_PARA,KIND_UNDEF
+                    nk=count(ln%kind == k)
+                    if (nk == 0) cycle
+                    write(part, '(i0)') nk
+                    types=trim(types) // ' ' // trim(kind_name(k)) // ' ' // &
+                        trim(part)
+                end do
+                yesno='no'
+                if (ln%true_line) then
+                    yesno='yes'
+                    ntrue=ntrue+1
+                end if
+                nzero=nzero+ln%nzero
+                write(fd, '(a,i4,i7,f8.2,2x,a,a,a,f8.2,f8.2,es12.2,2x,a3,2x,a,a)') &
+                    'line ', l, ln%n, length, end_name(ln%ends(1)), ' / ', &
+                    end_name(ln%ends(2)), zlo, zhi, &
+                    maxval(abs(ln%p(1:ln%n)%f(3))), yesno, trim(adjustl(types)), &
+                    trim(merge('  (found from a plane containing B)', &
+                    '                                   ', ln%vertical))
+            end associate
+        end do
+        write(fd, *)
+        write(fd, '(a)') '# True stagnation points on the lines that are not &
+            &true stagnation lines:'
+        write(fd, '(a)') '#    line  position                       rank  &
+            &signature  eigenvalues (real, imaginary)                    div J'
+        do l=1,sg%nlines
+            associate (ln => sg%lines(l))
+                do k=1,ln%nzero
+                    d=matmul(sg%e, ln%zero(k)%r-sg%centre)
+                    write(fd, '(a,i4,3f10.4,i6,i8,3x,3(f9.4,f8.4),es11.2)') &
+                        'zero ', l, d, ln%zero(k)%rank, ln%zero(k)%signature, &
+                        (ln%zero(k)%wr(i), ln%zero(k)%wi(i), i=1,3), ln%zero(k)%div
+                end do
+            end associate
+        end do
+        call closefd(fd)
+
+        call nl
+        write(str_g, '(i0,a,i0,a,i0,a)') sg%nlines, ' lines, ', ntrue, &
+            ' of them true stagnation lines; ', nzero, &
+            ' isolated stagnation points on the others'
+        call msg_out(str_g)
+        write(str_g, '(i0,a)') sg%neval, ' evaluations of the current density'
+        call msg_out(str_g)
+        if (nbad == 0) then
+            call msg_out('The index count closes in every plane normal to the &
+                &field.')
+        else
+            write(str_g, '(a,i0,a)') 'The index count does not close in ', nbad, &
+                ' planes: lines are missing (see stagnation.txt).'
+            call msg_warn(str_g)
+        end if
+        if (any((/(any(sg%lines(l)%ends == END_FAILED), l=1,sg%nlines)/))) then
+            call msg_info('Some lines end where the tracing step failed, &
+                &typically where lines meet.')
+        end if
+        call msg_out('Written to stagnation.txt, stagnation.vtp and &
+            &stagnation_points.vtp')
+        call nl
+    end subroutine
+
+    subroutine write_lines_vtp(sg, fname)
+        type(stag_t) :: sg
+        character(*), intent(in) :: fname
+
+        integer(I4) :: fd, l, i, npts, off
+
+        npts=sum(sg%lines(1:sg%nlines)%n)
+        call getfd(fd)
+        open(fd, file=trim(fname), status='unknown')
+        write(fd, '(a)') '<?xml version="1.0"?>'
+        write(fd, '(a)') '<VTKFile type="PolyData" version="0.1" &
+            &byte_order="LittleEndian">'
+        write(fd, '(a)') '<PolyData>'
+        write(fd, '(a,i0,a,i0,a)') '<Piece NumberOfPoints="', npts, &
+            '" NumberOfVerts="0" NumberOfLines="', sg%nlines, &
+            '" NumberOfStrips="0" NumberOfPolys="0">'
+        write(fd, '(a)') '<PointData Scalars="kind">'
+        write(fd, '(a)') '<DataArray type="Int32" Name="kind" format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(20i2)') sg%lines(l)%kind
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="line" format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(12i6)') (l, i=1,sg%lines(l)%n)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="true_stagnation_line" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(20i2)') (merge(1, 0, sg%lines(l)%true_line), &
+                i=1,sg%lines(l)%n)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="J_along_B" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(4es16.7)') sg%lines(l)%p(1:sg%lines(l)%n)%f(3)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="div_J" format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(4es16.7)') (divergence(sg, sg%lines(l)%p(i)%g), &
+                i=1,sg%lines(l)%n)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="tilt_deg" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(4es16.7)') (acos(min(1.d0, abs(dot_product( &
+                sg%lines(l)%p(i)%t, sg%e(3,:)))))*180.d0/PII, i=1,sg%lines(l)%n)
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="electron_density" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            write(fd, '(4es16.7)') sg%lines(l)%p(1:sg%lines(l)%n)%rho
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</PointData>'
+        write(fd, '(a)') '<Points>'
+        write(fd, '(a)') '<DataArray type="Float64" NumberOfComponents="3" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            do i=1,sg%lines(l)%n
+                write(fd, '(3f16.9)') sg%lines(l)%p(i)%r
+            end do
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Points>'
+        write(fd, '(a)') '<Lines>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="connectivity" &
+            &format="ascii">'
+        write(fd, '(12i8)') (i, i=0,npts-1)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="offsets" format="ascii">'
+        off=0
+        do l=1,sg%nlines
+            off=off+sg%lines(l)%n
+            write(fd, '(i8)') off
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Lines>'
+        write(fd, '(a)') '</Piece>'
+        write(fd, '(a)') '</PolyData>'
+        write(fd, '(a)') '</VTKFile>'
+        call closefd(fd)
+    end subroutine
+
+    subroutine write_points_vtp(sg, fname)
+        type(stag_t) :: sg
+        character(*), intent(in) :: fname
+
+        integer(I4) :: fd, l, k, i, n
+
+        n=sum(sg%lines(1:sg%nlines)%nzero)
+        call getfd(fd)
+        open(fd, file=trim(fname), status='unknown')
+        write(fd, '(a)') '<?xml version="1.0"?>'
+        write(fd, '(a)') '<VTKFile type="PolyData" version="0.1" &
+            &byte_order="LittleEndian">'
+        write(fd, '(a)') '<PolyData>'
+        write(fd, '(a,i0,a,i0,a)') '<Piece NumberOfPoints="', n, &
+            '" NumberOfVerts="', n, '" NumberOfLines="0" NumberOfStrips="0" &
+            &NumberOfPolys="0">'
+        write(fd, '(a)') '<PointData>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="rank" format="ascii">'
+        do l=1,sg%nlines
+            if (sg%lines(l)%nzero > 0) write(fd, '(20i3)') &
+                sg%lines(l)%zero(1:sg%lines(l)%nzero)%rank
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="signature" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            if (sg%lines(l)%nzero > 0) write(fd, '(20i3)') &
+                sg%lines(l)%zero(1:sg%lines(l)%nzero)%signature
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</PointData>'
+        write(fd, '(a)') '<Points>'
+        write(fd, '(a)') '<DataArray type="Float64" NumberOfComponents="3" &
+            &format="ascii">'
+        do l=1,sg%nlines
+            do k=1,sg%lines(l)%nzero
+                write(fd, '(3f16.9)') sg%lines(l)%zero(k)%r
+            end do
+        end do
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Points>'
+        write(fd, '(a)') '<Verts>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="connectivity" &
+            &format="ascii">'
+        if (n > 0) write(fd, '(12i8)') (i, i=0,n-1)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="offsets" format="ascii">'
+        if (n > 0) write(fd, '(12i8)') (i, i=1,n)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Verts>'
+        write(fd, '(a)') '</Piece>'
+        write(fd, '(a)') '</PolyData>'
+        write(fd, '(a)') '</VTKFile>'
+        call closefd(fd)
+    end subroutine
+
+    function divergence(sg, g) result(div)
+        type(stag_t), intent(in) :: sg
+        real(DP), dimension(3,3), intent(in) :: g
+        real(DP) :: div
+
+        real(DP), dimension(3,3) :: m
+
+        m=matmul(g, transpose(sg%e))
+        div=m(1,1)+m(2,2)+m(3,3)
+    end function
+
+! ----------------------------------------------------------- linear algebra
+
+    function cross(a, b) result(c)
+        real(DP), dimension(3), intent(in) :: a, b
+        real(DP), dimension(3) :: c
+
+        c(1)=a(2)*b(3)-a(3)*b(2)
+        c(2)=a(3)*b(1)-a(1)*b(3)
+        c(3)=a(1)*b(2)-a(2)*b(1)
+    end function
+
+    function norm(a) result(len)
+        real(DP), dimension(3), intent(in) :: a
+        real(DP) :: len
+
+        len=sqrt(sum(a**2))
+    end function
+
+    function det3(a) result(det)
+        real(DP), dimension(3,3), intent(in) :: a
+        real(DP) :: det
+
+        det=dot_product(a(1,:), cross(a(2,:), a(3,:)))
+    end function
+
+    ! a x = rhs by Cramer's rule; regular is false for a singular matrix
+    subroutine solve3(a, rhs, x, regular)
+        real(DP), dimension(3,3), intent(in) :: a
+        real(DP), dimension(3), intent(in) :: rhs
+        real(DP), dimension(3), intent(out) :: x
+        logical, intent(out) :: regular
+
+        real(DP), dimension(3,3) :: m
+        real(DP) :: det
+        integer(I4) :: c
+
+        det=det3(a)
+        regular=abs(det) > 1.d-14*norm(a(1,:))*norm(a(2,:))*norm(a(3,:))
+        x=0.d0
+        if (.not.regular) return
+        do c=1,3
+            m=a
+            m(:,c)=rhs
+            x(c)=det3(m)/det
+        end do
+    end subroutine
+
+    ! Eigenvalues (real parts wr, imaginary parts wi) of a real 3x3 matrix
+    ! from its characteristic polynomial x^3 - tr x^2 + c2 x - det. One real
+    ! root is polished with Newton's method; the other two follow from their
+    ! sum and product, so that a root near zero (a zero of rank two) keeps
+    ! its relative accuracy.
+    subroutine eigenvalues3(a, wr, wi)
+        real(DP), dimension(3,3), intent(in) :: a
+        real(DP), dimension(3), intent(out) :: wr, wi
+
+        real(DP) :: tr, c2, det, scale, x, p, dp, s, pr, disc, big, x0
+        integer(I4) :: it
+
+        wr=0.d0
+        wi=0.d0
+        scale=maxval(abs(a))
+        if (scale <= 0.d0) return
+        tr=(a(1,1)+a(2,2)+a(3,3))/scale
+        c2=(a(1,1)*a(2,2)-a(1,2)*a(2,1)+a(1,1)*a(3,3)-a(1,3)*a(3,1)+ &
+            a(2,2)*a(3,3)-a(2,3)*a(3,2))/scale**2
+        det=det3(a)/scale**3
+        ! a real root: start outside all roots (they lie within 1+max|coeff|)
+        ! on the side where the polynomial has the sign of its value at
+        ! infinity, from where Newton's method converges monotonically
+        big=1.d0+max(abs(tr), abs(c2), abs(det))
+        x0=tr/3.d0
+        if (x0**3-tr*x0**2+c2*x0-det > 0.d0) then
+            x=-big
+        else
+            x=big
+        end if
+        do it=1,200
+            p=((x-tr)*x+c2)*x-det
+            dp=(3.d0*x-2.d0*tr)*x+c2
+            if (dp == 0.d0) exit
+            if (abs(p/dp) <= 1.d-16*max(abs(x), 1.d-300)) exit
+            x=x-p/dp
+        end do
+        ! the other two: sum s and product pr
+        s=tr-x
+        pr=c2-x*s
+        disc=0.25d0*s**2-pr
+        wr(1)=x
+        if (disc >= 0.d0) then
+            wr(2)=0.5d0*s+sign(sqrt(disc), s)
+            if (wr(2) /= 0.d0) then
+                wr(3)=pr/wr(2)
+            else
+                wr(3)=0.d0
+            end if
+        else
+            wr(2)=0.5d0*s
+            wr(3)=0.5d0*s
+            wi(2)=sqrt(-disc)
+            wi(3)=-sqrt(-disc)
+        end if
+        ! the smallest root from the determinant, if it is real and alone
+        if (disc >= 0.d0) then
+            if (abs(wr(1)) < 1.d-3*min(abs(wr(2)), abs(wr(3)))) &
+                wr(1)=det/(wr(2)*wr(3))
+            if (abs(wr(3)) < 1.d-3*min(abs(wr(1)), abs(wr(2)))) &
+                wr(3)=det/(wr(1)*wr(2))
+        else if (abs(wr(1)) < 1.d-3*sqrt(pr)) then
+            wr(1)=det/pr
+        end if
+        wr=wr*scale
+        wi=wi*scale
+    end subroutine
+
+end module
+
+! vim:et:sw=4:ts=4
