@@ -315,6 +315,9 @@ def selftest():
 
 
 # ------------------------------------------------------------------ molecules
+DIATOMICS = {'H2': 0.74, 'Li2': 2.67, 'Be2': 2.48, 'C2': 1.25, 'N2': 1.09, 'F2': 1.40, 'P2': 1.89, 'Cl2': 2.02}   # bond lengths in angstrom
+
+
 def molecule(name):
     A = 1 / 0.529177210903
     if name == 'benzene':
@@ -322,6 +325,9 @@ def molecule(name):
                [('H', 2.48 * A * np.cos(k * np.pi / 3), 2.48 * A * np.sin(k * np.pi / 3), 0.) for k in range(6)], (0, 0, 1)
     if name == 'LiH':                                # bond along x, field along z
         return [('Li', -0.5 * 1.5957 * A, 0., 0.), ('H', 0.5 * 1.5957 * A, 0., 0.)], (0, 0, 1)
+    if name in DIATOMICS:                            # homonuclear, bond along x, field along z
+        R = DIATOMICS[name] * A
+        return [(name[:-1], -0.5 * R, 0., 0.), (name[:-1], 0.5 * R, 0., 0.)], (0, 0, 1)
     d = json.load(open(Path(__file__).resolve().parent / 'core_lines.json'))[name]     # planar HF/def2-SVP geometries
     return [tuple(a) for a in d['atoms']], (0, 0, 1)
 
@@ -355,13 +361,14 @@ if __name__ == '__main__':
     pyscf.__path__.append(PROP + '/pyscf'); sys.path.insert(0, GIMIC + '/tools/pyscf2gimic')
     OUT = Path(OUT) / name; OUT.mkdir(parents=True, exist_ok=True)
     atoms, b = molecule(name); t0 = time.time()
-    mol, tensor, rho = current(atoms, basis); b = np.asarray(b, float)
+    XC = sys.argv[6] if len(sys.argv) > 6 else 'PBE0'
+    mol, tensor, rho = current(atoms, basis, XC); b = np.asarray(b, float)
     J = lambda q: tensor(q) @ b
-    X = mol.atom_coords(); heavy = [i for i in range(mol.natm) if mol.atom_symbol(i) != 'H'] if name != 'LiH' else [0, 1]
+    X = mol.atom_coords(); heavy = [i for i in range(mol.natm) if mol.atom_symbol(i) != 'H'] if name != 'LiH' and name not in DIATOMICS else [0, 1]
     centre = X[heavy].mean(0); radius = np.linalg.norm(X - centre, axis=1).max() + 3.5
     print(name, basis, 'nao', mol.nao, 'SCF and response %.0f s' % (time.time() - t0), 'radius %.2f' % radius, flush=True)
     lines, infos, F = analyse(J, b, centre, radius, zmax=6.0, rho=rho, log=lambda s: print(s, flush=True))
-    txt = '%s, PBE0/%s, London orbitals, B along (%g %g %g); bohr, nA/T per bohr^2\n' % (name, basis, *b) + summary(lines, infos, centre, F.E, F)
+    txt = '%s, %s/%s, London orbitals, B along (%g %g %g); bohr, nA/T per bohr^2\n' % (name, XC, basis, *b) + summary(lines, infos, centre, F.E, F)
     print(txt); print('time %.0f s' % (time.time() - t0))
     open(OUT / 'stagnation.txt', 'w').write(txt + '\n')
     write_vtp(OUT / 'stagnation.vtp', lines); write_points_vtp(OUT / 'stagnation_points.vtp', lines)
