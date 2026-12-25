@@ -91,7 +91,10 @@ xdensff=XDENS\_FF
     from a TURBOMOLE calculation, by ``turbo2xdensff.py``; see
     ``doc/finite-field-density-format.md``. The field is that of the file:
     ``magnet`` and ``magnet_axis`` can be left out and must agree with it
-    if given. All currents are j/\|B\|, the current in that field per unit
+    if given (a bond grid without a fixed point still needs ``magnet`` for
+    its orientation). If the ``xdensff.json`` of the exporter is in the
+    directory of the file, the density and the basis file are compared
+    with the SHA-256 sums in it. All currents are j/\|B\|, the current in that field per unit
     field; they are not derivatives. ``Essential.prop=on``,
     ``Essential.acid=on``, ``openshell``, ``nucleus``, ``calc=edens``,
     ``GIAO=on`` and ``spherical=on`` are refused. Default: empty, not used.

@@ -52,10 +52,15 @@ two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
 ## Finite magnetic fields (experimental)
 
 `xdensff.py` runs the calculation in a finite magnetic field (complex
-orbitals, common gauge origin) and writes the density matrix of that state;
-GIMIC then gives the current in the field itself instead of its derivative
-at zero field. See `doc/finite-field-density-format.md`. `check_xdensff.py`
-compares the result with linear response for a series of field strengths.
+orbitals, with a common gauge origin or, with `--london` and the
+`pyscf.london` module of https://github.com/mariavd/pyscf, London orbitals)
+and writes the density matrix of that state; GIMIC then gives the current in
+the field itself instead of its derivative at zero field. What GIMIC reports
+is that current divided by the field strength, j/|B|; nothing else is
+normalised, and the matrices in the file are those of the state. See
+`doc/finite-field-density-format.md`. `check_xdensff.py` compares the result
+with linear response for a series of field strengths, which is meaningful
+for a closed shell that is not degenerate.
 
 ## Scope
 

@@ -349,5 +349,29 @@
    "sha256": "45221b387d65d0a6c73b3a802726cc90623d82d0639669a672db929f08c738d3"
   }
  },
+ "plane_flux": {
+  "origin": [
+   -4.0,
+   0.7,
+   -4.5
+  ],
+  "ivec": [
+   1.0,
+   0.0,
+   0.0
+  ],
+  "jvec": [
+   0.0,
+   0.0,
+   1.0
+  ],
+  "lengths": [
+   8.0,
+   8.0
+  ],
+  "normal": "ivec x jvec",
+  "value_au_per_unit_field": 0.016610789526289818,
+  "source": "pyscf.london.current, particle current"
+ },
  "generated_by": "test/finite-field/generate_london.py"
 }

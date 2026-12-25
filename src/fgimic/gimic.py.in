@@ -1,6 +1,8 @@
 #
 # Jonas Juselius <jonas.juselius@uit.no> 2012
 #
+import hashlib
+import json
 import os
 
 GIMIC_EXECUTABLE = '@CMAKE_INSTALL_FULL_BINDIR@/gimic.bin'
@@ -12,6 +14,11 @@ class GimicDriver:
 
     def run(self):
         print("This is F-GIMIC.")
+
+        problem = self.check_finite_field_pair()
+        if problem:
+            print('Error: ' + problem)
+            return 1
 
         infile='GIMIC.in' + str(os.getpid())
         fd=open(infile,'w')
@@ -42,5 +49,44 @@ class GimicDriver:
         else:
             code = status >> 8 if status >> 8 else (1 if status else 0)
         return code if code >= 0 else 1
+
+    def keyword(self, name):
+        arg = self.kw.getkw(name)
+        if isinstance(arg, (list, tuple)):
+            arg = arg[0] if arg else None
+        return arg
+
+    def check_finite_field_pair(self):
+        """xdensff: the density file and the basis file must be the pair that
+        the exporter wrote. gimic.bin cannot tell a matrix file of another
+        geometry or basis of the same size from the right one, so when the
+        xdensff.json of the exporter lies beside the density file, both files
+        are compared with the SHA-256 sums in it. Returns the complaint, or
+        None; without that file nothing is checked."""
+        dens = self.keyword('xdensff')
+        if not dens:
+            return None
+        side = os.path.join(os.path.dirname(dens), 'xdensff.json')
+        if not os.path.isfile(side):
+            return None
+        try:
+            with open(side) as f:
+                recorded = json.load(f)['files']
+            sums = {name: recorded[name]['sha256'] for name in ('MOL', 'XDENS_FF')}
+        except (OSError, ValueError, KeyError, TypeError):
+            print('xdensff: {0} has no SHA-256 sums of MOL and XDENS_FF, the pair is not checked'.format(side))
+            return None
+        for name, path in (('XDENS_FF', dens), ('MOL', self.keyword('basis') or 'MOL')):
+            if not os.path.isfile(path):
+                continue                       # gimic.bin reports a missing file
+            with open(path, 'rb') as f:
+                found = hashlib.sha256(f.read()).hexdigest()
+            if found != sums[name]:
+                return ('xdensff: {0} is not the {1} file that {2} was written with (SHA-256 {3}..., '
+                        'recorded {4}...).\nThe density and the basis file must come from one export; '
+                        'remove {2} if the files were changed on purpose.'
+                        .format(path, name, side, found[:12], str(sums[name])[:12]))
+        print('xdensff: {0} and the basis file agree with the SHA-256 sums in {1}'.format(dens, side))
+        return None
 
 # vim:et:ts=4:sw=4

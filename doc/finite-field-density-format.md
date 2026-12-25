@@ -73,13 +73,18 @@ the current in this field per unit field. It is not a derivative: it changes
 with the field strength. Multiply by |B|, which GIMIC prints in atomic units
 and in tesla, for the current itself.
 
-How it approaches linear response depends on the electronic state. For a
-state that changes smoothly with the field and has no current at zero field
-(a closed shell away from level crossings) the current is odd in the field,
-so j/|B| is the ordinary current susceptibility contracted with the field
-direction plus terms of order B². For a state with an orbital or spin current
-at zero field (an open shell) j/|B| has a term that grows as 1/|B|, and at a
-degeneracy or a change of state there is no such expansion at all. The
+How it approaches linear response depends on the electronic state. That the
+state changes smoothly with the field and has no current at zero field is
+not enough: a term of second order in the field would survive. The state at
+−**B** must also be the time-reversed partner of the state at **B**, as for a
+closed shell that is not degenerate, away from level crossings. The current
+is then odd in the field, and for a fixed direction j/|B| is the ordinary
+current susceptibility contracted with that direction plus terms of order
+B². For a state with an orbital or spin current at zero field (an open
+shell, also through its spin magnetisation) j/|B| has a term that grows as
+1/|B|, and at a degeneracy or a change of state there is no such expansion
+at all. For such states name the state, compare with the current at zero
+field, and follow the same state at both signs of the field. The
 second-order behaviour has been checked for closed shells only (neon, water,
 benzene).
 
@@ -88,10 +93,18 @@ needs the response to three independent field directions can be computed
 from it.
 
 The field is that of the file. `magnet` and `magnet_axis` can be left out; if
-given they must agree with it. The field is never reversed: a linear-response
-run reverses the field when it points along the third basis vector of the
-grid ("left handed coordinate system"), a finite-field run cannot, and then
-says that integrated currents have the opposite sign.
+given they must agree with it, whatever the length of `magnet`. The field is
+never reversed. A linear-response run reverses a field that has a positive
+component along the third basis vector of the grid ("left handed coordinate
+system"); a finite-field run cannot, and says that the field conventions
+differ. To compare integrated currents of the two kinds of run, use the same
+field and the same oriented normal. For a linear closed-shell current the
+sign is then simply opposite; for a spin-polarised state or beyond the linear
+regime no such rule holds. A bond grid without `fixpoint`, `fixcoord` or
+`towards` still needs `magnet` for its orientation, although the field of the
+current is that of the file.
+
+A dry run reads and checks the header of the file as a full run does.
 
 ## Files
 
@@ -112,8 +125,19 @@ says that integrated currents have the opposite sign.
 
 followed by 2 m matrices of n × n numbers in column order: each matrix as its
 real part and then its imaginary part. GIMIC checks that they are Hermitian
-(to 10⁻⁶ relative to the largest element, or 1) and nothing else: no
-time-reversal symmetry is assumed.
+(to 10⁻¹⁰ relative to the largest element, or 1) and nothing else: no
+time-reversal symmetry is assumed. The limit is close to the precision of
+the files because an anti-Hermitian part d of P^0 adds d/2 ∇n to the current
+before the division by |B|: 4·10⁻⁷ on a diagonal element changes j/|B| by
+4·10⁻⁵ at 0.001 au. It is a check of the file, not a bound on the accuracy
+of the current.
+
+GIMIC itself reads only the basis file and `XDENS_FF`, and cannot tell a
+matrix file for another geometry or another basis of the same size from the
+right one. When the `xdensff.json` of the exporter lies in the directory of
+the density file, the `gimic` command therefore compares both files with the
+SHA-256 sums in it and stops if one differs. Keep the three files together;
+remove `xdensff.json` if a file was changed on purpose.
 
 ## Using it
 
@@ -195,9 +219,23 @@ and functionals of the Laplacian are refused there. `xdensff.json` records the
 PySCF version but not the revision of the fork.
 
 GIMIC divides the current by |B|, so an error of the density matrix is
-divided by it too. The SCF is converged to a gradient of 10⁻⁷ |B| (at most
+divided by it too. The SCF is asked for a gradient of 10⁻⁷ |B| (at most
 10⁻⁹) for that reason; with 10⁻⁹ at |B| = 0.001 au the currents were only
-good to 10⁻⁶.
+good to 10⁻⁶. `scf_conv_tol_grad` in `xdensff.json` is that request.
+`scf_gradient_norm` is the norm of the orbital gradient of the orbitals that
+were written, from a new Fock matrix; it can be somewhat above the request,
+because PySCF accepts the last diagonalisation on a looser test. Neither is
+an error bound for j/|B|: before quoting a precision, repeat one calculation
+with a tighter SCF, a finer grid and, with density fitting, a larger
+auxiliary basis.
+
+The Cartesian export stops at h functions (l = 5), although `pyscf.london`
+has integrals up to l = 6. With density fitting `pyscf.london` stores a
+complex array of about 16 N_aux N_AO (N_AO + 1)/2 bytes; it warns when that
+exceeds `max_memory` and allocates it all the same, so estimate it before a
+large calculation. Integrated currents in nA/T use the conversion factor of
+the rest of GIMIC, which was computed from older constants and differs from
+the CODATA 2022 value by 2·10⁻⁷ relative.
 
 ### The Turbomole producer
 

@@ -35,7 +35,9 @@ exported from Python: for a converged calculation mf of that module,
     export_london(mf, outdir)
 
 and for orbitals of any other program in London or common-origin form,
-export_orbitals.
+export_orbitals. The files hold the state that was given: which state it is
+(its occupations, and whether it is the same state as at another field or
+at the opposite field) is for the caller to say and to check.
 
 --spin off  complex restricted Hartree-Fock or Kohn-Sham (LDA, GGA and their
             hybrids; these functionals do not depend on the current). Closed
@@ -360,6 +362,16 @@ def export_orbitals(mol, c, field, outdir='.', gauge=(0, 0, 0), london=False, oc
     return out
 
 
+def _gradient_norm(mf):
+    """norm of the orbital gradient of the stored orbitals, from a new Fock
+    matrix: what the SCF reached, not the threshold it was asked for. None
+    if the object cannot give it"""
+    try:
+        return float(np.linalg.norm(np.asarray(mf.get_grad(mf.mo_coeff, mf.mo_occ))))
+    except Exception:                          # the files do not depend on it
+        return None
+
+
 def export(mf, outdir='.'):
     """Files for a calculation of field_scf(). Returns the dict written to
     xdensff.json."""
@@ -374,7 +386,8 @@ def export(mf, outdir='.'):
             'method': ('GHF' if mf.xdensff_spin else 'RHF') if xc is None else 'RKS ' + str(xc),
             'spin_zeeman': mf.xdensff_spin,
             'checks': {'scf_energy': float(mf.e_tot), 'scf_energy_zero_field': mf.xdensff_e0,
-                       'scf_conv_tol_grad': float(mf.conv_tol_grad)}}
+                       'scf_conv_tol_grad': float(mf.conv_tol_grad),
+                       'scf_gradient_norm': _gradient_norm(mf)}}
     if xc is not None:
         info['xc_grid_level'] = mf.grids.level
     return export_orbitals(mf.mol, c, mf.xdensff_field, outdir, mf.xdensff_gauge, False, info=info)
@@ -492,7 +505,8 @@ def export_london(mf, outdir='.'):
             'spin_zeeman': kind != 'R',
             'checks': {'scf_energy': float(mf.e_tot), 'scf_conv_tol': float(mf.conv_tol),
                        # None: PySCF used its default, sqrt(conv_tol)
-                       'scf_conv_tol_grad': None if tol is None else float(tol)}}
+                       'scf_conv_tol_grad': None if tol is None else float(tol),
+                       'scf_gradient_norm': _gradient_norm(mf)}}
     if xc is not None:
         info['xc_grid_level'] = mf.grids.level
     two = mf

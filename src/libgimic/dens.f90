@@ -54,6 +54,10 @@ module dens_class
     ! allowed deviation from the symmetry of the matrices of XDENS_2C,
     ! relative to the largest element of the block (at least 1)
     real(DP), parameter :: SYM_TOL_2C=1.d-6
+    ! the same for XDENS_FF. An anti-Hermitian part d of P^0 adds d/2 grad n
+    ! to the current, which is then divided by the field strength, so this
+    ! is close to the precision of the files and not a current accuracy
+    real(DP), parameter :: SYM_TOL_FF=1.d-10
 
 contains
     subroutine new_dens(this, mol, modens_p)
@@ -550,55 +554,33 @@ contains
     end subroutine
 
     ! xdensff in a dry run: the density is not read, but the direction of
-    ! the field is that of the file. Reads the header only.
-    subroutine read_densff_field(fname)
+    ! the field is that of the file. Reads and checks the header as a
+    ! full run does (ncgto: the Cartesian basis functions of MOL).
+    subroutine read_densff_field(fname, ncgto)
         character(*), intent(in) :: fname
+        integer(I4), intent(in) :: ncgto
 
-        character(64) :: tag
-        integer(I4) :: version, n, ios, lambda
+        integer(I4) :: lambda, nmat
         real(DP), dimension(3) :: origin, field
 
-        open(XDFD, file=fname, status='old', iostat=ios)
-        if (ios /= 0) then
-            call msg_critical('xdensff: cannot open ' // trim(fname))
-            stop 1
-        end if
-        tag=''
-        version=-1
-        field=D0
-        read(XDFD, *, iostat=ios) tag, version
-        if (ios == 0) read(XDFD, *, iostat=ios) n
-        if (ios == 0) read(XDFD, *, iostat=ios) lambda
-        if (ios == 0) read(XDFD, *, iostat=ios) origin
-        if (ios == 0) read(XDFD, *, iostat=ios) field
+        call read_densff_header(fname, ncgto, lambda, origin, field, nmat)
         close(XDFD)
-        if (ios /= 0 .or. trim(tag) /= 'GIMIC-XDENSFF' .or. version /= 1 &
-            .or. .not.sum(field**2) > D0 .or. .not.sum(field**2) < huge(D1)) then
-            call msg_error('xdensff: ' // trim(fname) // ' has no valid &
-                &GIMIC-XDENSFF 1 header with a non-zero field')
-            stop 1
-        end if
         settings%ff_field=field
         settings%ff_field_known=.true.
     end subroutine
 
-    ! Read an XDENS_FF file (doc/finite-field-density-format.md): the line
-    ! 'GIMIC-XDENSFF 1', the number of Cartesian basis functions, lambda
-    ! (1: London orbitals, 0: common gauge origin), the gauge origin, the
-    ! field in atomic units, the number of matrices (1: P^0, 4: P^0, P^x,
-    ! P^y, P^z) and each matrix as real part and imaginary part, n x n in
-    ! column order. The matrices are Hermitian; nothing else is assumed.
-    subroutine read_densff(this, fname)
-        type(dens_t), intent(inout) :: this
+    ! Open an XDENS_FF file and read its header, for a full run and a dry
+    ! run alike. Every record must be complete; the unit XDFD is left open
+    ! at the first matrix.
+    subroutine read_densff_header(fname, ncgto, lambda, origin, field, nmat)
         character(*), intent(in) :: fname
+        integer(I4), intent(in) :: ncgto
+        integer(I4), intent(out) :: lambda, nmat
+        real(DP), dimension(3), intent(out) :: origin, field
 
         character(64) :: tag
-        integer(I4) :: version, n, ncgto, k, ios, lambda, nmat
-        real(DP) :: extra, herm, scal
-        real(DP), dimension(3) :: origin, field
-        type(reorder_t) :: order
+        integer(I4) :: version, n, ios
 
-        ncgto=get_ncgto(this%mol)
         open(XDFD, file=fname, status='old', iostat=ios)
         if (ios /= 0) then
             call msg_critical('xdensff: cannot open ' // trim(fname))
@@ -626,6 +608,8 @@ contains
             call msg_error(str_g)
             stop 1
         end if
+        ! a record that ends early (a slash, or too few numbers) must not
+        ! leave a value that passes
         lambda=-1
         origin=huge(D1)
         field=huge(D1)
@@ -654,6 +638,30 @@ contains
                 ' is zero')
             stop 1
         end if
+        if (nmat == 1 .and. settings%xdensff_current == 'spin') then
+            call msg_error('xdensff_current=spin, but ' // trim(fname) // &
+                ' has no spin matrices')
+            stop 1
+        end if
+    end subroutine
+
+    ! Read an XDENS_FF file (doc/finite-field-density-format.md): the line
+    ! 'GIMIC-XDENSFF 1', the number of Cartesian basis functions, lambda
+    ! (1: London orbitals, 0: common gauge origin), the gauge origin, the
+    ! field in atomic units, the number of matrices (1: P^0, 4: P^0, P^x,
+    ! P^y, P^z) and each matrix as real part and imaginary part, n x n in
+    ! column order. The matrices are Hermitian; nothing else is assumed.
+    subroutine read_densff(this, fname)
+        type(dens_t), intent(inout) :: this
+        character(*), intent(in) :: fname
+
+        integer(I4) :: n, k, ios, lambda, nmat
+        real(DP) :: extra, herm, scal
+        real(DP), dimension(3) :: origin, field
+        type(reorder_t) :: order
+
+        n=get_ncgto(this%mol)
+        call read_densff_header(fname, n, lambda, origin, field, nmat)
         this%londonff=(lambda == 1)
         this%ff_field=field
         this%ff_gauge=origin
@@ -681,7 +689,7 @@ contains
         do k=0,nmat-1
             herm=max(maxval(abs(this%ffre(:,:,k)-transpose(this%ffre(:,:,k)))), &
                 maxval(abs(this%ffim(:,:,k)+transpose(this%ffim(:,:,k)))))
-            if (herm > SYM_TOL_2C*scal) then
+            if (herm > SYM_TOL_FF*scal) then
                 write(str_g, '(a,i0,a,es9.2)') 'xdensff: matrix ', k+1, &
                     ' (real and imaginary part) is not Hermitian: ', herm
                 call msg_error(str_g)

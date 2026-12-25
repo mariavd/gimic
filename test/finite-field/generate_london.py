@@ -16,6 +16,11 @@ pyscf.london.current (eval_rho_j, eval_spin_j), which shares no code with the
 exporter, and the SCF is repeated with the gauge origin at (0, 0, 0): energy
 and current must not change. The differences are stored in xdensff.json under
 checks.
+
+The flux of the current through a rectangle that cuts an O-H bond is stored
+as well ("plane_flux"), from pyscf.london.current and a quadrature of its
+own. Its normal is ivec x jvec, and the field has a positive component along
+it: the sign of an integrated current is tested with it.
 """
 import json
 import os
@@ -49,6 +54,31 @@ def independent(mf, info):
     return max(err)
 
 
+# a rectangle in the plane y = 0.7 bohr; normal ivec x jvec = -y
+PLANE = {'origin': [-4.0, 0.7, -4.5], 'ivec': [1.0, 0.0, 0.0], 'jvec': [0.0, 0.0, 1.0], 'lengths': [8.0, 8.0]}
+
+
+def plane_flux(mf, spinor, panels=40, order=12):
+    """integral of j.n/|B| over PLANE, j the particle current (orbital and,
+    with spin matrices, spin part): pyscf.london.current on a composite
+    Gauss-Legendre grid"""
+    from pyscf.london.current import eval_rho_j, eval_spin_j
+    x, w = np.polynomial.legendre.leggauss(order)
+    t = np.concatenate([(k + 0.5 + 0.5 * x) / panels for k in range(panels)])
+    wt = np.tile(0.5 * w / panels, panels)
+    i, j = np.array(PLANE['ivec']), np.array(PLANE['jvec'])
+    a, b = PLANE['lengths']
+    xyz = (np.array(PLANE['origin']) + a * t[:, None, None] * i + b * t[None, :, None] * j).reshape(-1, 3)
+    weight = (a * b * wt[:, None] * wt[None, :]).ravel()
+    dm = (mf.to_ghf() if spinor else mf).make_rdm1()
+    n = mf.mol.nao
+    dm0 = dm if dm.shape[0] == n else dm[:n, :n] + dm[n:, n:]
+    cur = -np.asarray(eval_rho_j(mf.mol, dm0, xyz, mf.B, mf.origin)[1])
+    if spinor:
+        cur = cur - np.asarray(eval_spin_j(mf.mol, dm, xyz, mf.B, mf.origin)[1])
+    return float(weight @ (np.cross(i, j) @ cur) / np.linalg.norm(mf.B))
+
+
 def main():
     for name, charge, spin in (('london-uhf', 1, 1), ('london-rhf', 0, 0)):
         mol = gto.M(atom=WATER, basis='def2-svp', charge=charge, spin=spin, verbose=0)
@@ -66,6 +96,11 @@ def main():
         info = xff.export_london(mf, name)
         # appended by hand: the exporter does not know about these checks
         info['checks'].update(checks)
+        flux = plane_flux(mf, bool(spin))
+        if abs(flux - plane_flux(mf, bool(spin), panels=60, order=8)) > 1e-8:
+            sys.exit('%s: the plane flux is not converged' % name)
+        info['plane_flux'] = dict(PLANE, normal='ivec x jvec', value_au_per_unit_field=flux,
+                                  source='pyscf.london.current, particle current')
         info['generated_by'] = 'test/finite-field/generate_london.py'
         with open(os.path.join(name, 'xdensff.json'), 'w') as f:
             f.write(json.dumps(info, indent=1, allow_nan=False) + '\n')

@@ -93,7 +93,7 @@ contains
 
         mag=settings%ff_field/norm2(settings%ff_field)
         want=settings%magnet
-        given=.not.vcmp(want, NILL_VECTOR)
+        given=settings%magnet_given
         axis=settings%magnet_axis
         if (trim(axis) /= '') then
             given=.true.
@@ -142,10 +142,13 @@ contains
         call msg_out('   (direction of the field of the density file)')
         call get_basvec(g, 3, k)
         if (dot_product(k, mag) > 1.d-12) then
-            call msg_info('xdensff: the field is along the third basis &
-                &vector of the grid and is not')
-            call msg_info('  reversed as in a linear-response run: &
-                &integrated currents have the opposite sign')
+            call msg_info('xdensff: the field has a positive component &
+                &along the third basis vector of')
+            call msg_info('  the grid. A linear-response run reverses &
+                &such a field, this run does not:')
+            call msg_info('  the field conventions differ. Compare &
+                &integrated currents for the same')
+            call msg_info('  field and the same oriented normal.')
         end if
         call nl
     end subroutine
