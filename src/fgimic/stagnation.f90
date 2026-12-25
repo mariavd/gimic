@@ -82,6 +82,20 @@ module stagnation_module
     ! the field J_par vanishes exactly, but only as far as the density has
     ! the symmetry (a DFT quadrature grid does not have it exactly).
     real(DP), parameter :: TRUE_LINE = 1.d-3
+    ! separatrix surfaces: distance of the streamlines along the saddle line,
+    ! of their first point from the line, their step, the current density
+    ! below which a streamline ends, and the distance between neighbouring
+    ! streamlines beyond which the surface is not closed between them
+    real(DP), parameter :: SEP_SPACING = 0.15d0, SEP_START = 0.002d0
+    ! a saddle: -det > SEP_SADDLE times the squared norm of the Jacobian
+    real(DP), parameter :: SEP_SADDLE = 1.d-2
+    real(DP), parameter :: SEP_STEP = 0.05d0, SEP_JMIN = 1.d-6
+    real(DP), parameter :: SEP_GAP = 0.6d0, SEP_SPLIT = 0.3d0
+    ! streamlines are added between diverging neighbours until a saddle
+    ! part has this many times the streamlines it started with
+    integer(I4), parameter :: SEP_GROW = 6
+    ! steps of the streamlines between two rows of points of the surface
+    integer(I4), parameter :: SEP_SUB = 2
     ! rank and signature of a zero: eigenvalues of the Jacobian smaller than
     ! this times the largest count as zero
     real(DP), parameter :: RANK_TOL = 1.d-4
@@ -148,7 +162,15 @@ module stagnation_module
         ! OpenMP thread (index: thread number)
         type(jtensor_t), dimension(:), allocatable :: jt
         ! wall time of the stages
-        real(DP), dimension(4) :: seconds = 0.d0
+        real(DP), dimension(5) :: seconds = 0.d0
+        ! separatrix surfaces: wanted, length of their streamlines, and per
+        ! saddle part of a line: line, first and last point, streamlines,
+        ! triangles; mean and largest |J.n|/|J| on the triangles
+        logical :: separatrices = .false.
+        real(DP) :: sep_length = 4.d0
+        integer(I4) :: nsep = 0
+        integer(I4), dimension(:,:), allocatable :: sep
+        real(DP), dimension(2) :: sep_quality = 0.d0
     end type
 
     ! a seed traced both ways, before it is stored as a line
@@ -220,6 +242,12 @@ contains
         !$omp end parallel do
         call system_clock(c1)
         sg%seconds(4)=real(c1-c0,DP)/real(rate,DP)
+        c0=c1
+        if (sg%separatrices) then
+            call separatrix_surfaces(sg, mol, xdens, 'separatrix.vtp')
+            call system_clock(c1)
+            sg%seconds(5)=real(c1-c0,DP)/real(rate,DP)
+        end if
         call report(sg, planes)
         call write_lines_vtp(sg, 'stagnation.vtp')
         call write_points_vtp(sg, 'stagnation_points.vtp')
@@ -305,6 +333,12 @@ contains
         call getkw(input, 'Stagnation.across_field', sg%vertical)
         sg%strengths=.true.
         call getkw(input, 'Stagnation.strengths', sg%strengths)
+        call getkw(input, 'Stagnation.separatrices', sg%separatrices)
+        call getkw(input, 'Stagnation.separatrix_length', sg%sep_length)
+        if (sg%sep_length <= 0.d0) then
+            call msg_error('Stagnation.separatrix_length must be positive')
+            stop 1
+        end if
         sg%has_direction=keyword_is_set(input, 'Stagnation.direction')
         if (sg%has_direction) then
             call getkw(input, 'Stagnation.direction', sg%direction)
@@ -1298,6 +1332,427 @@ contains
 
 ! ------------------------------------------------------------------- output
 
+! ------------------------------------------------------ separatrix surfaces
+
+    ! Across a true stagnation line the current density vanishes linearly.
+    ! Where the line is a saddle, the Jacobian in the plane normal to the
+    ! line has one positive and one negative eigenvalue: streamlines leave
+    ! the line along the eigenvector of the first and reach it along that of
+    ! the second. The two families are the separatrix surfaces of the line.
+    ! They are followed here from a small distance off the line, forwards
+    ! and backwards, on both sides, with steps of fixed length, and
+    ! neighbouring streamlines are joined into triangles.
+    subroutine separatrix_surfaces(sg, mol, xdens, fname)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        character(*), intent(in) :: fname
+
+        ! per streamline: its part of a line (column of sg%sep), sense (1
+        ! with the current, -1 against it), neighbour in its sheet, the
+        ! point at its front and whether it still advances
+        integer(I4), dimension(:), allocatable :: part, sense, nxt, cid, nid
+        integer(I4), dimension(:), allocatable :: act
+        logical, dimension(:), allocatable :: alive, moved
+        real(DP), dimension(:,:), allocatable :: cur, new
+        ! points and triangles of all surfaces
+        real(DP), dimension(:,:), allocatable :: pp, tmpr
+        real(DP), dimension(:), allocatable :: pdist, tmpd
+        integer(I4), dimension(:), allocatable :: ppart, psense, tpart, tmpi
+        integer(I4), dimension(:,:), allocatable :: tri, tmpt
+        real(DP), dimension(:,:), allocatable :: x, xm, f, cen, nrm, vout, vin
+        real(DP), dimension(:), allocatable :: rho, area
+        logical, dimension(:), allocatable :: saddle
+        integer(I4), dimension(:), allocatable :: pick
+        real(DP), dimension(3) :: a1, a2, t, v, jc
+        real(DP), dimension(3,3) :: gc
+        real(DP), dimension(2,2) :: m
+        real(DP) :: det, tr, disc, lam, big, len, q, jn, gap, dist, h
+        integer(I4) :: nstep, ns, nsmax, npt, ntri, l, i, i0, i1, k, j, n, np
+        integer(I4) :: na, side, fam, fd, nq, kk, a, b, c, e, ns0, mid, sub
+
+        ! rows of points; the first steps are short, see below
+        nstep=nint(sg%sep_length/(SEP_STEP*real(SEP_SUB,DP)))+40
+        allocate(sg%sep(5,16))
+        sg%nsep=0
+        nsmax=4096
+        allocate(part(nsmax), sense(nsmax), nxt(nsmax), cid(nsmax), nid(nsmax))
+        allocate(alive(nsmax), moved(nsmax), cur(3,nsmax), new(3,nsmax))
+        allocate(pp(3,8192), pdist(8192), ppart(8192), psense(8192))
+        allocate(tri(3,8192), tpart(8192))
+        ns=0
+        npt=0
+        ntri=0
+        do l=1,sg%nlines
+            associate (ln => sg%lines(l))
+                if (.not.ln%true_line) cycle
+                allocate(saddle(ln%n), vout(3,ln%n), vin(3,ln%n))
+                do i=1,ln%n
+                    ! the Jacobian of the Cartesian current in the plane
+                    ! normal to the line
+                    t=ln%p(i)%t
+                    a1=0.d0
+                    a1(minloc(abs(t), 1))=1.d0
+                    a1=a1-dot_product(a1, t)*t
+                    a1=a1/norm(a1)
+                    a2=cross(t, a1)
+                    gc=matmul(transpose(sg%e), ln%p(i)%g)
+                    m(1,1)=dot_product(a1, matmul(gc, a1))
+                    m(1,2)=dot_product(a1, matmul(gc, a2))
+                    m(2,1)=dot_product(a2, matmul(gc, a1))
+                    m(2,2)=dot_product(a2, matmul(gc, a2))
+                    det=m(1,1)*m(2,2)-m(1,2)*m(2,1)
+                    tr=m(1,1)+m(2,2)
+                    big=sqrt(sum(m**2))
+                    saddle(i)=det < -SEP_SADDLE*big**2 .and. big > 0.d0
+                    if (.not.saddle(i)) cycle
+                    disc=sqrt(0.25d0*tr**2-det)
+                    do fam=1,2
+                        lam=0.5d0*tr+merge(disc, -disc, fam == 1)
+                        ! eigenvector: the better conditioned of the two rows
+                        if (abs(m(1,2))+abs(lam-m(1,1)) > &
+                            abs(m(2,1))+abs(lam-m(2,2))) then
+                            v=m(1,2)*a1+(lam-m(1,1))*a2
+                        else
+                            v=(lam-m(2,2))*a1+m(2,1)*a2
+                        end if
+                        v=v/norm(v)
+                        if (fam == 1) then
+                            vout(:,i)=v
+                        else
+                            vin(:,i)=v
+                        end if
+                    end do
+                end do
+                ! runs of saddle points
+                i=1
+                do while (i <= ln%n)
+                    if (.not.saddle(i)) then
+                        i=i+1
+                        cycle
+                    end if
+                    i0=i
+                    do while (i < ln%n)
+                        if (.not.saddle(i+1)) exit
+                        i=i+1
+                    end do
+                    i1=i
+                    i=i+1
+                    ! every SEP_SPACING along the run, and its last point
+                    allocate(pick(i1-i0+1))
+                    np=1
+                    pick(1)=i0
+                    len=0.d0
+                    do k=i0+1,i1
+                        len=len+norm(ln%p(k)%r-ln%p(k-1)%r)
+                        if (len >= SEP_SPACING .or. k == i1) then
+                            np=np+1
+                            pick(np)=k
+                            len=0.d0
+                        end if
+                    end do
+                    if (np < 2) then
+                        deallocate(pick)
+                        cycle
+                    end if
+                    ! one sense of the eigenvectors along the run
+                    do k=2,np
+                        if (dot_product(vout(:,pick(k)), vout(:,pick(k-1))) < 0.d0) &
+                            vout(:,pick(k))=-vout(:,pick(k))
+                        if (dot_product(vin(:,pick(k)), vin(:,pick(k-1))) < 0.d0) &
+                            vin(:,pick(k))=-vin(:,pick(k))
+                    end do
+                    if (sg%nsep == size(sg%sep,2)) then
+                        allocate(tmpt(5,2*sg%nsep))
+                        tmpt(:,1:sg%nsep)=sg%sep
+                        call move_alloc(tmpt, sg%sep)
+                    end if
+                    sg%nsep=sg%nsep+1
+                    sg%sep(:,sg%nsep)=(/l, i0, i1, 0, 0/)
+                    ! four sheets: leaving and reaching, on either side
+                    do fam=1,2
+                        do side=1,-1,-2
+                            do k=1,np
+                                call more_streamlines()
+                                ns=ns+1
+                                part(ns)=sg%nsep
+                                ! streamlines now, and at the start
+                                sg%sep(4:5,sg%nsep)=sg%sep(4:5,sg%nsep)+1
+                                sense(ns)=merge(1, -1, fam == 1)
+                                alive(ns)=.true.
+                                nxt(ns)=merge(ns+1, 0, k < np)
+                                if (fam == 1) then
+                                    v=vout(:,pick(k))
+                                else
+                                    v=vin(:,pick(k))
+                                end if
+                                cur(:,ns)=ln%p(pick(k))%r+real(side,DP)*SEP_START*v
+                                ! the point on the line and the first one
+                                call add_point(ln%p(pick(k))%r, ns, 0.d0)
+                                call add_point(cur(:,ns), ns, SEP_START)
+                                cid(ns)=npt
+                                if (k > 1) call add_quad(cid(ns-1)-1, cid(ns)-1, &
+                                    cid(ns), cid(ns-1), ns)
+                            end do
+                        end do
+                    end do
+                    deallocate(pick)
+                end do
+                deallocate(saddle, vout, vin)
+            end associate
+        end do
+
+        ! All streamlines step together: midpoint rule along the direction
+        ! of the current with steps of the length SEP_STEP. Where two
+        ! neighbours have moved more than SEP_SPLIT apart a streamline is
+        ! started between them; beyond SEP_GAP the surface is left open.
+        allocate(act(1), x(3,1), xm(3,1), f(3,1), rho(1))
+        dist=SEP_START
+        do k=1,nstep
+            if (dist >= sg%sep_length) exit
+            ! close to the line the current turns within a short distance:
+            ! the steps start at half the distance from the line and grow
+            h=min(SEP_STEP, 0.5d0*SEP_START*1.5d0**(k-1))
+            if (size(act) < ns) then
+                deallocate(act, x, xm, f, rho)
+                allocate(act(2*ns), x(3,2*ns), xm(3,2*ns), f(3,2*ns), rho(2*ns))
+            end if
+            na=0
+            do j=1,ns
+                moved(j)=.false.
+                if (alive(j)) then
+                    na=na+1
+                    act(na)=j
+                    x(:,na)=cur(:,j)
+                end if
+            end do
+            if (na == 0) exit
+            ! SEP_SUB steps between two rows of points of the surface
+            do sub=1,SEP_SUB
+                call jfield(sg, mol, xdens, x(:,1:na), f(:,1:na), rho(1:na))
+                do a=1,na
+                    j=act(a)
+                    xm(:,a)=x(:,a)
+                    if (j < 0) cycle
+                    jc=matmul(transpose(sg%e), f(:,a))
+                    q=norm(jc)
+                    if (q > SEP_JMIN .and. rho(a) > sg%rho_trace) then
+                        xm(:,a)=x(:,a)+0.5d0*h*real(sense(j),DP)*jc/q
+                    else
+                        ! ends here
+                        act(a)=-j
+                    end if
+                end do
+                call jfield(sg, mol, xdens, xm(:,1:na), f(:,1:na), rho(1:na))
+                do a=1,na
+                    j=act(a)
+                    if (j < 0) cycle
+                    jc=matmul(transpose(sg%e), f(:,a))
+                    q=norm(jc)
+                    if (q > SEP_JMIN) then
+                        x(:,a)=x(:,a)+h*real(sense(j),DP)*jc/q
+                        v=matmul(sg%e, x(:,a)-sg%centre)
+                        if (abs(v(3)) > sg%zmax .or. &
+                            sqrt(v(1)**2+v(2)**2) > sg%radius) act(a)=-j
+                    else
+                        act(a)=-j
+                    end if
+                end do
+            end do
+            dist=dist+real(SEP_SUB,DP)*h
+            do a=1,na
+                j=act(a)
+                if (j < 0) then
+                    alive(-j)=.false.
+                    cycle
+                end if
+                new(:,j)=x(:,a)
+                call add_point(x(:,a), j, dist)
+                nid(j)=npt
+                moved(j)=.true.
+            end do
+            ns0=ns
+            do j=1,ns0
+                n=nxt(j)
+                if (n == 0) cycle
+                if (.not.(moved(j) .and. moved(n))) then
+                    ! one of the two has ended: the surface ends between them
+                    nxt(j)=0
+                    cycle
+                end if
+                gap=norm(new(:,j)-new(:,n))
+                if (gap > SEP_GAP) then
+                    nxt(j)=0
+                else if (gap > SEP_SPLIT .and. &
+                    sg%sep(4,part(j)) < SEP_GROW*sg%sep(5,part(j))) then
+                    call more_streamlines()
+                    ns=ns+1
+                    mid=ns
+                    part(mid)=part(j)
+                    sg%sep(4,part(j))=sg%sep(4,part(j))+1
+                    sense(mid)=sense(j)
+                    alive(mid)=.true.
+                    moved(mid)=.false.
+                    nxt(mid)=n
+                    nxt(j)=mid
+                    new(:,mid)=0.5d0*(new(:,j)+new(:,n))
+                    call add_point(new(:,mid), mid, dist)
+                    nid(mid)=npt
+                    call add_triangle(cid(j), cid(n), nid(mid), j)
+                    call add_triangle(cid(j), nid(mid), nid(j), j)
+                    call add_triangle(cid(n), nid(n), nid(mid), j)
+                else
+                    call add_quad(cid(j), cid(n), nid(n), nid(j), j)
+                end if
+            end do
+            do j=1,ns
+                if (alive(j)) then
+                    cur(:,j)=new(:,j)
+                    cid(j)=nid(j)
+                end if
+            end do
+        end do
+        deallocate(act, x, xm, f, rho)
+
+        ! how well the triangles follow the current: its component along
+        ! their normal at their centres
+        sg%sep_quality=0.d0
+        if (ntri > 0) then
+            allocate(cen(3,ntri), nrm(3,ntri), area(ntri), f(3,ntri), rho(ntri))
+            do e=1,ntri
+                a=tri(1,e)
+                b=tri(2,e)
+                c=tri(3,e)
+                cen(:,e)=(pp(:,a)+pp(:,b)+pp(:,c))/3.d0
+                nrm(:,e)=cross(pp(:,b)-pp(:,a), pp(:,c)-pp(:,a))
+                area(e)=0.5d0*norm(nrm(:,e))
+                if (area(e) > 0.d0) nrm(:,e)=nrm(:,e)/(2.d0*area(e))
+            end do
+            call jfield(sg, mol, xdens, cen, f, rho)
+            len=0.d0
+            nq=0
+            kk=0
+            do e=1,ntri
+                jc=matmul(transpose(sg%e), f(:,e))
+                q=norm(jc)
+                if (q <= 10.d0*SEP_JMIN .or. area(e) == 0.d0) cycle
+                ! not the first rows, which are finer than the spacing of the
+                ! streamlines along the line
+                if (pdist(tri(1,e)) < SEP_STEP) cycle
+                jn=abs(dot_product(jc, nrm(:,e)))/q
+                sg%sep_quality(1)=sg%sep_quality(1)+jn*area(e)
+                len=len+area(e)
+                nq=nq+1
+                if (jn > 0.1d0) kk=kk+1
+            end do
+            if (len > 0.d0) sg%sep_quality(1)=sg%sep_quality(1)/len
+            if (nq > 0) sg%sep_quality(2)=real(kk,DP)/real(nq,DP)
+            deallocate(cen, nrm, area, f, rho)
+        end if
+        sg%sep(5,1:sg%nsep)=0
+        do e=1,ntri
+            sg%sep(5,tpart(e))=sg%sep(5,tpart(e))+1
+        end do
+
+        call getfd(fd)
+        open(fd, file=trim(fname), status='unknown')
+        write(fd, '(a)') '<?xml version="1.0"?>'
+        write(fd, '(a)') '<VTKFile type="PolyData" version="0.1" &
+            &byte_order="LittleEndian">'
+        write(fd, '(a)') '<PolyData>'
+        write(fd, '(a,i0,a,i0,a)') '<Piece NumberOfPoints="', npt, &
+            '" NumberOfVerts="0" NumberOfLines="0" NumberOfStrips="0" &
+            &NumberOfPolys="', ntri, '">'
+        write(fd, '(a)') '<PointData>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="line" format="ascii">'
+        if (npt > 0) write(fd, '(20i5)') sg%sep(1,ppart(1:npt))
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="manifold" format="ascii">'
+        if (npt > 0) write(fd, '(30i3)') psense(1:npt)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Float64" Name="distance" format="ascii">'
+        if (npt > 0) write(fd, '(10f8.3)') pdist(1:npt)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</PointData>'
+        write(fd, '(a)') '<Points>'
+        write(fd, '(a)') '<DataArray type="Float64" NumberOfComponents="3" &
+            &format="ascii">'
+        if (npt > 0) write(fd, '(3f11.5)') pp(:,1:npt)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Points>'
+        write(fd, '(a)') '<Polys>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="connectivity" &
+            &format="ascii">'
+        if (ntri > 0) write(fd, '(3i9)') tri(:,1:ntri)-1
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '<DataArray type="Int32" Name="offsets" format="ascii">'
+        if (ntri > 0) write(fd, '(12i9)') (3*e, e=1,ntri)
+        write(fd, '(a)') '</DataArray>'
+        write(fd, '(a)') '</Polys>'
+        write(fd, '(a)') '</Piece>'
+        write(fd, '(a)') '</PolyData>'
+        write(fd, '(a)') '</VTKFile>'
+        call closefd(fd)
+        deallocate(part, sense, nxt, cid, nid, alive, moved, cur, new)
+        deallocate(pp, pdist, ppart, psense, tri, tpart)
+
+    contains
+
+        subroutine more_streamlines()
+            logical, dimension(:), allocatable :: tmpl
+
+            if (ns < nsmax) return
+            allocate(tmpi(2*nsmax)); tmpi(1:ns)=part(1:ns); call move_alloc(tmpi, part)
+            allocate(tmpi(2*nsmax)); tmpi(1:ns)=sense(1:ns); call move_alloc(tmpi, sense)
+            allocate(tmpi(2*nsmax)); tmpi(1:ns)=nxt(1:ns); call move_alloc(tmpi, nxt)
+            allocate(tmpi(2*nsmax)); tmpi(1:ns)=cid(1:ns); call move_alloc(tmpi, cid)
+            allocate(tmpi(2*nsmax)); tmpi(1:ns)=nid(1:ns); call move_alloc(tmpi, nid)
+            allocate(tmpl(2*nsmax)); tmpl(1:ns)=alive(1:ns); call move_alloc(tmpl, alive)
+            allocate(tmpl(2*nsmax)); tmpl(1:ns)=moved(1:ns); call move_alloc(tmpl, moved)
+            allocate(tmpr(3,2*nsmax)); tmpr(:,1:ns)=cur(:,1:ns); call move_alloc(tmpr, cur)
+            allocate(tmpr(3,2*nsmax)); tmpr(:,1:ns)=new(:,1:ns); call move_alloc(tmpr, new)
+            nsmax=2*nsmax
+        end subroutine
+
+        ! a point of streamline js
+        subroutine add_point(r, js, along)
+            real(DP), dimension(3), intent(in) :: r
+            integer(I4), intent(in) :: js
+            real(DP), intent(in) :: along
+
+            if (npt == size(pdist)) then
+                allocate(tmpr(3,2*npt)); tmpr(:,1:npt)=pp; call move_alloc(tmpr, pp)
+                allocate(tmpd(2*npt)); tmpd(1:npt)=pdist; call move_alloc(tmpd, pdist)
+                allocate(tmpi(2*npt)); tmpi(1:npt)=ppart; call move_alloc(tmpi, ppart)
+                allocate(tmpi(2*npt)); tmpi(1:npt)=psense; call move_alloc(tmpi, psense)
+            end if
+            npt=npt+1
+            pp(:,npt)=r
+            pdist(npt)=along
+            ppart(npt)=part(js)
+            psense(npt)=sense(js)
+        end subroutine
+
+        subroutine add_triangle(ia, ib, ic, js)
+            integer(I4), intent(in) :: ia, ib, ic, js
+
+            if (ntri == size(tpart)) then
+                allocate(tmpt(3,2*ntri)); tmpt(:,1:ntri)=tri; call move_alloc(tmpt, tri)
+                allocate(tmpi(2*ntri)); tmpi(1:ntri)=tpart; call move_alloc(tmpi, tpart)
+            end if
+            ntri=ntri+1
+            tri(:,ntri)=(/ia, ib, ic/)
+            tpart(ntri)=part(js)
+        end subroutine
+
+        subroutine add_quad(ia, ib, ic, id, js)
+            integer(I4), intent(in) :: ia, ib, ic, id, js
+
+            call add_triangle(ia, ib, ic, js)
+            call add_triangle(ia, ic, id, js)
+        end subroutine
+    end subroutine
+
 ! ------------------------------------------------------- current strengths
 
     ! The current that circulates around a true stagnation line is the flux
@@ -1605,6 +2060,23 @@ contains
                 end associate
             end do
         end if
+        if (sg%separatrices) then
+            write(fd, *)
+            write(fd, '(a)') '# Separatrix surfaces (separatrix.vtp): the &
+                &streamlines that leave (manifold 1) or reach (manifold -1) &
+                &the saddle parts of the'
+            write(fd, '(a,f6.2,a)') '# true stagnation lines, followed for ', &
+                sg%sep_length, ' bohr or to the edge of the region.'
+            write(fd, '(a,2es10.2)') '# Component of the current normal to &
+                &the triangles over its length, beyond 0.05 bohr from the &
+                &line: mean, and share of the triangles where it is above 0.1: ', &
+                sg%sep_quality
+            write(fd, '(a)') '#          line  points        streamlines  triangles'
+            do l=1,sg%nsep
+                write(fd, '(a,i4,2x,i5,a,i5,2i12)') 'separatrix ', sg%sep(1,l), &
+                    sg%sep(2,l), ' -', sg%sep(3,l), sg%sep(4,l), sg%sep(5,l)
+            end do
+        end if
         write(fd, *)
         write(fd, '(a)') '# True stagnation points on the lines that are not &
             &true stagnation lines:'
@@ -1627,8 +2099,14 @@ contains
             ' of them true stagnation lines; ', nzero, &
             ' isolated stagnation points on the others'
         call msg_out(str_g)
-        write(str_g, '(a,4f8.1)') 'Wall time (s) of seeding and tracing, &
-            &stagnation points, strengths, index count:', sg%seconds
+        if (sg%separatrices) then
+            write(str_g, '(i0,a,i0,a)') sum(sg%sep(4,1:sg%nsep)), &
+                ' streamlines on the separatrix surfaces of ', sg%nsep, &
+                ' saddle parts of true stagnation lines (separatrix.vtp)'
+            call msg_out(str_g)
+        end if
+        write(str_g, '(a,5f8.1)') 'Wall time (s) of seeding and tracing, &
+            &stagnation points, strengths, index count, separatrices:', sg%seconds
         call msg_out(str_g)
         write(str_g, '(i0,a)') sg%neval, ' evaluations of the current density'
         call msg_out(str_g)

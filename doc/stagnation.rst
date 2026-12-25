@@ -113,6 +113,39 @@ aug-cc-pVTZ and 4.7 nA/T in uncontracted aug-cc-pVQZ, where the leak falls
 from 1.0 to 0.03 nA/T; the line at H gives 4.0 nA/T in both. The line
 integrals of the induced field give 4.6 and 3.8 nA/T [Berger2022]_.
 
+Separatrix surfaces
+-------------------
+
+With ``separatrices=on`` the surfaces that divide the current into its
+domains are drawn for the true stagnation graph. Across a true stagnation
+line the current density vanishes linearly, and where the line is a saddle
+the Jacobian in the plane normal to the line has one positive and one
+negative eigenvalue. Streamlines leave the line along the eigenvector of the
+first and reach it along that of the second; the two families of
+streamlines are the separatrix surfaces of the line. Lines of the
+pseudo-stagnation graph, along which the current flows, have none.
+
+The streamlines start 0.002 bohr off the line, every 0.15 bohr along it, on
+both sides, and are followed with the current (those that leave) or against
+it (those that reach the line) for ``separatrix_length`` or to the edge of
+the region, with steps that grow from 0.001 to 0.05 bohr. A point counts as
+a saddle when the determinant of the Jacobian in the plane normal to the
+line is below -0.01 times its squared norm. Where neighbouring streamlines move more than 0.3 bohr apart a
+new one is started between them, until a saddle part has six times the
+streamlines it began with; beyond 0.6 bohr the surface is left open.
+Neighbouring streamlines are joined into triangles, written to
+``separatrix.vtp``.
+
+The surfaces are meant for looking at. A separatrix that reaches a vortex
+winds around its line without end and is stretched as it does, so the
+surfaces are cut off at the given length and can be ragged at their far
+edge. ``stagnation.txt`` gives the mean component of the current normal to
+the triangles over its length, which would be zero for an exact stream
+surface: 0.08 for benzene with the test density, an angle of five degrees,
+and above 0.1 on a fifth of the triangles. The surfaces of the saddle-type
+isolated stagnation points are not drawn. For benzene the surfaces add 12 s
+to a run of 6 s on four cores, and 24 MB of output.
+
 Running it
 ----------
 
@@ -157,6 +190,14 @@ Keywords
     field is used. Default: away from the centre of the region, and
     :math:`\mathbf{e}_1` for a line through the centre.
 
+``separatrices``
+    Draw the separatrix surfaces of the true stagnation lines
+    (``separatrix.vtp``). Default: off.
+
+``separatrix_length``
+    Length in bohr to which the streamlines of the separatrix surfaces are
+    followed. Default: 4.
+
 Output
 ------
 
@@ -187,6 +228,13 @@ Output
 ``mol-bohr.cml``
     The molecule in CML format with the coordinates in bohr, the unit of the
     two vtp files, for ParaView.
+
+``separatrix.vtp``
+    With ``separatrices=on``: the separatrix surfaces as triangles, with the
+    ``line`` they belong to, ``manifold`` (1 for the streamlines that leave
+    the line, -1 for those that reach it) and the ``distance`` along the
+    streamline from the line. ``stagnation.txt`` lists the saddle parts of
+    the lines with their numbers of streamlines and triangles.
 
 Things to know
 --------------

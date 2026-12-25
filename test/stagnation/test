@@ -141,4 +141,20 @@ check(r.returncode == 0 and all(open(os.path.join(wd, n)).read() == ref[n] for n
       and [l for l in open(os.path.join(wd, 'stagnation.txt')) if not l.startswith('#')] == txt,
       'thiophene: the same lines, points and strengths with %s thread%s' % (nthr, '' if nthr == '1' else 's'))
 
+# separatrix surfaces of the saddle parts of the true stagnation lines
+with open(os.path.join(wd, 'gimic.inp')) as f:
+    inp = f.read()
+with open(os.path.join(wd, 'gimic.inp'), 'w') as f:
+    f.write(inp.replace('Stagnation {', 'Stagnation {\n    separatrices=on\n    separatrix_length=1.0\n    strengths=off'))
+r = subprocess.run(['gimic', 'gimic.inp'], cwd=wd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                   universal_newlines=True)
+rows = [l.split() for l in open(os.path.join(wd, 'stagnation.txt')) if l.startswith('separatrix')]
+quality = [float(l.split(':')[-1].split()[0]) for l in open(os.path.join(wd, 'stagnation.txt'))
+           if l.startswith('# Component of the current normal')]
+sep = open(os.path.join(wd, 'separatrix.vtp')).read() if os.path.exists(os.path.join(wd, 'separatrix.vtp')) else ''
+m = re.search(r'NumberOfPoints="(\d+)".*NumberOfPolys="(\d+)"', sep)
+check(r.returncode == 0 and len(rows) >= 4 and m is not None and int(m.group(2)) == sum(int(w[-1]) for w in rows)
+      and int(m.group(2)) > 1000, 'thiophene: separatrix surfaces written for the saddle parts of the true lines')
+check(len(quality) == 1 and quality[0] < 0.2, 'thiophene: the surfaces follow the current (normal component %s)' % quality)
+
 sys.exit(1 if failed else 0)
