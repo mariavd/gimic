@@ -265,14 +265,16 @@ spinors with explicit London phases.
 
 ### Producers
 
-- `x2c`: generalised Hartree–Fock with the one-electron spin–orbit X2C
+- `x2c`: generalised Hartree–Fock, or Kohn–Sham with `--xc`, with the
+  one-electron spin–orbit X2C
   Hamiltonian and London orbitals, the open-shell counterpart of `x2c-giao`
   (same Hamiltonian, same limits, `--screening snso` available and
   recommended for g). g is the derivative of the energy of each determinant
   with respect to the field, with the X2C transformation following the
   field. Hyperfine tensors and shieldings are not computed: they need the
   transformed hyperfine operator.
-- `4c`: the Kramers-unrestricted Dirac–Hartree–Fock determinants of
+- `4c`: the Kramers-unrestricted Dirac–Hartree–Fock (or, with `--xc`,
+  Dirac–Kohn–Sham) determinants of
   `xdens4c_open.py` and their response, each brought to two-component form
   with its own converged Fock matrix. As for closed shells, the difference
   between this current and that of `XDENS4C` is the picture-change error of
@@ -280,6 +282,14 @@ spinors with explicit London phases.
 
     xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer x2c --screening snso
     xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer 4c
+    xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer x2c --xc PBE0 --grid 5
+
+Kohn–Sham (`--xc`: LDA, GGA or a global hybrid) uses a functional of the
+density and the spin density vector that does not change when the spin is
+turned, and the kernel, Coulomb response and London terms that a reference
+with a spin density needs; see "Kohn–Sham references" under version 3 of
+`doc/four-component-density-format.md`, which applies here without the
+small components. GGA needs the `mcfun` library and is slow.
 
 ### In GIMIC
 
@@ -311,21 +321,28 @@ NH2 radical in a general orientation, PySCF 2.15.1, 25 December 2026.
 | `x2c`: molecule rotated | g 6e-11, currents 4e-11 a.u. |
 | `x2c` vs `4c`, g − 2 in ppm (uncontracted cc-pVDZ) | 4c: −159, 1188, 5308; X2C: −141, 1989, 8171; X2C with screening: −155, 1463, 5897 |
 | `x2c` vs `4c`, currents (uncontracted STO-3G, rms at 4 points) | orbital part 0.28 %, zero-field 0.14 %; with screening 0.08 % and 0.04 % |
+| Kohn–Sham (LDA, uncontracted STO-3G): GIMIC vs the reference points, producers `x2c` and `4c` | orbital part 5e-10 a.u., Curie part 4e-8 a.u. of 147 |
+| Kohn–Sham `x2c` (LDA): molecule shifted by 7.8 bohr | g 2e-12, currents 4e-9 a.u. |
+| Kohn–Sham `x2c` (LDA): molecule rotated | g 4e-8, currents 5e-6 a.u. (grid level 2: the integration grid does not turn with the molecule) |
+| Kohn–Sham `x2c` vs `4c` (LDA, uncontracted STO-3G), g − 2 in ppm | 4c: −155, 1366, 8456; X2C: −143, 1953, 11479; X2C with screening: −152, 1443, 8298 |
+| Kohn–Sham `x2c` vs `4c`, currents (LDA, rms at 4 points) | orbital part 0.27 %, zero-field 0.15 %; with screening 0.03 % and 0.01 % |
 
 The checks of the `x2c` producer are in
-`tools/pyscf2gimic/check_xdens2c_open.py`.
+`tools/pyscf2gimic/check_xdens2c_open.py` (`--xc` for Kohn–Sham).
 
 ### Limits
 
-- Hartree–Fock; one unpaired electron, or a state whose zero-field splitting
+- Hartree–Fock, or Kohn–Sham with LDA, GGA and global hybrids; one unpaired
+  electron, or a state whose zero-field splitting
   is small compared with kT; no orbital degeneracy. See the limits of version
   3 of the four-component format, which apply here too.
 - In mean-field theory the energy of a determinant depends slightly on the
-  direction of its magnetisation (10⁻⁸ hartree for NH2). Away from the
-  stationary directions the self-consistent iterations therefore end with a
-  small gradient that turns the spin (10⁻⁸); the exporter accepts this and
-  reports it (`scf_gradient_spin_rotation` in `xdens2c.json`, beside
-  `scf_gradient_rest` for the rest of the gradient). For
+  direction of its magnetisation (10⁻⁸ hartree for NH2 with Hartree–Fock,
+  10⁻⁷ with LDA), which would turn the spin slowly during the
+  self-consistent iterations. A term −λ·σ in the Fock matrix, with λ chosen
+  in every iteration so that no torque is left, holds the direction; λ is of
+  the size of that anisotropy and is listed as `spin_constraint` in
+  `xdens2c.json`. For
   molecules with strong spin–orbit coupling this approach has not been
   tested.
 - The limits of version 1 on the current operator apply: no picture-change

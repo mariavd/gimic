@@ -5,7 +5,8 @@ molecules (experimental).
 
 Writes MOL, XDENS4C (format version 3) and xdens4c.json for a molecule with
 unpaired electrons, from Kramers-unrestricted Dirac-Coulomb Hartree-Fock
-determinants in PySCF, as specified in doc/four-component-density-format.md.
+or Kohn-Sham determinants in PySCF, as specified in
+doc/four-component-density-format.md.
 GIMIC reads the files with xdens4c="XDENS4C" and gives the thermal average
 of the current density at Properties.temperature,
 
@@ -13,14 +14,16 @@ of the current density at Properties.temperature,
 
 or one of its two parts (xdens4c_part=orbital or curie).
 
-Needs pyscf.prop.nmr.dhf_ku of mariavd/pyscf-properties. Three determinants
+Needs pyscf.prop.nmr.dhf_ku (and dks_ku for Kohn-Sham; GGA also the mcfun
+library) of mariavd/pyscf-properties. Three determinants
 magnetised along x, y and z give the zero-field currents J_u and the g
 tensor; the orbital part comes from the linear response of each determinant
 to the field direction that exerts no torque on its magnetisation. The
 default is restricted magnetic balance with London orbitals.
 
-Limits: Hartree-Fock, one unpaired electron or a state whose zero-field
-splitting is small compared with kT, no orbital degeneracy.
+Limits: Hartree-Fock or Kohn-Sham with LDA, GGA and global hybrids; one
+unpaired electron or a state whose zero-field splitting is small compared
+with kT; no orbital degeneracy.
 
 Command line:
     xdens4c_open.py molecule.xyz outdir --basis unc-cc-pvdz [--charge 0]
@@ -28,10 +31,13 @@ Command line:
                [--balance RMB|RKB]  (default RMB)
                [--gauge X Y Z]      (common gauge origin in bohr instead of
                                      London orbitals)
+               [--xc PBE0] [--grid 5] [--spin-density betasigma|sigma]
+                                    (Kohn-Sham instead of Hartree-Fock)
 
 From Python:
     import xdens4c_open
     xdens4c_open.export(mol, 'outdir')            # mol.spin = 1
+    xdens4c_open.export(mol, 'outdir', xc='PBE0', grid=5)
 """
 import argparse
 import importlib.util
@@ -49,7 +55,7 @@ _spec.loader.exec_module(x4c)
 p2g = x4c.p2g
 
 VERSION = 3
-MAX_SOFT_MODE = 1e-6          # hartree
+MAX_SOFT_MODE = 1e-4          # hartree; 1e-8 (HF) to 1e-6 (LDA) in NH2
 MAX_FORMAT_ERROR = 1e-10
 
 
@@ -121,12 +127,16 @@ def write_xdens4c(path, gauge, balance, spin, g, weights, m0, m1, mz):
             f.write('\n')
 
 
-def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=None):
+def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=None,
+           xc=None, grid=None, spin_density='betasigma'):
     """Write MOL, XDENS4C and xdens4c.json into outdir; returns the dict of
     xdens4c.json. gauge: common gauge origin in bohr, None for London
     orbitals. The temperature only enters the shieldings quoted in the JSON
-    file; GIMIC takes it from its own input. pnmr: a dhf_ku.PNMR object of
-    this molecule, if one has been set up already."""
+    file; GIMIC takes it from its own input. xc: Kohn-Sham functional (LDA,
+    GGA or a global hybrid) instead of Hartree-Fock, with the PySCF grid
+    level grid and the spin density 'betasigma' or 'sigma'. pnmr: a
+    dhf_ku.PNMR or dks_ku.PNMR object of this molecule, if one has been set
+    up already."""
     import pyscf
     from pyscf import lib
     from pyscf.prop.nmr import dhf_ku
@@ -144,7 +154,12 @@ def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=
                                   % (name, outdir))
 
     if pnmr is None:
-        pnmr = dhf_ku.PNMR(mol, temperature)
+        if xc is None:
+            pnmr = dhf_ku.PNMR(mol, temperature)
+        else:
+            from pyscf.prop.nmr import dks_ku
+            pnmr = dks_ku.PNMR(mol, xc, temperature)
+            pnmr.grids_level, pnmr.spin_density = grid, spin_density
         pnmr.verbose = 0
     pnmr.mb, pnmr.gauge_orig, pnmr.temperature = balance, gauge, temperature
     pnmr.kernel()
@@ -208,7 +223,7 @@ def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=
         'experimental': True,
         'hamiltonian': 'Dirac-Coulomb',
         'ssss': 'full',
-        'method': 'DHF',
+        'method': 'DKS' if hasattr(pnmr, 'xc') else 'DHF',
         'reference': 'Kramers-unrestricted, three determinants',
         'balance': balance,
         'gauge': 'London' if gauge is None else 'common origin',
@@ -240,6 +255,8 @@ def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=
             'soft_mode_energies': [i['soft_mode_energies'] for i in pnmr.info],
             'response_relative_residual': [i['relative_residual'] for i in pnmr.info],
             'residual_torque': [i['residual_torque'] for i in pnmr.info],
+            # field on the spin that holds the magnetisation of each determinant, hartree
+            'spin_constraint': [i['spin_constraint'] for i in pnmr.info],
             'format_vs_spinors_max_error': err,
             # how much N and S^n depend on the direction of the magnetisation
             'unperturbed_direction_dependence': float(abs(m0 - mean).max()),
@@ -255,6 +272,10 @@ def export(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=
             'kT_hartree_per_K': float(dhf_ku.KB_HARTREE),
         },
     }
+    if hasattr(pnmr, 'xc'):
+        ni = pnmr.mfs[0]._numint
+        info.update(xc=str(pnmr.xc), collinear=ni.collinear, spin_density=ni.spin_density,
+                    xc_grid_level=int(pnmr.mfs[0].grids.level))
     outdir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=outdir) as tmp:
         tmp = Path(tmp)
@@ -279,13 +300,19 @@ def main():
     ap.add_argument('--balance', choices=('RMB', 'RKB'), default='RMB')
     ap.add_argument('--gauge', type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'),
                     help='common gauge origin in bohr (default: London orbitals)')
+    ap.add_argument('--xc', default=None,
+                    help='Kohn-Sham functional instead of Hartree-Fock (LDA, GGA, global hybrid)')
+    ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
+    ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma',
+                    help='spin density of the functional (--xc; default betasigma)')
     args = ap.parse_args()
     from pyscf import gto
     mol = gto.M(atom=args.xyz, basis=args.basis, charge=args.charge, spin=args.spin,
                 unit='Angstrom')
-    info = export(mol, args.outdir, args.gauge, args.balance)
-    print('EXPERIMENTAL open-shell four-component export (DHF, %s, %s, format version %d).'
-          % (info['balance'], info['gauge'], info['version']))
+    info = export(mol, args.outdir, args.gauge, args.balance, xc=args.xc, grid=args.grid,
+                  spin_density=args.spin_density)
+    print('EXPERIMENTAL open-shell four-component export (%s, %s, %s, format version %d).'
+          % (info.get('xc', 'DHF'), info['balance'], info['gauge'], info['version']))
     print('E = %.10f Eh, g (diagonal) %s' % (info['checks']['scf_energy'][0],
                                               np.diag(info['g']['value']).round(7)))
     print('response residual %.1e, format check %.1e au'

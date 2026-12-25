@@ -12,7 +12,11 @@ Checks of the open-shell X2C producer of xdens2c_open.py (experimental).
    (same current operator, so the difference is that of the Hamiltonians).
    Also with screened spin-orbit coupling.
 
-    check_xdens2c_open.py [--basis unc-sto-3g] [--skip-4c]
+With --xc the checks 2 and 3 are done with that functional (generalised
+Kohn-Sham and Dirac-Kohn-Sham; LDA, GGA or a global hybrid) and check 1,
+which has no exact value then, is left out.
+
+    check_xdens2c_open.py [--basis unc-sto-3g] [--skip-4c] [--xc LDA] [--grid 3]
 """
 import argparse
 import importlib.util
@@ -32,6 +36,7 @@ GEOMETRY = np.array([[0.09448631, -0.20786988, 0.15117809],      # bohr
 POINTS = np.array([[0.5, 0.3, -0.4], [1.5, -0.7, 0.9], [-0.8, 0.2, 1.1], [0.1, -1.6, 0.3]])
 TOL_ATOM = 1e-8
 TOL_MOVED = 1e-7
+TOL_ROTATED_GRID = 1e-4       # Kohn-Sham: the integration grid does not turn with the molecule
 
 
 def nh2(basis, rot=np.eye(3), shift=np.zeros(3)):
@@ -48,8 +53,8 @@ def tensors(mol, p0, p1, fields, directions, xyz):
     return t, j
 
 
-def x2c_run(mol, xyz, screening='none'):
-    d = xo.x2c_driver(mol, screening)
+def x2c_run(mol, xyz, screening='none', xc=None, grid=None):
+    d = xo.x2c_driver(mol, screening, xc, grid)
     d.kernel()
     p0 = np.array([xo.x2c.pauli_parts(mf.make_rdm1()) for mf in d.mfs])
     p1 = np.array([xo.x2c.pauli_parts(d.response(i)._with_setup().density_response(d.mo1[i]))
@@ -65,7 +70,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--basis', default='unc-sto-3g')
     ap.add_argument('--skip-4c', action='store_true')
+    ap.add_argument('--xc', default=None, help='Kohn-Sham functional instead of Hartree-Fock')
+    ap.add_argument('--grid', type=int, default=3, help='PySCF grid level for --xc (default 3)')
     a = ap.parse_args()
+    ks = (a.xc, a.grid) if a.xc else (None, None)
     from pyscf import gto, lib, scf
     from pyscf.prop.nmr import dhf_ku
     # PySCF 2.13-2.15: the overlap cutoff of DHF breaks the kinetic balance
@@ -74,7 +82,7 @@ def main():
     ok = True
 
     alpha = 1 / lib.param.LIGHT_SPEED
-    for sym, z in (('H', 1), ('N', 7)):
+    for sym, z in (() if a.xc else (('H', 1), ('N', 7))):
         basis = {sym: [[0, [z * z * 0.02 * 2.2**k, 1.0]] for k in range(20)]}
         mol = gto.M(atom=sym + ' 0.3 -0.2 0.5', basis=basis, charge=z - 1, spin=1, verbose=0)
         d = xo.x2c_driver(mol)
@@ -85,34 +93,41 @@ def main():
         ok &= bool(err < TOL_ATOM)
         print('one electron, Z = %d: g = %.10f, exact %.10f, error %.1e' % (z, d.g[0, 0], exact, err))
 
-    g, t, j = x2c_run(nh2(a.basis), POINTS)
-    print('NH2 %s, X2C: g - 2 (principal values, ppm) %s' % (a.basis, shifts(g).round(1)))
+    g, t, j = x2c_run(nh2(a.basis), POINTS, 'none', *ks)
+    print('NH2 %s %s, X2C: g - 2 (principal values, ppm) %s'
+          % (a.xc or 'HF', a.basis, shifts(g).round(1)))
     shift = np.array([4.0, -3.0, 6.0])
-    g2, t2, j2 = x2c_run(nh2(a.basis, shift=shift), POINTS + shift)
+    g2, t2, j2 = x2c_run(nh2(a.basis, shift=shift), POINTS + shift, 'none', *ks)
     err = [abs(g2 - g).max(), abs(t2 - t).max(), abs(j2 - j).max()]
     ok &= bool(max(err) < TOL_MOVED)
     print('shifted by %s bohr: g %.1e, orbital current %.1e (of %.2f), zero-field current %.1e au'
           % (shift, err[0], err[1], abs(t).max(), err[2]))
     c, s = np.cos(0.6), np.sin(0.6)
     rot = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ np.array([[1, 0, 0], [0, 0.8, -0.6], [0, 0.6, 0.8]])
-    g3, t3, j3 = x2c_run(nh2(a.basis, rot), POINTS @ rot.T)
+    g3, t3, j3 = x2c_run(nh2(a.basis, rot), POINTS @ rot.T, 'none', *ks)
 
     def turned(m):
         return np.einsum('ia,...ab,jb->...ij', rot, m, rot)
     err = [abs(turned(g) - g3).max(), abs(turned(t) - t3).max(), abs(turned(j) - j3).max()]
-    ok &= bool(max(err) < TOL_MOVED)
-    print('rotated: g %.1e, orbital current %.1e, zero-field current %.1e au' % tuple(err))
+    ok &= bool(max(err) < (TOL_ROTATED_GRID if a.xc else TOL_MOVED))
+    print('rotated: g %.1e, orbital current %.1e, zero-field current %.1e au%s'
+          % (tuple(err) + ((' (limited by the integration grid)',) if a.xc else ('',))))
 
     if not a.skip_4c:
         mol = nh2(a.basis)
-        p = dhf_ku.PNMR(mol)
+        if a.xc:
+            from pyscf.prop.nmr import dks_ku
+            p = dks_ku.PNMR(mol, a.xc)
+            p.grids_level = a.grid
+        else:
+            p = dhf_ku.PNMR(mol)
         p.verbose = 0
         p.kernel()
         p0, p1, back = xo.fourc_determinants(p)
         t4, j4 = tensors(mol, p0, p1, p.fields, p.directions, POINTS)
         print('four-component: g - 2 (ppm) %s' % shifts(p.g).round(1))
         for screening in xo.x2c.SCREENINGS:
-            gs, ts, js = (g, t, j) if screening == 'none' else x2c_run(mol, POINTS, screening)
+            gs, ts, js = (g, t, j) if screening == 'none' else x2c_run(mol, POINTS, screening, *ks)
             print('X2C, screening %-4s: g - 2 (ppm) %s; currents against the two-component form of 4c: '
                   'orbital part %.2f %%, zero-field %.2f %% (rms)'
                   % (screening, shifts(gs).round(1), 100 * np.linalg.norm(ts - t4) / np.linalg.norm(t4),

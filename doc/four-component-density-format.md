@@ -649,11 +649,61 @@ NH2 radical, Dirac–Coulomb HF, RMB with London orbitals, PySCF 2.15.1,
 | Molecule rotated: g, hyperfine and shielding tensors turn with it | g 2e-9, shieldings 1e-4 ppm |
 | Molecule shifted by 7 bohr | g 1e-10, shieldings 4e-6 ppm |
 
+### Kohn–Sham references
+
+`xdens4c_open.py --xc PBE0 [--grid 5] [--spin-density betasigma|sigma]`
+(from Python `export(mol, outdir, xc='PBE0')`) uses Kramers-unrestricted
+Dirac–Kohn–Sham determinants (`pyscf.prop.nmr.dks_ku`). The file and GIMIC
+are the same; `xdens4c.json` records `method: "DKS"`, `xc`, `collinear`,
+`spin_density` and `xc_grid_level`. What differs from the closed-shell
+Kohn–Sham reference:
+
+- The functional must not change when the spin is turned, or there would be
+  no states to average over. It is the locally collinear form e(n, |m|) for
+  LDA (`collinear: "ncol"`, in closed form) and the multicollinear approach
+  for GGA (`"mcol"`, needs the `mcfun` library; for LDA the two are the same
+  functional). PySCF's default collinear form is refused.
+- The reference has a spin density m, so the kernel couples n and the three
+  components of m (16 blocks instead of 3 equal ones), the first-order charge
+  density does not vanish (Coulomb response), and the London phases and the
+  magnetic balance change n as well as m of the unperturbed density matrix.
+- g is the energy derivative with the term ∫ v_xc · ρ^(b), where ρ^(b) is
+  the density and spin density made by the basis-function derivatives.
+- With `spin_density` the reference itself changes (for closed shells only
+  the response does). ReSpect uses `sigma`.
+
+LDA, GGA and global hybrids. The multicollinear GGA is slow (a numerical
+average over 770 spin directions at every grid point): NH2 with PBE in an
+uncontracted STO-3G basis takes 40 minutes on 4 cores where LDA takes 3.
+
+In every self-consistent iteration a term −λ·Σ is added to the Fock matrix,
+with λ chosen so that no torque acts on the spin (`dhf_ku.constrain_spin`;
+also for Hartree–Fock). Without it the iterations never converge away from
+the directions where the mean-field energy is stationary, because that
+energy depends slightly on the direction of the magnetisation (10⁻⁸ hartree
+for NH2 with Hartree–Fock, 10⁻⁷ with LDA), which turns the spin slowly. λ is
+of that size and is listed as `spin_constraint` in the JSON file.
+
+Checks (NH2, uncontracted STO-3G, 25 December 2026):
+
+| Check | Result |
+|---|---|
+| Exchange-correlation matrix vs numerical derivative of the energy (LDA, PBE, B88, LYP) | 2e-15 |
+| Kernel vs numerical derivative of the potential (LDA, PBE, PBE0; both spin densities) | 1e-12 of 2e-3 |
+| No spin density (H2O): first-order Fock matrix and induced potential vs the closed-shell code (LDA, PBE) | 1e-11 |
+| Exact exchange only vs the Hartree–Fock code | energies 1e-9, g 1e-8 |
+| Molecule shifted by 3 bohr, LDA | g 2e-11, shieldings 7e-7 ppm, hyperfine 4e-8 MHz |
+| Molecule shifted by 3 bohr, PBE | g 2e-11, shieldings 6e-8 ppm, hyperfine 4e-8 MHz |
+| GIMIC vs the reference points of the exporter (LDA) | orbital part 5e-10 a.u., Curie part 5e-8 a.u. of 147 |
+| g − 2 in ppm (principal values), HF / LDA / PBE | −142, 816, 4912 / −165, 1356, 8474 / −154, 1182, 5555 |
+| the same from perturbation theory (`pyscf.prop.gtensor`, g − g_e, non-relativistic orbitals) | −124, 513, 4056 / −125, 1200, 8704 / −122, 1028, 5666 |
+
+Not yet compared with another four-component program.
+
 ### Limits
 
-- Hartree–Fock. A Kohn–Sham reference needs the full noncollinear kernel for
-  a spin-polarised ground state and the response of the Coulomb potential;
-  not done.
+- Hartree–Fock, or Kohn–Sham with LDA, GGA and global hybrids (no meta-GGA,
+  no range separation).
 - One Kramers-unrestricted determinant per direction: no orbitally
   degenerate states. For S > 1/2 the zero-field splitting is neglected in
   the thermal average, which is valid only when it is small compared with kT.

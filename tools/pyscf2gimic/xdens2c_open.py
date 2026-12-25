@@ -17,8 +17,8 @@ density.
 
 Two producers:
 
-x2c   Generalised Hartree-Fock with the one-electron spin-orbit X2C
-      Hamiltonian and London orbitals, as the producer x2c-giao of
+x2c   Generalised Hartree-Fock, or Kohn-Sham with --xc, with the
+      one-electron spin-orbit X2C Hamiltonian and London orbitals, as the producer x2c-giao of
       xdens2c.py: the transformation is that of the one-electron Dirac
       equation and follows the field, the two-electron interaction is not
       transformed. Three determinants magnetised along the principal axes
@@ -32,23 +32,27 @@ x2c   Generalised Hartree-Fock with the one-electron spin-orbit X2C
       most of that error. Needs an uncontracted basis.
 
 4c    The exact two-component representation of the Kramers-unrestricted
-      Dirac-Hartree-Fock determinants of xdens4c_open.py and of their
+      Dirac-Hartree-Fock (with --xc: Dirac-Kohn-Sham) determinants of
+      xdens4c_open.py and of their
       response: each determinant is decoupled with its own converged Fock
       matrix and the decoupling follows the field. The densities hold the
       same state as those of xdens4c_open.py, so the difference between the
       currents of the two files is the picture-change error of the
       non-relativistic current operator.
 
-Needs pyscf.prop.nmr.dhf_ku of mariavd/pyscf-properties.
+Needs pyscf.prop.nmr.dhf_ku (and dks_ku for Kohn-Sham; GGA also the mcfun
+library) of mariavd/pyscf-properties.
 
-Limits: Hartree-Fock, one unpaired electron or a state whose zero-field
-splitting is small compared with kT, no orbital degeneracy.
+Limits: Hartree-Fock or Kohn-Sham with LDA, GGA and global hybrids; one
+unpaired electron or a state whose zero-field splitting is small compared
+with kT; no orbital degeneracy.
 
 Command line:
     xdens2c_open.py molecule.xyz outdir --basis unc-cc-pvdz --producer x2c
                [--charge 0] [--spin 1]   (number of unpaired electrons)
-               [--screening snso]
+               [--screening snso] [--xc PBE0] [--grid 5]
     xdens2c_open.py molecule.xyz outdir --basis unc-cc-pvdz --producer 4c
+               [--xc PBE0] [--grid 5] [--spin-density betasigma|sigma]
                [--charge 0] [--spin 1]
                [--balance RMB|RKB]  (default RMB)
                [--gauge X Y Z]      (common gauge origin in bohr instead of
@@ -101,7 +105,7 @@ def fourc_determinants(pnmr):
         f = pnmr.fields[i]
         dm0 = mf.make_rdm1()
         dm1 = obj.density_response(pnmr.mo1[i])
-        f1 = np.einsum('x,xpq->pq', f, obj.get_fock(dm0)) + mf.get_veff(mol, dm1, hermi=1)
+        f1 = np.einsum('x,xpq->pq', f, obj.get_fock(dm0)) + obj.induced_potential(dm1)
         s1 = np.einsum('x,xpq->pq', f, obj.get_ovlp(mol))
         u, du = x2c.decouple(mf.mo_energy, mf.mo_coeff, mf.get_ovlp(), [f1], [s1])
         rinv = np.linalg.inv(u[:n])
@@ -297,12 +301,13 @@ def _write(mol, mf, outdir, p0, p1, fields, directions, spin, g, gauge, info, ch
 PAULI = np.array([[[0, 1], [1, 0]], [[0, -1j], [1j, 0]], [[1, 0], [0, -1]]])
 
 
-def london_two_electron(mol, dm):
+def london_two_electron(mol, dm, hyb=1.0):
     """Derivative of the two-electron part of the Fock matrix with respect
     to the field at fixed density, from the phases of the London orbitals;
     basis (alpha, beta) x AO, any Hermitian density. The third term is the
     Coulomb potential of the first-order charge density of the unperturbed
-    density matrix. It vanishes for a closed shell."""
+    density matrix. It vanishes for a closed shell. hyb scales the exchange
+    (Kohn-Sham)."""
     from pyscf import lib
     from pyscf.scf import _vhf
     sph = np.vstack(mol.sph2spinor_coeff())
@@ -311,30 +316,65 @@ def london_two_electron(mol, dm):
     vj, vk = _vhf.rdirect_mapdm('int2e_g1_spinor', 'a4ij', ('lk->s2ij', 'jk->s1il'), d, *arg)
     vd = _vhf.rdirect_mapdm('int2e_g1_spinor', 'a4ij', ('ji->s2kl',), d, *arg)
     vd = np.asarray(vd).reshape(vj.shape)
-    v = np.array([lib.hermi_triu(x, 1) for x in vj]) - (vk + dagger(vk))
+    v = np.array([lib.hermi_triu(x, 1) for x in vj]) - hyb * (vk + dagger(vk))
     v = v + np.array([lib.hermi_triu(x, 1) for x in vd])
     return np.array([sph @ x @ dagger(sph) for x in v])
 
 
-def x2c_reference(mol, core, direction, uhf, conv_tol=1e-12, conv_tol_grad=1e-8):
+def _ghf_numint():
+    """Numerical integration of pyscf.prop.nmr.dks_ku (a functional of the
+    density and the spin density vector that is invariant under rotations
+    of the spin) for density matrices in the basis (alpha, beta) x AO."""
+    from pyscf.prop.nmr import dks_ku
+
+    class GHFNumInt(dks_ku.NumInt):
+        def get_vxc(self, mol, grids, xc_code, dms, spin=0, relativity=0, hermi=1,
+                    max_memory=2000, verbose=None):
+            sph = np.vstack(mol.sph2spinor_coeff())
+            dms = np.asarray(dms)
+            n, exc, v = dks_ku.NumInt.get_vxc(self, mol, grids, xc_code,
+                                              dagger(sph) @ dms @ sph,
+                                              max_memory=max_memory)
+            return n, exc, sph @ v @ dagger(sph)
+
+        r_vxc = nr_vxc = get_vxc
+    return GHFNumInt()
+
+
+def x2c_reference(mol, core, direction, uhf, conv_tol=1e-12, conv_tol_grad=1e-8, xc=None,
+                  grid=None, collinear=None):
     """Converged generalised Hartree-Fock determinant with the one-electron
     X2C Hamiltonian core, started with the spin density of the unrestricted
-    calculation uhf turned to direction."""
-    from pyscf import scf
+    calculation uhf turned to direction. xc: generalised Kohn-Sham with
+    this functional (LDA, GGA or a global hybrid), PySCF grid level grid and
+    the form collinear of the functional (see pyscf.prop.nmr.dks_ku)."""
+    from pyscf import scf, dft
     from pyscf.prop.nmr import dhf_ku
     u = np.asarray(direction, float)
     u = u / np.linalg.norm(u)
     da, db = uhf.make_rdm1()
     dm = np.kron(np.eye(2), 0.5 * (da + db)) + np.kron(np.einsum('x,xst->st', u, PAULI), 0.5 * (da - db))
-    mf = scf.GHF(mol)
+    if xc is None:
+        mf = scf.GHF(mol)
+    else:
+        mf = dft.GKS(mol)
+        mf.xc = xc
+        ni = _ghf_numint()
+        if collinear is None:
+            collinear = 'ncol' if ni._xc_type(xc) == 'LDA' else 'mcol'
+        ni.collinear, ni.spin_density = collinear, 'sigma'
+        mf._numint = ni
+        # the pruning of the grid takes the density matrix for a spinor one
+        mf.small_rho_cutoff = 0
+        if grid is not None:
+            mf.grids.level = grid
+        x2c.xc_type(mf)
     mf.get_hcore = lambda *args, **kwargs: core
     mf.conv_tol, mf.conv_tol_grad, mf.max_cycle = conv_tol, conv_tol_grad, 200
     mf.direct_scf_tol = min(mf.direct_scf_tol, 1e-15)
     mf.verbose = 0
-    sigma = np.array([np.kron(x, mol.intor('int1e_ovlp')) for x in PAULI])
-    # the gradient keeps a small component that turns the spin
-    mf.check_convergence = dhf_ku.SpinRotationConvergence(
-        lambda cv, co, e_vir: [dagger(cv) @ x @ co for x in sigma], conv_tol, conv_tol_grad)
+    # hold the direction of the magnetisation, see dhf_ku.constrain_spin
+    dhf_ku.constrain_spin(mf, np.array([np.kron(x, mol.intor('int1e_ovlp')) for x in PAULI]))
     mf.kernel(dm0=dm)
     if not mf.converged:
         raise RuntimeError('xdens2c_open: the X2C calculation did not converge for the '
@@ -362,14 +402,78 @@ def _x2c_classes():
             self.verbose, self.stdout = 0, mf.stdout
             self.mb, self.gauge_orig, self.rotation_origin = 'RMB', None, None
             self.core1 = core1
+            self.hyb = x2c.xc_type(mf)[1] if hasattr(mf, 'xc') else 1.0
+            self._sph = np.vstack(mf.mol.sph2spinor_coeff())
+
+        def _xc(self, with_kernel=True):
+            """vxc, fxc on the grid and the terms vpot, vker of the London
+            orbitals (see dks_ku.explicit_xc_matrices), kept on the SCF
+            object; None without a semilocal functional."""
+            mf = self._scf
+            if not hasattr(mf, 'xc') or mf._numint._xc_type(mf.xc) == 'HF':
+                return None
+            from pyscf.prop.nmr import dks_ku
+            sph = self._sph
+            cache = mf.__dict__.setdefault('_ku_cache', {})
+            if 'fxc' not in cache and (with_kernel or 'vxc' not in cache):
+                d = dagger(sph) @ mf.make_rdm1() @ sph
+                vxc, fxc = dks_ku.cache_kernel(mf, d, 2 if with_kernel else 1)
+                vpot, vker = dks_ku.explicit_xc_matrices(mf, vxc, fxc, d)
+                cache['vxc'] = vxc
+                cache['vpot'] = np.array([sph @ x @ dagger(sph) for x in vpot])
+                if with_kernel:
+                    cache['fxc'] = fxc
+                    cache['vker'] = np.array([sph @ x @ dagger(sph) for x in vker])
+            return cache
+
+        def _fock_without_xc(self, dm0):
+            return self.core1 + london_two_electron(self.mol, dm0, self.hyb)
 
         def get_fock(self, dm0=None, gauge_orig=None):
+            """First-order Fock matrix at fixed density matrix. The
+            exchange-correlation terms belong to the density matrix of the
+            reference."""
             if dm0 is None:
                 dm0 = self._scf.make_rdm1()
-            return self.core1 + london_two_electron(self.mol, dm0)
+            h1 = self._fock_without_xc(dm0)
+            xc = self._xc()
+            if xc is not None:
+                h1 = h1 + xc['vpot'] + xc['vker']
+            return h1
+
+        def energy_derivative(self):
+            """dE/dB of the determinant at zero field,
+            E1 = Tr[D (h1 + G1[D]/2)] + int v_xc . rho^(b) - Tr[W S1]."""
+            mf = self._scf
+            dm0 = mf.make_rdm1()
+            occ = mf.mo_occ > 0
+            co = mf.mo_coeff[:, occ]
+            w = (co * mf.mo_energy[occ]) @ dagger(co)
+            h1 = 0.5 * (self._fock_without_xc(dm0) + self._fock_without_xc(np.zeros_like(dm0)))
+            xc = self._xc(with_kernel=False)
+            if xc is not None:
+                h1 = h1 + xc['vpot']
+            return (np.einsum('xij,ji->x', h1, dm0)
+                    - np.einsum('xij,ji->x', self.get_ovlp(), w)).real
+
+        def induced_potential(self, dm1):
+            """Change of the Fock matrix for a Hermitian change of the
+            density matrix (one matrix)."""
+            mf = self._scf
+            if abs(self.hyb) > 1e-10:
+                vj, vk = mf.get_jk(self.mol, dm1, hermi=0)
+                v = vj - self.hyb * vk
+            else:
+                v = mf.get_j(self.mol, dm1, hermi=0)
+            xc = self._xc()
+            if xc is not None:
+                from pyscf.prop.nmr import dks_ku
+                sph = self._sph
+                v = v + sph @ dks_ku.kernel_matrices(mf, xc['fxc'], dagger(sph) @ dm1 @ sph)[0] @ dagger(sph)
+            return v
 
         def get_ovlp(self, mol=None):
-            sph = np.vstack(self.mol.sph2spinor_coeff())
+            sph = self._sph
             return np.array([sph @ x @ dagger(sph)
                              for x in self.mol.intor('int1e_govlp_spinor', 3)])
 
@@ -386,10 +490,7 @@ def _x2c_classes():
                 x = np.asarray(x).reshape(-1, c.shape[1], co.shape[1])
                 d = np.einsum('pa,xai,qi->xpq', c, x, co.conj(), optimize=True)
                 d = d + dagger(d)
-                v = []
-                for y in d:
-                    vj, vk = mf.get_jk(self.mol, y, hermi=0)
-                    v.append(vj - vk)
+                v = [self.induced_potential(y) for y in d]
                 return np.einsum('pa,xpq,qi->xai', c.conj(), np.array(v), co, optimize=True).ravel()
             self._vind = vind
 
@@ -419,15 +520,22 @@ def _x2c_classes():
             raise NotImplementedError
 
     class Driver(dhf_ku.PNMR):
-        def __init__(self, mol, screening='none'):
+        def __init__(self, mol, screening='none', xc=None, grid=None, collinear=None):
             dhf_ku.PNMR.__init__(self, mol)
             self.screening = screening
+            self.xc, self.grid, self.collinear = xc, grid, collinear
             self.core, self.core1 = x2c.x2c_core(mol, screening=screening)
             self._keys = set(self.__dict__.keys())
 
+        def _start(self):
+            if self.xc is None:
+                return dhf_ku.PNMR._start(self)
+            from pyscf.prop.nmr import dks_ku
+            return dks_ku.start(self.mol, self.xc, self.grid)
+
         def _reference(self, direction, uhf):
             return x2c_reference(self.mol, self.core, direction, uhf, self.scf_conv_tol,
-                                 self.scf_conv_tol_grad)
+                                 self.scf_conv_tol_grad, self.xc, self.grid, self.collinear)
 
         def _magnetisation(self, mf):
             return self._response(mf)._magnetisation()
@@ -454,21 +562,23 @@ def _x2c_classes():
     return Response, Driver
 
 
-def x2c_driver(mol, screening='none'):
+def x2c_driver(mol, screening='none', xc=None, grid=None, collinear=None):
     """Object with the three X2C determinants of mol; kernel() gives the g
     tensor and the response. Attributes as dhf_ku.PNMR, without hyperfine
-    tensors and shieldings. screening: see xdens2c.x2c_core."""
+    tensors and shieldings. screening: see xdens2c.x2c_core. xc, grid,
+    collinear: Kohn-Sham, see x2c_reference."""
     x4o.check_molecule(mol)
-    return _x2c_classes()[1](mol, screening)
+    return _x2c_classes()[1](mol, screening, xc, grid, collinear)
 
 
-def export_x2c(mol, outdir='.', screening='none', driver=None):
-    """Files for generalised Hartree-Fock determinants with the one-electron
-    spin-orbit X2C Hamiltonian and London orbitals (as the producer x2c-giao
-    of xdens2c.py). driver: an x2c_driver(mol) that has been set up."""
+def export_x2c(mol, outdir='.', screening='none', driver=None, xc=None, grid=None):
+    """Files for generalised Hartree-Fock or Kohn-Sham (xc, grid)
+    determinants with the one-electron spin-orbit X2C Hamiltonian and London
+    orbitals (as the producer x2c-giao of xdens2c.py). driver: an
+    x2c_driver(mol) that has been set up."""
     from pyscf.prop.nmr import dhf_ku
     if driver is None:
-        driver = x2c_driver(mol, screening)
+        driver = x2c_driver(mol, screening, xc, grid)
     driver.kernel()
     soft = float(np.abs([i['soft_mode_energies'] for i in driver.info]).max())
     if soft > x4o.MAX_SOFT_MODE:
@@ -485,22 +595,28 @@ def export_x2c(mol, outdir='.', screening='none', driver=None):
         'residual_torque': [i['residual_torque'] for i in driver.info],
         'scf_gradient_spin_rotation': [i['scf_gradient_spin_rotation'] for i in driver.info],
         'scf_gradient_rest': [i['scf_gradient_rest'] for i in driver.info],
+        'spin_constraint': [i['spin_constraint'] for i in driver.info],
     }
-    info = {'producer': 'x2c', 'method': 'GHF',
+    info = {'producer': 'x2c', 'method': 'GHF' if driver.xc is None else 'GKS',
             'hamiltonian': 'one-electron spin-orbit X2C, untransformed two-electron interaction',
             'spin_orbit_screening': driver.screening,
             'reference': 'three determinants with orthogonal magnetisations',
             'response': 'coupled, torque-free field direction per determinant, decoupling '
                         'follows the field'}
+    if driver.xc is not None:
+        info.update(xc=str(driver.xc), collinear=driver.mfs[0]._numint.collinear,
+                    xc_grid_level=int(driver.mfs[0].grids.level))
     return _write(mol, driver.mfs[0], outdir, p0, p1, driver.fields, driver.directions,
                   dhf_ku.effective_spin(mol), driver.g, None, info, checks)
 
 
-def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=None):
+def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pnmr=None,
+              xc=None, grid=None, spin_density='betasigma'):
     """Files for the two-component representation of the Kramers-unrestricted
-    Dirac-Hartree-Fock determinants of mol. gauge None: London orbitals. The
-    temperature only enters the shieldings quoted in the JSON file. pnmr: a
-    dhf_ku.PNMR object of this molecule, if one has been set up already."""
+    Dirac-Hartree-Fock or Dirac-Kohn-Sham (xc, grid, spin_density)
+    determinants of mol. gauge None: London orbitals. The temperature only
+    enters the shieldings quoted in the JSON file. pnmr: a dhf_ku.PNMR or
+    dks_ku.PNMR object of this molecule, if one has been set up already."""
     from pyscf.prop.nmr import dhf_ku
     x4o.check_molecule(mol)
     balance = balance.upper()
@@ -510,7 +626,12 @@ def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pn
         if len(gauge) != 3 or not np.all(np.isfinite(gauge)):
             raise ValueError('xdens2c_open: the gauge origin must be three finite numbers')
     if pnmr is None:
-        pnmr = dhf_ku.PNMR(mol, temperature)
+        if xc is None:
+            pnmr = dhf_ku.PNMR(mol, temperature)
+        else:
+            from pyscf.prop.nmr import dks_ku
+            pnmr = dks_ku.PNMR(mol, xc, temperature)
+            pnmr.grids_level, pnmr.spin_density = grid, spin_density
         pnmr.verbose = 0
     pnmr.mb, pnmr.gauge_orig, pnmr.temperature = balance, gauge, temperature
     pnmr.kernel()
@@ -531,9 +652,10 @@ def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pn
         'scf_gradient_spin_rotation': [i['scf_gradient_spin_rotation'] for i in pnmr.info],
         'scf_gradient_rest': [i['scf_gradient_rest'] for i in pnmr.info],
         'back_transformation_error': err,
+        'spin_constraint': [i['spin_constraint'] for i in pnmr.info],
     }
     info = {'producer': '4c', 'hamiltonian': 'Dirac-Coulomb, decoupled with the converged Fock '
-            'matrix of each determinant', 'method': 'DHF',
+            'matrix of each determinant', 'method': 'DKS' if hasattr(pnmr, 'xc') else 'DHF',
             'reference': 'Kramers-unrestricted, three determinants', 'balance': balance,
             'response': 'coupled, torque-free field direction per determinant, decoupling '
                         'follows the field',
@@ -544,6 +666,10 @@ def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pn
                                   'temperature_K': float(temperature),
                                   'orbital': pnmr.sigma_orb.tolist(),
                                   'curie': pnmr.sigma_curie.tolist()}}}
+    if hasattr(pnmr, 'xc'):
+        ni = pnmr.mfs[0]._numint
+        info.update(xc=str(pnmr.xc), collinear=ni.collinear, spin_density=ni.spin_density,
+                    xc_grid_level=int(pnmr.mfs[0].grids.level))
     return _write(mol, pnmr.mfs[0], outdir, p0, p1, pnmr.fields, pnmr.directions,
                   dhf_ku.effective_spin(mol), pnmr.g, gauge, info, checks)
 
@@ -562,18 +688,24 @@ def main():
     ap.add_argument('--balance', choices=('RMB', 'RKB'), default='RMB')
     ap.add_argument('--gauge', type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'),
                     help='common gauge origin in bohr (default: London orbitals)')
+    ap.add_argument('--xc', default=None,
+                    help='Kohn-Sham functional instead of Hartree-Fock (LDA, GGA, global hybrid)')
+    ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
+    ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma',
+                    help='4c with --xc: spin density of the functional (default betasigma)')
     args = ap.parse_args()
     from pyscf import gto
     mol = gto.M(atom=args.xyz, basis=args.basis, charge=args.charge, spin=args.spin,
                 unit='Angstrom')
     if args.producer == 'x2c':
-        if args.gauge is not None or args.balance != 'RMB':
-            ap.error('--gauge and --balance go with --producer 4c')
-        info = export_x2c(mol, args.outdir, args.screening)
+        if args.gauge is not None or args.balance != 'RMB' or args.spin_density != 'betasigma':
+            ap.error('--gauge, --balance and --spin-density go with --producer 4c')
+        info = export_x2c(mol, args.outdir, args.screening, xc=args.xc, grid=args.grid)
     else:
         if args.screening != 'none':
             ap.error('--screening goes with --producer x2c')
-        info = export_4c(mol, args.outdir, args.gauge, args.balance)
+        info = export_4c(mol, args.outdir, args.gauge, args.balance, xc=args.xc,
+                         grid=args.grid, spin_density=args.spin_density)
     print('EXPERIMENTAL open-shell two-component export (producer %s, %s, format version %d).'
           % (info['producer'], info['gauge'], info['version']))
     print('E = %.10f Eh, g (diagonal) %s' % (info['checks']['scf_energy'][0],
