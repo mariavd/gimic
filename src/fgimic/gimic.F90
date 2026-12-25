@@ -23,6 +23,7 @@ program gimic
     use divj_class
     use edens_class
     use velocity_class
+    use vortex_module
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -113,8 +114,10 @@ contains
         call getkw(input, 'Advanced.paramag',settings%use_paramag)
         call getkw(input, 'xdens4c', settings%xdens4c)
         settings%four_c = (len_trim(settings%xdens4c) > 0)
+        call getkw(input, 'xdens4c_part', settings%xdens4c_part)
         call getkw(input, 'xdens2c', settings%xdens2c)
         call getkw(input, 'xdens2c_current', settings%xdens2c_current)
+        call getkw(input, 'xdens2c_part', settings%xdens2c_part)
         settings%two_c = (len_trim(settings%xdens2c) > 0)
         call getkw(input, 'xdensff', settings%xdensff)
         call getkw(input, 'xdensff_current', settings%xdensff_current)
@@ -327,9 +330,28 @@ contains
 
         balance='RKB'
         if (xdens%rmb4c) balance='RMB'
+        if (xdens%four_c_v3) then
+            write(str_g, '(a,f4.1,a,3f11.7)') 'xdens4c: open shell, S =', &
+                xdens%spin4c, ', g (diagonal)', xdens%g4c(1,1), &
+                xdens%g4c(2,2), xdens%g4c(3,3)
+            call msg_info(str_g)
+            select case (settings%xdens4c_part)
+                case ('orbital')
+                    call msg_info('xdens4c: only the orbital part of the &
+                        &current (independent of the temperature)')
+                case ('curie')
+                    write(str_g, '(a,f10.3,a)') 'xdens4c: only the Curie &
+                        &part of the current, at', settings%temperature, ' K'
+                    call msg_info(str_g)
+                case default
+                    write(str_g, '(a,f10.3,a)') 'xdens4c: thermal average &
+                        &of the current at', settings%temperature, ' K'
+                    call msg_info(str_g)
+            end select
+        end if
         if (xdens%london4c) then
             call msg_info('xdens4c: ' // balance // ', London orbitals')
-        else if (xdens%four_c_v2) then
+        else if (xdens%four_c_v2 .or. xdens%four_c_v3) then
             write(str_g, '(3a,3f12.6)') 'xdens4c: ', balance, &
                 ', common gauge origin (bohr)', xdens%gauge4c
             call msg_info(str_g)
@@ -397,6 +419,25 @@ contains
     end subroutine
 
     subroutine print_two_c_model()
+        if (xdens%two_c_v2) then
+            write(str_g, '(a,f4.1,a,3f11.7)') 'xdens2c: open shell, S =', &
+                xdens%spin2c, ', g (diagonal)', xdens%g2c(1,1), &
+                xdens%g2c(2,2), xdens%g2c(3,3)
+            call msg_info(str_g)
+            select case (settings%xdens2c_part)
+                case ('orbital')
+                    call msg_info('xdens2c: only the orbital part of the &
+                        &current (independent of the temperature)')
+                case ('curie')
+                    write(str_g, '(a,f10.3,a)') 'xdens2c: only the Curie &
+                        &part of the current, at', settings%temperature, ' K'
+                    call msg_info(str_g)
+                case default
+                    write(str_g, '(a,f10.3,a)') 'xdens2c: thermal average &
+                        &of the current at', settings%temperature, ' K'
+                    call msg_info(str_g)
+            end select
+        end if
         if (xdens%london2c) then
             call msg_info('xdens2c: London orbitals')
         else
@@ -622,9 +663,11 @@ contains
 
     subroutine read_run_dens()
         if (settings%four_c) then
-            call read_dens4c(xdens, settings%xdens4c)
+            call read_dens4c(xdens, settings%xdens4c, settings%xdens4c_part, &
+                settings%temperature)
         else if (settings%two_c) then
-            call read_dens2c(xdens, settings%xdens2c)
+            call read_dens2c(xdens, settings%xdens2c, settings%xdens2c_part, &
+                settings%temperature)
         else if (settings%finite_field) then
             call read_densff(xdens, settings%xdensff)
         else if (settings%nucleus /= 0) then
@@ -682,6 +725,19 @@ contains
                 call check_electron_count(mol, xdens, settings%check_electrons)
                 call offload_init(mol, xdens)
             end if
+        end if
+
+        ! the vortex origin search needs no grid
+        if (settings%calc(1:6) == 'vortex') then
+            call run_vortex(mol, xdens)
+            if (.not. settings%dryrun) then
+                if (settings%use_spherical) then
+                    call del_c2sop(c2s)
+                end if
+                call offload_finalize()
+                call del_dens(xdens)
+            end if
+            return
         end if
 
         call new_grid(grid, input, mol)
@@ -834,6 +890,25 @@ contains
             end if
         end if
         call del_divj(dj)
+    end subroutine
+
+    subroutine run_vortex(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+
+        if (settings%nucleus /= 0) then
+            call msg_error('calc=vortex: not with nucleus (the current of a &
+                &nuclear moment has no ring-current strength)')
+            stop 1
+        end if
+        ! xdensff in a dry run: the field is still that of its file
+        if (settings%dryrun .and. settings%finite_field) then
+            call read_densff_field(settings%xdensff)
+        end if
+        if (settings%is_uhf) then
+            call msg_info('Open-shell calculation: the total current is searched')
+        end if
+        call vortex_search(input, mol, xdens)
     end subroutine
 
     subroutine run_edens(mol,xdens)

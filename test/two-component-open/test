@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""
+Two-component (Pauli) current density of an open-shell molecule
+(experimental, XDENS_2C format version 2, see
+doc/two-component-density-format.md).
+
+NH2 radical in a general orientation, away from the origin: the
+Kramers-unrestricted Dirac-Coulomb HF/STO-3G determinants of the test
+four-component-open in their exact two-component representation, London
+orbitals, written by tools/pyscf2gimic/xdens2c_open.py from PySCF 2.15.1
+with pyscf.prop.nmr.dhf_ku of mariavd/pyscf-properties:
+
+    xdens2c_open.py nh2.xyz nh2 --basis sto-3g --producer 4c
+
+References, from xdens2c.json:
+
+  * The orbital part of the current density tensor and the zero-field
+    currents J_u at points, which the exporter computed from the
+    two-component spinors with explicit complex London phases and numerical
+    differentiation with respect to the field. The Curie part at the
+    temperature T is -S(S+1)/(6kT) sum_u J_au g_bu. GIMIC is run for the
+    orbital part, the Curie part and their sum, for fields along x, y and
+    z, with and without screening. The molecule is not in its principal
+    axes, so the three determinants enter each field direction with
+    different weights.
+  * xdens2c_current=orbital and spin add up to the total.
+  * The same at points for the triplet of CH2 (S = 1; ch2/, written with
+    --spin 2), which tests the factor S(S+1) and the spin in the file.
+  * Inputs that do not go with the file stop the run.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CASE = 'nh2'
+KBOLTZ_AU = 3.166811563e-6
+TEMPERATURE = 250.0      # K, for the points
+TOL_POINT = 1e-8         # relative to the largest element, at least 1 au
+
+POINTS = """calc=cdens
+title="open-shell two-component current at points"
+basis="MOL"
+xdens2c="XDENS_2C"
+{part}magnet={magnet}
+Grid(file) {{
+    file=points.grd
+}}
+Advanced {{
+    vtu_format=ascii
+    screening={screening}
+}}
+{more}"""
+
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def setup(work, text, files=('MOL', 'XDENS_2C'), case=CASE):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    for name in files:
+        shutil.copy(os.path.join(HERE, case, name), work)
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(text)
+
+
+def gimic(binary_dir, work):
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out, open(os.path.join(work, 'stderr'), 'w') as err:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env,
+                             stdout=out, stderr=err)
+    text = ''
+    for name in ('stdout', 'stderr'):
+        with open(os.path.join(work, name), errors='replace') as f:
+            text += f.read()
+    return rc, text
+
+
+def vtu_vectors(path):
+    with open(path) as f:
+        s = f.read()
+    block = s.split('Name="vectors"')[1].split('>', 1)[1].split('</DataArray>')[0]
+    v = [float(x) for x in block.split()]
+    return [v[i:i + 3] for i in range(0, len(v), 3)]
+
+
+def load(case=CASE):
+    with open(os.path.join(HERE, case, 'xdens2c.json')) as f:
+        return json.load(f)
+
+
+def reference_tensors(info):
+    """T[part][point][current][field] at TEMPERATURE"""
+    ref = info['reference_points']
+    s, g = info['spin'], info['g']['value']
+    fac = -s * (s + 1) / (6 * KBOLTZ_AU * TEMPERATURE)
+    orb, zero = ref['T_orb'], ref['J']
+    curie = [[[fac * sum(zero[p][a][u] * g[b][u] for u in range(3)) for b in range(3)]
+              for a in range(3)] for p in range(len(orb))]
+    total = [[[orb[p][a][b] + curie[p][a][b] for b in range(3)] for a in range(3)]
+             for p in range(len(orb))]
+    return ref['points_bohr'], {'orbital': orb, 'curie': curie, 'total': total}
+
+
+def check_points(args, info, case=CASE):
+    pts, tensors = reference_tensors(info)
+    messages = {'orbital': 'xdens2c: only the orbital part of the current',
+                'curie': 'xdens2c: only the Curie part of the current, at   250.000 K',
+                'total': 'xdens2c: thermal average of the current at   250.000 K'}
+    more = 'Properties {{\n    temperature={0}\n}}\n'.format(TEMPERATURE)
+    for part, t in tensors.items():
+        size = max(1.0, max(abs(x) for p in t for row in p for x in row))
+        worst = 0.0
+        for screening in ('off', 'on'):
+            for b, axis in enumerate('xyz'):
+                work = os.path.join(args.work_dir, '{3}-points-{0}-{1}-screening-{2}'.format(part, axis, screening, case))
+                magnet = [0.0, 0.0, 0.0]
+                magnet[b] = 1.0
+                # 'total' is the default
+                line = '' if part == 'total' else 'xdens2c_part={0}\n'.format(part)
+                setup(work, POINTS.format(part=line, magnet=magnet, screening=screening, more=more), case=case)
+                with open(os.path.join(work, 'points.grd'), 'w') as f:
+                    f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in pts)
+                # one dummy cell, so that jvec.vtu is written
+                with open(os.path.join(work, 'grid.1.ele'), 'w') as f:
+                    f.write('1 4 0\n1 1 2 3 4\n')
+                rc, text = gimic(args.binary_dir, work)
+                if rc != 0:
+                    fail('points, {0}, B along {1}: gimic returned {2}\n{3}'.format(part, axis, rc, text[-2000:]))
+                for message in ('EXPERIMENTAL: two-component', 'xdens2c: open shell, S ={0:4.1f}'.format(info['spin']),
+                                'xdens2c: London orbitals', messages[part]):
+                    if message not in text:
+                        fail('points, {0}: {1!r} is not in the output'.format(part, message))
+                got = vtu_vectors(os.path.join(work, 'jvec.vtu'))
+                if len(got) != len(pts):
+                    fail('points: {0} vectors for {1} points'.format(len(got), len(pts)))
+                for p in range(len(pts)):
+                    for a in range(3):
+                        d = abs(got[p][a] - t[p][a][b])
+                        worst = max(worst, d)
+                        if not d <= TOL_POINT * size:      # a NaN fails
+                            fail('{0}: point {1}, current {2}, field {3}, screening={4}: GIMIC {5!r}, '
+                                 'spinors {6!r}'.format(part, p + 1, 'xyz'[a], axis, screening,
+                                                                     got[p][a], t[p][a][b]))
+        if args.verbose:
+            print('{4}, {0} part: current at {1} points, 3 fields, with and without screening: within '
+                  '{2:.1e} au (largest element {3:.3g})'.format(part, len(pts), worst, size, case))
+
+
+def check_split(args, info):
+    """orbital current + spin current = total, for the thermal average"""
+    pts = info['reference_points']['points_bohr']
+    more = 'Properties {{\n    temperature={0}\n}}\n'.format(TEMPERATURE)
+    got = {}
+    for current in ('total', 'orbital', 'spin'):
+        work = os.path.join(args.work_dir, 'split-' + current)
+        setup(work, POINTS.format(part='xdens2c_current={0}\n'.format(current), magnet=[0.3, -0.5, 0.8],
+                                  screening='on', more=more))
+        with open(os.path.join(work, 'points.grd'), 'w') as f:
+            f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in pts)
+        with open(os.path.join(work, 'grid.1.ele'), 'w') as f:
+            f.write('1 4 0\n1 1 2 3 4\n')
+        rc, text = gimic(args.binary_dir, work)
+        if rc != 0:
+            fail('xdens2c_current={0}: gimic returned {1}\n{2}'.format(current, rc, text[-2000:]))
+        got[current] = vtu_vectors(os.path.join(work, 'jvec.vtu'))
+    size = max(1.0, max(abs(x) for v in got['total'] for x in v))
+    worst, spin = 0.0, 0.0
+    for p in range(len(pts)):
+        for a in range(3):
+            worst = max(worst, abs(got['orbital'][p][a] + got['spin'][p][a] - got['total'][p][a]))
+            spin = max(spin, abs(got['spin'][p][a]))
+    if not worst <= 1e-9 * size:      # the digits of the file
+        fail('orbital and spin currents do not add up to the total: {0}'.format(worst))
+    if not spin > 0.5 * size:
+        fail('the spin current is not the main part of the thermal average: {0} of {1}'.format(spin, size))
+    if args.verbose:
+        print('orbital + spin current = total within {0:.1e} au (spin part up to {1:.3g})'.format(worst, spin))
+
+
+def check_refusals(args):
+    with open(os.path.join(HERE, CASE, 'XDENS_2C')) as f:
+        good = f.read().splitlines()
+    one = dict(magnet=[0.0, 0.0, 1.0], screening='off')
+    cases = [
+        # (name, input, XDENS_2C lines, message)
+        ('part', POINTS.format(part='xdens2c_part=spin\n', more='', **one), good,
+         'xdens2c_part must be total, orbital or curie'),
+        ('temperature', POINTS.format(part='', more='Properties {\n    temperature=0.0\n}\n', **one), good,
+         'the temperature must be positive'),
+        ('openshell', POINTS.format(part='', more='openshell=true\n', **one), good,
+         'xdens2c cannot be used with openshell=on'),
+        ('spin', POINTS.format(part='', more='', **one), good[:5] + ['0.7'] + good[6:],
+         'has no valid spin, g tensor and weights'),
+        ('weights', POINTS.format(part='', more='', **one), good[:10] + ['1.0 0.0 /'] + good[11:],
+         'has no valid spin, g tensor and weights'),
+        ('length', POINTS.format(part='', more='', **one), good[:200], 'of 36'),
+        ('extra', POINTS.format(part='', more='', **one), good + ['  0.10000000000000E+01'],
+         'has more data than the 36 matrices'),
+        ('symmetry', POINTS.format(part='', more='', **one), good[:19] + ['  0.70000000000000E+00'] + good[20:],
+         'do not belong to Hermitian density matrices'),
+        # a closed-shell file has no parts
+        ('closed', POINTS.format(part='xdens2c_part=curie\n', more='', **one),
+         ['GIMIC-XDENS2C 1'] + good[1:5] + good[18:], 'needs an open-shell file'),
+    ]
+    for name, text, lines, message in cases:
+        work = os.path.join(args.work_dir, 'refuse-' + name)
+        setup(work, text, ('MOL',))
+        with open(os.path.join(work, 'XDENS_2C'), 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        with open(os.path.join(work, 'points.grd'), 'w') as f:
+            f.write('0.1 0.2 0.3\n')
+        rc, out = gimic(args.binary_dir, work)
+        if rc == 0 or message not in out:
+            fail('{0}: not refused with {1!r}\n{2}'.format(name, message, out[-1500:]))
+    # the temperature is not needed for the orbital part
+    work = os.path.join(args.work_dir, 'orbital-without-temperature')
+    setup(work, POINTS.format(part='xdens2c_part=orbital\n',
+                              more='Properties {\n    temperature=0.0\n}\n', **one))
+    with open(os.path.join(work, 'points.grd'), 'w') as f:
+        f.write('0.1 0.2 0.3\n')
+    rc, out = gimic(args.binary_dir, work)
+    if rc != 0:
+        fail('the orbital part needs no temperature, but gimic returned {0}\n{1}'.format(rc, out[-1500:]))
+    if args.verbose:
+        print('inputs that do not go with the file are refused')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    args = ap.parse_args()
+
+    info = load()
+    check_points(args, info)
+    # a triplet: S(S+1) with S = 1
+    check_points(args, load('ch2'), 'ch2')
+    check_split(args, info)
+    check_refusals(args)
+    print('passed')
+
+
+if __name__ == '__main__':
+    main()

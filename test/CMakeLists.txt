@@ -59,6 +59,14 @@ add_test(
           --work-dir=${PROJECT_BINARY_DIR}/test/prepare-tool
   )
 gimic_test(benzene/profile-squares)
+gimic_test(benzene/vortex)
+# calc=vortex and gimic-prepare --origin on thiophene; see test/vortex/test
+add_test(
+  NAME vortex
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/vortex/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/vortex
+  )
 gimic_test(benzene/int-cdens)
 gimic_test(benzene/diamag-off)
 gimic_test(benzene/paramag-off)
@@ -178,6 +186,31 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/four-component
            --verbose
   )
+# four-component current density of open shells (xdens4c, format version
+# 3, experimental): orbital and Curie parts against the four-component
+# trace at points and the analytic shieldings of PySCF
+add_test(
+  NAME
+    four-component-open
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/four-component-open/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/four-component-open
+           --verbose
+  )
+# two-component current density of open shells (xdens2c, format version
+# 2, experimental): orbital and Curie parts against the current of the
+# spinors at points
+add_test(
+  NAME
+    two-component-open
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/two-component-open/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/two-component-open
+           --verbose
+  )
+
 # two-component current density (xdens2c, experimental): against the
 # current of the spinors at points, the curl of a Gaussian and XDENS
 add_test(

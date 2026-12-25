@@ -243,7 +243,7 @@ def check_refusals(args):
         return good[:line] + [text] + good[line + 1:]
     for name, lines, message in (
             ('header', changed(0, 'GIMIC-XDENS4C 1'), 'does not start with GIMIC-XDENS2C'),
-            ('version', changed(0, 'GIMIC-XDENS2C 2'), 'format version 2 is not supported'),
+            ('version', changed(0, 'GIMIC-XDENS2C 3'), 'format version 3 is not supported'),
             ('type', changed(1, '2c_dirac'), 'density type 2c_dirac is not supported'),
             ('size', changed(2, str(n - 1)), 'the file is for {0} basis functions'.format(n - 1)),
             ('lambda', changed(3, '2'), 'has no valid lambda'),

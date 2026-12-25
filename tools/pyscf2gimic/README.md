@@ -47,7 +47,20 @@ from the field response. Agreement for HF and B3LYP: 1e-7 or better.
 
 `xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`
 two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
-`doc/two-component-density-format.md`.
+`doc/two-component-density-format.md`. `xdens4c_open.py` is the
+four-component exporter for molecules with unpaired electrons
+(Kramers-unrestricted Hartree–Fock, or Kohn–Sham with `--xc`; orbital and
+Curie part of the current,
+see "Version 3" in `doc/four-component-density-format.md`).
+`xdens2c_open.py` does the same at the two-component level: an X2C
+calculation with London orbitals (`--producer x2c`, optionally with screened
+spin-orbit coupling), or the two-component form of the four-component state
+(`--producer 4c`); see "Version 2" in `doc/two-component-density-format.md`.
+Both take `--xc` for LDA, GGA and global hybrids (GGA needs the `mcfun`
+library and is slow), and `--spin N` for N unpaired electrons (doublets by
+default; for triplets and higher the zero-field splitting must be small
+against kT, and an estimate of it is written to the JSON file).
+`check_xdens2c_open.py` checks the X2C producer.
 
 ## Finite magnetic fields (experimental)
 

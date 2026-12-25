@@ -22,7 +22,9 @@ x2c-giao
       orbitals. The X2C transformation is that of the one-electron Dirac
       equation and follows the field; the two-electron interaction is not
       transformed. So the electrons do not screen the spin-orbit coupling
-      of the nuclei. Needs an uncontracted basis.
+      of the nuclei. --screening snso reduces the spin-orbit coupling of
+      the nuclei by the screened-nuclear factors of Boettger, a simple
+      model of that screening. Needs an uncontracted basis.
 
 4c    The exact two-component representation of a four-component Dirac
       Hartree-Fock or Kohn-Sham calculation with coupled response, as for
@@ -40,7 +42,7 @@ Command line:
     xdens2c.py molecule.xyz outdir --basis cc-pvdz-dk --producer x2c
                [--gauge X Y Z]      (common gauge origin in bohr, default 0 0 0)
     xdens2c.py molecule.xyz outdir --basis unc-cc-pvdz --producer x2c-giao
-               [--xc PBE0] [--grid LEVEL] [--spin-free]
+               [--xc PBE0] [--grid LEVEL] [--spin-free] [--screening snso]
     xdens2c.py molecule.xyz outdir --basis unc-cc-pvdz --producer 4c
                [--balance RMB|RKB] [--gauge X Y Z] [--xc PBE] [--grid LEVEL]
                [--spin-density betasigma|sigma]      (as in xdens4c.py)
@@ -275,17 +277,78 @@ def _dirac_one_electron(mol):
     return h, s, h1, s1
 
 
-def x2c_core(mol, spin_free=False):
+SCREENINGS = ('none', 'snso')
+
+
+def snso_factors(mol):
+    """sqrt(Q(l)/Z) of each spherical basis function for the screened-nuclear
+    spin-orbit model of Boettger [Phys. Rev. B 62, 7809 (2000)]: Q = 0, 2,
+    10, 28 for s, p, d, f and l(l+1)(2l+1)/3 beyond. Where Q(l) is not below
+    the nuclear charge, the Q of the highest l for which it is below is
+    taken (as in the modified scheme of Filatov, Zou and Cremer), so that
+    hydrogen is not screened."""
+    q = []
+    for ib in range(mol.nbas):
+        l, z = mol.bas_angular(ib), mol.atom_charge(mol.bas_atom(ib))
+        ql = [k * (k + 1) * (2 * k + 1) / 3 for k in range(l + 1)]
+        if l == 0 or z <= 0:
+            use = 0.0
+        else:
+            use = max([0.0] + [x for x in ql if x < z])
+            q_l = ql[l]
+            use = q_l if q_l < z else use
+        q += [np.sqrt(use / z) if z > 0 else 0.0] * ((2 * l + 1) * mol.bas_nctr(ib))
+    return np.array(q)
+
+
+def _screen_spin_orbit(mol, h, h1):
+    """Scale the spin-orbit part of W = (sigma.pi) V (sigma.pi) and of its
+    field derivative in the small-small block of the Dirac matrices by
+    1 - sqrt(Q_k Q_l / (Z_k Z_l)). In the field derivative the spin-dependent
+    part contains V sigma_b as well, from sigma.(pi x V pi) with
+    pi x pi = -i B. It belongs to the spin Zeeman term and is not scaled."""
+    from pyscf import lib
+    c = lib.param.LIGHT_SPEED
+    n = mol.nao_2c()
+    sph = np.vstack(mol.sph2spinor_coeff())
+    q = snso_factors(mol)
+    scale = np.kron(np.ones((2, 2)), np.outer(q, q))
+    w0 = mol.intor('int1e_spnucsp_spinor')
+    v1 = mol.intor('int1e_giao_sa10nucsp_spinor', 3)
+    w1 = mol.intor('int1e_spgnucsp_spinor', 3) + v1 + dagger(v1)
+    vnuc = mol.intor('int1e_nuc')
+    pauli = np.array([[[0, 1], [1, 0]], [[0, -1j], [1j, 0]], [[1, 0], [0, -1]]])
+
+    def change(w, zeeman=None):
+        a = sph @ w @ dagger(sph)
+        so = a - _spin_free(a)
+        if zeeman is not None:
+            so = so - zeeman
+        return -dagger(sph) @ (so * scale) @ sph
+    h, h1 = h.copy(), h1.copy()
+    h[n:, n:] += change(w0) * (0.25 / c**2)
+    for b in range(3):
+        h1[b, n:, n:] += change(w1[b], np.kron(pauli[b], vnuc)) * (0.25 / c**2)
+    return h, h1
+
+
+def x2c_core(mol, spin_free=False, screening='none'):
     """The one-electron X2C Hamiltonian and its field derivative for London
     orbitals, in the basis (alpha, beta) x AO. The transformation is that of
     the one-electron Dirac equation in the same basis and follows the field.
     spin_free: without the spin-dependent part (spin-orbit coupling and the
     spin Zeeman term) of the transformed Hamiltonian. It is dropped after the
-    decoupling, so the energy is not that of the usual spin-free X2C."""
+    decoupling, so the energy is not that of the usual spin-free X2C.
+    screening='snso': the spin-orbit coupling of the nuclei is reduced by the
+    factors of snso_factors(), a model of the screening by the electrons."""
     from scipy.linalg import eigh
     if any(mol.bas_nprim(i) != 1 for i in range(mol.nbas)):
         raise NotImplementedError('xdens2c: the X2C transformation needs an uncontracted basis (unc-...)')
+    if screening not in SCREENINGS:
+        raise ValueError('xdens2c: screening must be one of %s' % (SCREENINGS,))
     h, s, h1, s1 = _dirac_one_electron(mol)
+    if screening == 'snso':
+        h, h1 = _screen_spin_orbit(mol, h, h1)
     e, c = eigh(h, s)
     u, du = decouple(e, c, s, h1, s1)
     core = dagger(u) @ h @ u
@@ -305,20 +368,20 @@ def _spin_free(h):
     return np.kron(np.eye(2), 0.5 * pauli_parts(h)[0])
 
 
-def x2c_scf(mol, xc=None, grid=5, spin_free=False):
+def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening='none'):
     """GHF or closed-shell GKS with that core, converged. The two-electron
     interaction is the untransformed Coulomb interaction."""
     from pyscf import dft, scf
     if mol.spin != 0 or mol.nelectron % 2:
         raise NotImplementedError('xdens2c: closed-shell molecules only')
-    core, core1 = x2c_core(mol, spin_free)
+    core, core1 = x2c_core(mol, spin_free, screening)
     mf = scf.GHF(mol) if xc is None else dft.GKS(mol)
     if xc is not None:
         mf.xc = xc
         mf.grids.level = grid
     mf.get_hcore = lambda *args, **kwargs: core
-    mf._keys = set(mf._keys) | {'x2c_giao_core1', 'x2c_giao_spin_free'}
-    mf.x2c_giao_core1, mf.x2c_giao_spin_free = core1, spin_free
+    mf._keys = set(mf._keys) | {'x2c_giao_core1', 'x2c_giao_spin_free', 'x2c_giao_screening'}
+    mf.x2c_giao_core1, mf.x2c_giao_spin_free, mf.x2c_giao_screening = core1, spin_free, screening
     mf.conv_tol, mf.conv_tol_grad, mf.max_cycle = 1e-11, 1e-8, 200
     mf.kernel(dm0=np.kron(np.eye(2), 0.5 * scf.RHF(mol).get_init_guess()))
     return mf
@@ -584,6 +647,7 @@ def export_x2c_giao(mf, outdir='.'):
             'hamiltonian': 'one-electron %s X2C, untransformed two-electron interaction'
                            % ('spin-free' if mf.x2c_giao_spin_free else 'spin-orbit'),
             'response': 'coupled, decoupling follows the field'}
+    info['spin_orbit_screening'] = getattr(mf, 'x2c_giao_screening', 'none')
     if is_ks:
         info.update(xc=str(mf.xc), spin_density='sigma', xc_grid_level=mf.grids.level)
     return _write(mf, outdir, d0, d1, None, info, checks)
@@ -619,9 +683,14 @@ def main():
     ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
     ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma')
     ap.add_argument('--spin-free', action='store_true', help='x2c-giao: without spin-orbit coupling')
+    ap.add_argument('--screening', choices=SCREENINGS, default='none',
+                    help='x2c-giao: snso reduces the spin-orbit coupling of the nuclei by the '
+                         'screened-nuclear factors of Boettger (default: none)')
     a = ap.parse_args()
     if a.spin_free and a.producer != 'x2c-giao':
         ap.error('--spin-free goes with --producer x2c-giao')
+    if a.screening != 'none' and a.producer != 'x2c-giao':
+        ap.error('--screening goes with --producer x2c-giao')
     from pyscf import dft, gto, scf
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, unit='Angstrom')
     if a.producer == 'x2c':
@@ -634,7 +703,7 @@ def main():
     elif a.producer == 'x2c-giao':
         if a.gauge is not None:
             ap.error('--producer x2c-giao uses London orbitals, --gauge is not possible')
-        info = export_x2c_giao(x2c_scf(mol, a.xc, a.grid, a.spin_free), a.outdir)
+        info = export_x2c_giao(x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening), a.outdir)
     else:
         if a.xc is None:
             mf = scf.dhf.DHF(mol)

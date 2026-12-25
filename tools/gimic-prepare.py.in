@@ -11,11 +11,17 @@ A current profile is the current through an integration plane, perpendicular
 to a bond, resolved into slices from the start of the integration (typically
 the centre of a ring) outwards. GIMIC computes all slices in one run.
 
+With --origin vortex the plane is turned so that it starts at the vortex
+origin (searched with calc=vortex) and still crosses the bond at its
+midpoint: the choice for rings without a centre of symmetry, where a plane
+perpendicular to the bond misses the middle of the ring.
+
 Every parameter can be given as an option; whatever is missing is asked for,
 with the default in brackets (Enter accepts it). With --yes nothing is asked.
 
     gimic-prepare --bond 1 2 --ring 1 2 3 4 5 6
     gimic-prepare --bond 1 2 --ring 1 2 3 4 5 6 --in 2.9 --out 8 --slice 0.02 --threads 8 --yes
+    gimic-prepare --mode integral --bond 1 2 --ring 1 2 3 4 5 --origin vortex --field ring --yes
     gimic-prepare --mode squares --bond 1 2 --ring 1 2 3 4 5 6 --slice 0.25 --slurm --time 4 --submit
     gimic-prepare --rerun current_profile_1.2/profile.json --slice 0.01
     gimic-prepare --plot current_profile_1.2 --zero origin --mark 7 "9 10 11"
@@ -55,6 +61,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 VERSION = '@PROJECT_VERSION@'
@@ -202,9 +209,33 @@ def four_c_setting(args, rec, quiet=False):
                        ('--spin-rotation', getattr(args, 'spin_rotation', False) or (rec and rec.get('spin_rotation')))):
         if given:
             sys.exit('%s does not go with four-component densities (XDENS4C)' % opt)
+    # open shells (format version 3): the part of the current and the
+    # temperature of the thermal average
+    FOUR_C_OPEN.clear()
+    part = getattr(args, 'part', None) or (rec and rec.get('four_c_part'))
+    temperature = args.temperature if args.temperature is not None else (rec and rec.get('four_c_temperature'))
+    if model.startswith('open shell'):
+        if temperature is not None and not temperature > 0.0:
+            sys.exit('--temperature: a positive temperature in K')
+        FOUR_C_OPEN.update(four_c_part=part or 'total',
+                           four_c_temperature=298.15 if temperature is None else float(temperature))
+        if FOUR_C_OPEN['four_c_part'] == 'orbital':
+            model += '; only the orbital part of the current (independent of the temperature)'
+        elif FOUR_C_OPEN['four_c_part'] == 'curie':
+            model += '; only the Curie part of the current, at %.2f K' % FOUR_C_OPEN['four_c_temperature']
+        else:
+            model += '; thermal average of the current at %.2f K' % FOUR_C_OPEN['four_c_temperature']
+    elif part and part != 'total':
+        sys.exit('--part %s needs an open-shell XDENS4C file (format version 3)' % part)
+    elif args.temperature is not None:
+        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C file')
     if not quiet:
         print('Four-component current from XDENS4C (experimental): %s' % model)
     return True
+
+
+# set by four_c_setting for an open-shell XDENS4C file; saved with the run
+FOUR_C_OPEN = {}
 
 
 def four_c_model():
@@ -217,22 +248,31 @@ def four_c_model():
         size = f.readline().split()
         flags = f.readline().split()      # version 2: London orbitals, magnetic balance
         origin = f.readline().split()     # version 2: common gauge origin
-    if head not in (['GIMIC-XDENS4C', '1'], ['GIMIC-XDENS4C', '2']):
-        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C 1" or "GIMIC-XDENS4C 2"')
+        spin = f.readline().split()       # version 3: effective spin
+    if head not in (['GIMIC-XDENS4C', '1'], ['GIMIC-XDENS4C', '2'], ['GIMIC-XDENS4C', '3']):
+        sys.exit('XDENS4C does not start with "GIMIC-XDENS4C" and the version 1, 2 or 3')
     version = int(head[1])
     if len(size) != 1 or not size[0].isdigit() or int(size[0]) < 1:
         sys.exit('XDENS4C: the second line is not the number of basis functions')
     london = rmb = False
-    if version == 2:
+    if version >= 2:
         try:
             ok = len(origin) == 3 and all(math.isfinite(float(x.replace('D', 'E').replace('d', 'e'))) for x in origin)
         except ValueError:
             ok = False
         if len(flags) != 2 or not set(flags) <= {'0', '1'} or not ok:
-            sys.exit('XDENS4C: version 2 needs a line with two switches, each 0 or 1 (London orbitals, magnetic '
+            sys.exit('XDENS4C: versions 2 and 3 need a line with two switches, each 0 or 1 (London orbitals, magnetic '
                      'balance), and a line with the three coordinates of the gauge origin')
         london, rmb = flags[0] == '1', flags[1] == '1'
     model = '%s, %s' % ('RMB' if rmb else 'RKB', 'London orbitals' if london else 'common gauge origin of the export')
+    if version == 3:
+        try:
+            ok = len(spin) == 1 and float(spin[0]) >= 0.5 and (2 * float(spin[0])).is_integer()
+        except ValueError:
+            ok = False
+        if not ok:
+            sys.exit('XDENS4C: version 3 needs a line with the effective spin after the gauge origin')
+        model = 'open shell, S = %s, %s' % (spin[0], model)
     if not os.path.isfile('xdens4c.json'):
         print('XDENS4C: no xdens4c.json here, so it is not verified that MOL and XDENS4C belong together')
         return model
@@ -260,6 +300,15 @@ def four_c_model():
 def four_c_input(text):
     """the input for XDENS4C instead of XDENS"""
     text = text.replace('xdens="../XDENS"\n', 'xdens4c="../XDENS4C"   # experimental, four-component\n', 1)
+    if FOUR_C_OPEN:
+        text = text.replace('xdens4c="../XDENS4C"   # experimental, four-component\n',
+                            'xdens4c="../XDENS4C"   # experimental, four-component, open shell\n'
+                            'xdens4c_part=%s\n' % FOUR_C_OPEN['four_c_part'], 1)
+        line = '    temperature=%r\n' % FOUR_C_OPEN['four_c_temperature']
+        if 'Properties {\n' in text:
+            text = text.replace('Properties {\n', 'Properties {\n' + line, 1)
+        else:
+            text = text.rstrip('\n') + '\nProperties {\n' + line + '}\n'
     return text.replace('    GIAO=on\n', '', 1)
 
 
@@ -487,10 +536,92 @@ def write_input(p, dirname):
                         distance=p['distance'], spacing_h=p['spacing'], spacing_w=p['spacing_w'],
                         down=-p['down'], up=p['up'], inn=-p['in'], out=p['out'],
                         dw=dw, dh=dh, rotation=rotation)
+    if p.get('plane_normal'):
+        # the plane is turned to pass through the origin: its normal is no
+        # longer the bond, so the "bond" is two points on either side of
+        # the bond midpoint along the normal
+        M, t = p['bond_midpoint'], p['plane_normal']
+        c1 = [M[k] - t[k] for k in range(3)]
+        c2 = [M[k] + t[k] for k in range(3)]
+        old = '    bond=[%d,%d]\n' % tuple(p['bond'])
+        new = ('    coord1=[%.6f, %.6f, %.6f]   # the plane crosses bond %d-%d at %.4f bohr from atom %d and is\n'
+               '    coord2=[%.6f, %.6f, %.6f]   # turned to start at the origin (%s): its normal is coord1 -> coord2\n'
+               % (c1[0], c1[1], c1[2], p['bond'][0], p['bond'][1], p['distance'], p['bond'][0],
+                  c2[0], c2[1], c2[2], p['origin_kind']))
+        assert old in text
+        text = text.replace(old, new, 1)
+        old = '    distance=%.6f' % p['distance']
+        assert old in text
+        cut = text.index(old)
+        end = text.index('\n', cut)
+        text = text[:cut] + '    distance=1.000000                       # from coord1 to the bond midpoint' + text[end:]
     if p.get('four_component'):
+        p.update(FOUR_C_OPEN)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
+
+
+INPUT_VORTEX = """# GIMIC input written by gimic-prepare {version} on {date}
+# vortex origin: zero of the current integrated along the field
+
+calc=vortex
+title="vortex origin"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell={openshell}
+magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]
+
+Vortex {{
+    start_coord=[{sx:.6f}, {sy:.6f}, {sz:.6f}]
+    height=[{down:.4f}, {up:.4f}]
+    radius={radius:.4f}
+}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+"""
+
+
+def find_vortex_origin(start, B, p, radius=2.0, up=8.0, down=8.0):
+    """run calc=vortex from the point start; returns the record of
+    vortex_origin.dat and the directory of the run"""
+    tmp = tempfile.mkdtemp(prefix='vortex_origin_', dir='.')
+    text = INPUT_VORTEX.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                               openshell='true' if p['openshell'] else 'false',
+                               bx=B[0], by=B[1], bz=B[2], sx=start[0], sy=start[1], sz=start[2],
+                               down=-down, up=up, radius=radius)
+    if p.get('four_component'):
+        text = four_c_input(text)
+    with open(os.path.join(tmp, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    r = subprocess.run([GIMIC, 'gimic.inp'], cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    with open(os.path.join(tmp, 'gimic.out'), 'w') as f:
+        f.write(r.stdout)
+    dat = os.path.join(tmp, 'vortex_origin.dat')
+    if r.returncode != 0 or not os.path.exists(dat):
+        print(r.stdout)
+        sys.exit('the vortex origin search failed (files in %s)' % tmp)
+    out = {}
+    with open(dat) as f:
+        for line in f:
+            w = line.split()
+            if not w or w[0].startswith('#'):
+                continue
+            try:
+                v = [float(x) for x in w[1:]]
+                out[w[0]] = v if len(v) > 1 else v[0]
+            except ValueError:
+                out[w[0]] = ' '.join(w[1:])
+    return out, tmp
 
 
 def gimic_dryrun(dirname, threads=None):
@@ -983,6 +1114,9 @@ def write_paraview_script(dirname, record, jvec=None):
     tag = '%d.%d' % tuple(bond)
     plane = 'profile_plane_%s.vtp' % tag
     line = 'profile_line_%s.vtp' % tag
+    if record.get('plane_normal'):
+        # a plane given by two points carries no bond in its file names
+        plane, line = 'profile_plane.vtp', 'profile_line.vtp'
     if not os.path.exists(os.path.join(dirname, plane)):
         return None
     # plane origin and normal from profile.dat (bohr)
@@ -1249,6 +1383,7 @@ def main_3d(args, ask, atoms, rec):
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
+        p.update(FOUR_C_OPEN)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -1725,8 +1860,8 @@ def main_shielding(args, ask, rec):
         sys.exit('--gtensor needs an open-shell density (--openshell)')
     if (args.so_charges or args.nuclear_so_charges) and not gtensor:
         sys.exit('--so-charges and --nuclear-so-charges need --gtensor')
-    if args.temperature is not None and not hyperfine:
-        sys.exit('--temperature needs --hyperfine')
+    if args.temperature is not None and not hyperfine and not FOUR_C_OPEN:
+        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C file')
     if hyperfine and not openshell:
         sys.exit('--hyperfine needs an open-shell density (--openshell)')
     if args.temperature is not None and args.temperature <= 0.0:
@@ -1917,6 +2052,7 @@ def main_shielding(args, ask, rec):
     if p['nucleus']:
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
+        p.update(FOUR_C_OPEN)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -2070,6 +2206,11 @@ def parse_args():
     ap.add_argument('--ring', nargs='+', type=int, metavar='ATOM',
                     help='atoms whose centroid is the start of the integration and the reference centre')
     ap.add_argument('--in', dest='inn', type=str, metavar='X', help='start of the integration: distance from the bond towards the ring (default: the ring centroid)')
+    ap.add_argument('--origin', nargs='+', metavar='O',
+                    help='turn the plane so that it starts at this point and passes through the bond midpoint, instead of lying '
+                         'perpendicular to the bond: "vortex" (the vortex origin, searched with calc=vortex from the centroid of --ring), '
+                         '"centroid" (the centroid of --ring) or three coordinates')
+    ap.add_argument('--origin-radius', type=str, metavar='X', help='--origin vortex: the search stays within this distance of the ring centroid [2]')
     ap.add_argument('--out', type=str, metavar='X', help='end of the integration beyond the bond [8]')
     ap.add_argument('--up', type=str, metavar='X', help='extent of the plane along the field [8]')
     ap.add_argument('--down', type=str, metavar='X', help='extent of the plane against the field [8]')
@@ -2104,7 +2245,11 @@ def parse_args():
     ap.add_argument('--so-charges', nargs='+', type=float, metavar='Z',
                     help='--gtensor: charge of each atom in the spin-orbit operator, 0 for the default')
     ap.add_argument('--temperature', type=float, metavar='T',
-                    help='--hyperfine: temperature in K of the spin part of the shieldings [298.15]')
+                    help='--hyperfine: temperature in K of the spin part of the shieldings [298.15]; '
+                         'open-shell XDENS4C: temperature of the thermal average of the current')
+    ap.add_argument('--part', choices=('total', 'orbital', 'curie'),
+                    help='open-shell XDENS4C: the thermal average of the current [total], its '
+                         'temperature-independent part (orbital) or the part proportional to 1/T (curie)')
     ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
                     help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
     ap.add_argument('--nuclear-g', nargs='+', type=float, metavar='G',
@@ -2262,8 +2407,32 @@ def main():
     M = [A1[k] + p['distance'] * dhat[k] for k in range(3)]
     p['bond_midpoint'] = M
 
+    def set_field():
+        if 'field' in p:
+            return
+        field = args.field or (rec and rec.get('field_spec'))
+        if not field:
+            default = 'ring' if ring else '0 0 -1'
+            field = ask.ask('Magnetic field: three components, "ring" for the normal of the ring plane, or "X"', default, str).split()
+        p['field_spec'] = field
+        if len(field) == 1 and field[0].lower() == 'ring':
+            if not ring:
+                sys.exit('--field ring needs the ring atoms')
+            n = plane_normal(atoms, ring)
+            if n is None:
+                sys.exit('the ring atoms do not define a plane')
+            p['field'] = n
+            print('Field: normal of the ring plane (%.4f, %.4f, %.4f)' % tuple(n))
+        elif len(field) == 1 and field[0] == 'X':
+            p['field'] = 'X'
+        else:
+            if len(field) != 3:
+                sys.exit('--field needs three components, "ring" or "X"')
+            p['field'] = unit_field([float(x) for x in field])
+
     # the start of the integration: the ring, or a value
     ring = args.ring or (rec and rec.get('ring'))
+    origin_spec = args.origin or (rec and rec.get('origin_spec'))
     inn = None
     if args.inn:
         inn = ask.length(args.inn)
@@ -2283,10 +2452,77 @@ def main():
         dist, C = centroid_distance(atoms, ring, M)
         print('Ring: ' + ', '.join('%s%d' % (atoms[i - 1][0], i) for i in ring))
         print('Centroid (%.3f, %.3f, %.3f), %.4f %s from the plane' % (C[0], C[1], C[2], ask.show(dist), ask.unit))
-        if inn is None:
+        if inn is None and not origin_spec:
             inn = ask.ask('Start of the integration (%s), a little more than the centroid distance shows the vortex origin' % ask.unit,
                           round(ask.show(dist), 4), ask.length)
     p['ring'] = ring
+
+    # --origin: the plane is turned about the field direction through the
+    # bond midpoint, so that its inner edge is the field line through the
+    # origin. A plane perpendicular to the bond passes the centre of the
+    # ring only when the bond is symmetric with respect to it.
+    vortex_dir = None
+    if origin_spec:
+        if args.fixpoint or args.fixcoord or any(abs(a) > 0 for a in args.rotation):
+            sys.exit('--origin fixes the orientation of the plane: not with --fixpoint, --fixcoord or --rotation')
+        set_field()
+        if p['field'] == 'X':
+            sys.exit('--origin needs a field direction: three components or "ring", not "X"')
+        B = p['field']
+        kind = origin_spec[0].lower() if len(origin_spec) == 1 else 'point'
+        if kind in ('vortex', 'centroid'):
+            if not ring:
+                sys.exit('--origin %s needs the ring atoms (--ring)' % kind)
+            O = list(C)
+        elif len(origin_spec) == 3:
+            try:
+                O = [ask.to_bohr(float(x)) for x in origin_spec]
+            except ValueError:
+                sys.exit('--origin: "vortex", "centroid" or three coordinates')
+        else:
+            sys.exit('--origin: "vortex", "centroid" or three coordinates')
+        if kind == 'vortex':
+            radius = ask.length(args.origin_radius) if args.origin_radius else (rec and rec.get('origin_radius')) or 2.0
+            p['origin_radius'] = radius
+            vx, vortex_dir = find_vortex_origin(C, B, p, radius)
+            O = vx['origin']
+            p['vortex'] = vx
+            what = vx['type'] if vx['type'] != 'vortex' else '%s vortex' % vx['sense']
+            print('Vortex origin (%.4f, %.4f, %.4f): a %s, %.4f %s from the ring centroid'
+                  % (O[0], O[1], O[2], what, ask.show(vx['distance']), ask.unit))
+            print('  a start 0.1 bohr off would change the strength by about %.3f nA/T' % (0.25 * abs(vx['curl']) * 0.01))
+            if vx['distance'] > 0.5:
+                print('WARNING: the vortex found is %.2f bohr from the ring centroid; check that it is the centre of the ring'
+                      ' current and not a vortex at a bond or an atom (--origin-radius restricts the search)' % vx['distance'])
+            if vx['type'] != 'vortex':
+                print('WARNING: the zero found is a %s, not the centre of a vortex; check the current density'
+                      ' (gimic-prepare --mode 3d) or give the origin as coordinates' % vx['type'])
+        w = vec(O, M)
+        along = dot(w, B)
+        w = [w[k] - along * B[k] for k in range(3)]       # from the field line through the origin to the bond midpoint
+        in0 = norm(w)
+        if in0 < 1e-6:
+            sys.exit('--origin: the origin lies on the field line through the bond midpoint')
+        w = unit(w)
+        t = cross(B, w)
+        if dot(t, dhat) < 0:
+            t = [-x for x in t]
+        turn = math.degrees(math.acos(max(-1.0, min(1.0, dot(t, dhat)))))
+        p['origin_spec'] = list(origin_spec)
+        p['origin_kind'] = {'vortex': 'vortex origin', 'centroid': 'ring centroid', 'point': 'given point'}[kind]
+        p['origin'] = O
+        p['origin_foot'] = [M[k] - in0 * w[k] for k in range(3)]      # on the field line through the origin, at the height of the bond midpoint
+        p['plane_normal'] = t
+        p['plane_turn'] = turn
+        print('The plane starts at the %s, %.4f %s from the bond, and is turned by %.2f degrees from the perpendicular to the bond'
+              % (p['origin_kind'], ask.show(in0), ask.unit, turn))
+        if turn > 45.0:
+            print('WARNING: the plane makes a small angle with the bond; check in grid.xyz what it crosses')
+        if inn is None:
+            inn = in0
+        elif abs(inn - in0) > 1e-6:
+            print('NOTE: --in %.4f: the plane does not start at the origin, which is %.4f %s from the bond'
+                  % (ask.show(inn), ask.show(in0), ask.unit))
     p['in'] = inn
 
     # the other extents
@@ -2338,29 +2574,13 @@ def main():
                       % (name, ask.show(end), ask.unit, name, ask.show(new_end), ask.unit, n, ask.show(p['slice']), ask.unit))
 
     # the field
-    field = args.field or (rec and rec.get('field_spec'))
-    if not field:
-        default = 'ring' if ring else '0 0 -1'
-        field = ask.ask('Magnetic field: three components, "ring" for the normal of the ring plane, or "X"', default, str).split()
-    p['field_spec'] = field
-    if len(field) == 1 and field[0].lower() == 'ring':
-        if not ring:
-            sys.exit('--field ring needs the ring atoms')
-        n = plane_normal(atoms, ring)
-        if n is None:
-            sys.exit('the ring atoms do not define a plane')
-        p['field'] = n
-        print('Field: normal of the ring plane (%.4f, %.4f, %.4f)' % tuple(n))
-    elif len(field) == 1 and field[0] == 'X':
-        p['field'] = 'X'
-    else:
-        if len(field) != 3:
-            sys.exit('--field needs three components, "ring" or "X"')
-        p['field'] = unit_field([float(x) for x in field])
+    set_field()
 
     # reference centre: the ring centroid, an atom, coordinates, or a point on the inner side
     B = p['field'] if p['field'] != 'X' else [0.0, 0.0, -1.0]
-    if args.fixcoord:
+    if origin_spec:
+        p['towards'] = p['origin_foot']
+    elif args.fixcoord:
         p['towards'] = [ask.to_bohr(x) for x in args.fixcoord]
     elif args.fixpoint:
         p['towards'] = list(atoms[args.fixpoint - 1][1:])
@@ -2384,7 +2604,7 @@ def main():
     crossed = []
     for i, (sym, x, y, z) in enumerate(atoms, 1):
         r = vec(M, [x, y, z])
-        off = dot(r, dhat)                 # distance from the plane
+        off = dot(r, p.get('plane_normal') or dhat)   # distance from the plane
         if abs(off) <= 0.6:
             along = p['in'] - dot(r, in_dir)   # from the start of the integration
             if -0.5 <= along <= p['in'] + p['out'] + 0.5:
@@ -2402,6 +2622,9 @@ def main():
         shutil.rmtree(dirname)
     os.makedirs(dirname)
     write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))     # the molecule for the ParaView script
+    if vortex_dir:
+        shutil.move(vortex_dir, os.path.join(dirname, 'vortex'))
+        print('The vortex origin search is in %s/vortex' % dirname)
 
     # input, dry run
     write_input(p, dirname)
