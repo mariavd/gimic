@@ -32,7 +32,9 @@ install(PROGRAMS
     ${CMAKE_CURRENT_BINARY_DIR}/vti2csv
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/pyscf2gimic.py
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens4c.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens4c_open.py
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens2c.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdens2c_open.py
     ${CMAKE_CURRENT_SOURCE_DIR}/pyscf2gimic/xdensff.py
     ${CMAKE_CURRENT_SOURCE_DIR}/g092gimic/Gaussian2gimic.py
     DESTINATION bin
