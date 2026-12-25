@@ -32,6 +32,13 @@ molecule (directory 3D: jvec.vti and the molecule as mol-bohr.cml, both in
 bohr, for ParaView). It needs no bond: the options are --field, --margin and
 --spacing.
 
+--mode stagnation traces the stagnation graph (directory stagnation:
+stagnation.txt with the lines, the stagnation points and the current
+strengths, stagnation.vtp, stagnation_points.vtp and mol-bohr.cml for
+ParaView). The options are --field, --ring or --fixcoord (centre of the
+searched region), --radius, --height, --planes, --direction and
+--no-strengths.
+
 --mode shielding computes the shielding constants of the chosen nuclei
 (--nuclei, default all) and the magnetizability on a numgrid grid, and writes
 the shielding densities as one .vtu file per nucleus for ParaView (directory
@@ -1439,6 +1446,209 @@ def main_3d(args, ask, atoms, rec):
         print('and bohr^2. The current diverges as 1/r^2 at the nucleus: set the colour range by hand.')
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
 
+# -------------------------------------------------------------- stagnation graph
+
+INPUT_STAGNATION = """# GIMIC input written by gimic-prepare {version} on {date}
+# stagnation graph: the lines on which the current density is parallel to
+# the field, the stagnation points on them and the current strengths
+
+calc=stagnation
+title="stagnation graph"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell={openshell}
+magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]
+
+Stagnation {{
+{keywords}}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+"""
+
+# green = diatropic, red = paratropic, blue = saddle
+PARAVIEW_STAGNATION = """# ParaView script written by gimic-prepare: paraview --script={name}
+# The stagnation graph (bohr). Lines coloured by their type in the plane
+# normal to the field: paratropic red, diatropic green, saddle blue,
+# undefined (line across the field) black. The spheres are the stagnation
+# points, where the current density vanishes.
+import os
+from paraview.simple import *
+
+here = os.path.dirname(os.path.abspath(__file__))
+view = GetActiveViewOrCreate('RenderView')
+
+lines = XMLPolyDataReader(registrationName='stagnation lines', FileName=[os.path.join(here, 'stagnation.vtp')])
+tubes = Tube(registrationName='lines as tubes', Input=lines)
+tubes.Radius = 0.03
+rep = Show(tubes, view)
+ColorBy(rep, ('POINTS', 'kind'))
+lut = GetColorTransferFunction('kind')
+lut.InterpretValuesAsCategories = 1
+lut.Annotations = ['0', 'paratropic', '1', 'diatropic', '2', 'saddle', '3', 'undefined']
+lut.IndexedColors = [0.839, 0.153, 0.157, 0.173, 0.627, 0.173, 0.122, 0.467, 0.706, 0.067, 0.067, 0.067]
+rep.SetScalarBarVisibility(view, True)
+
+pts = os.path.join(here, 'stagnation_points.vtp')
+if os.path.exists(pts):
+    points = XMLPolyDataReader(registrationName='stagnation points', FileName=[pts])
+    prep = Show(points, view)
+    prep.SetRepresentationType('Point Gaussian')
+    prep.GaussianRadius = 0.06
+    ColorBy(prep, None)
+    prep.DiffuseColor = [0.0, 0.0, 0.0]
+    prep.AmbientColor = [0.0, 0.0, 0.0]
+
+mol = os.path.join(here, 'mol-bohr.cml')
+if os.path.exists(mol):
+    molecule = CMLMoleculeReader(registrationName='molecule', FileName=mol)
+    Show(molecule, view)
+
+view.ResetCamera()
+Render()
+"""
+
+
+def main_stagnation(args, ask, atoms, rec):
+    """the stagnation graph of the current density (calc=stagnation)"""
+    natoms = len(atoms)
+    p = {'mode': 'stagnation', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+    if args.tropicity:
+        sys.exit('--tropicity does not go with --mode stagnation')
+    if four_c_setting(args, rec, quiet=True):
+        sys.exit('--mode stagnation has not been tested with four-component densities (XDENS4C)')
+    B = choose_field(args, ask, atoms, rec, p)
+    p['field'] = B
+
+    # the centre of the region: the ring, a point, or GIMIC's default
+    keywords = []
+    ring = p.get('ring')
+    if args.fixcoord:
+        p['centre_coord'] = [ask.to_bohr(x) for x in args.fixcoord]
+    elif rec and rec.get('centre_coord') and not args.ring:
+        p['centre_coord'] = rec['centre_coord']
+    if p.get('centre_coord'):
+        keywords.append('    centre_coord=[%.6f, %.6f, %.6f]' % tuple(p['centre_coord']))
+        print('Centre of the region: (%.4f, %.4f, %.4f) bohr' % tuple(p['centre_coord']))
+    elif ring:
+        for i in ring:
+            if not 1 <= i <= natoms:
+                sys.exit('--ring: atom index between 1 and %d' % natoms)
+        keywords.append('    centre=[%s]' % ', '.join('%d' % i for i in ring))
+        print('Centre of the region: the centroid of atoms %s' % ' '.join('%d' % i for i in ring))
+    else:
+        print('Centre of the region: the centroid of the atoms other than hydrogen (--ring or --fixcoord sets another)')
+
+    def positive(text):
+        x = ask.length(text)
+        if x <= 0:
+            raise ValueError('must be positive')
+        return x
+    try:
+        # the radius is left to GIMIC (the atoms plus 3.5 bohr) unless given
+        if args.radius:
+            p['radius'] = positive(args.radius)
+        elif rec and rec.get('radius'):
+            p['radius'] = rec['radius']
+        if args.height:
+            p['height'] = positive(args.height)
+        elif rec and rec.get('height'):
+            p['height'] = rec['height']
+        else:
+            p['height'] = ask.ask('Half height of the region along the field (%s)' % ask.unit, round(ask.show(6.0), 4), positive)
+        if args.planes:
+            p['planes'] = [ask.length(x) for x in args.planes]
+        elif rec and rec.get('planes'):
+            p['planes'] = rec['planes']
+    except ValueError as e:
+        sys.exit('--radius, --height, --planes: %s' % e)
+    if p.get('radius'):
+        keywords.append('    radius=%.4f' % p['radius'])
+    keywords.append('    height=%.4f' % p['height'])
+    if p.get('planes'):
+        if max(abs(x) for x in p['planes']) > p['height']:
+            sys.exit('--planes: a plane lies outside the height of the region')
+        keywords.append('    planes=[%s]' % ', '.join('%.4f' % x for x in p['planes']))
+    p['strengths'] = not args.no_strengths and not (rec and rec.get('strengths') is False and not args.direction)
+    if not p['strengths']:
+        keywords.append('    strengths=off')
+    if args.direction:
+        p['direction'] = [float(x) for x in args.direction]
+    elif rec and rec.get('direction'):
+        p['direction'] = rec['direction']
+    if p.get('direction') and p['strengths']:
+        keywords.append('    direction=[%.6f, %.6f, %.6f]' % tuple(p['direction']))
+
+    dirname = 'stagnation' + (('_' + args.suffix) if args.suffix else '')
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+    text = INPUT_STAGNATION.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                                   openshell='true' if p['openshell'] else 'false',
+                                   bx=B[0], by=B[1], bz=B[2], keywords='\n'.join(keywords) + '\n')
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+    script = os.path.join(dirname, 'paraview_stagnation.py')
+    with open(script, 'w') as f:
+        f.write(PARAVIEW_STAGNATION.format(name=script))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    for l in full.splitlines():
+        if re.search(r'Centre \(bohr\)|Field direction|Region  |Seed planes|WARN|ERROR', l):
+            print('  ' + l.strip())
+
+    p['dirname'] = dirname
+    p['angstrom'] = args.angstrom
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    if args.dry_run:
+        print('Input and settings.json written; not running (--dry-run)')
+        return
+    if not run_gimic(args, ask, p, dirname, result='grep -E "^strength|index count" stagnation.txt gimic.out'):
+        return
+    out = os.path.join(dirname, 'stagnation.txt')
+    if not os.path.exists(out):
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC wrote no stagnation.txt: see %s/gimic.out' % dirname)
+    with open(os.path.join(dirname, 'gimic.out')) as f:
+        for l in f:
+            if re.search(r'^\s*\d+ lines|index count|stagnation points', l):
+                print('  ' + l.strip())
+    with open(out) as f:
+        rows = f.readlines()
+    for k, l in enumerate(rows):
+        if l.startswith('strength'):
+            # the comment lines above the first row explain the columns
+            first = k
+            while first > 0 and rows[first - 1].startswith('#'):
+                first -= 1
+            sys.stdout.write(''.join(rows[first:k]))
+            sys.stdout.write(''.join(r for r in rows[k:] if r.startswith('strength')))
+            break
+    print('written %s/stagnation.txt, stagnation.vtp, stagnation_points.vtp and mol-bohr.cml (all in bohr)' % dirname)
+    print('ParaView: paraview --script=%s (paratropic red, diatropic green, saddle blue)' % script)
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
 # -------------------------------------------------------------- shielding densities
 
 INPUT_SHIELDING = """# GIMIC input written by gimic-prepare {version} on {date}
@@ -2199,9 +2409,10 @@ def main_shielding(args, ask, rec):
 
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'shielding'], default=None,
+    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'stagnation', 'shielding'], default=None,
                     help='slices along the width (current), the height (vertical), both (squares), or no slices (integral); '
-                         '3d: the current density in a box around the molecule (jvec.vti for ParaView)')
+                         '3d: the current density in a box around the molecule (jvec.vti for ParaView); '
+                         'stagnation: the stagnation graph and the current strengths of its lines')
     ap.add_argument('--bond', nargs=2, type=int, metavar=('A1', 'A2'), help='the two atoms of the bond (1-based)')
     ap.add_argument('--ring', nargs='+', type=int, metavar='ATOM',
                     help='atoms whose centroid is the start of the integration and the reference centre')
@@ -2223,6 +2434,13 @@ def parse_args():
     ap.add_argument('--margin', nargs='+', type=str, metavar='X',
                     help='3d: space between the outermost atoms and the faces of the box, one value or three (x y z) '
                          '[8, and 4 along the field when it is along x, y or z]')
+    ap.add_argument('--radius', type=str, metavar='X', help='stagnation: radius of the searched cylinder around the centre [the atoms plus 3.5 bohr]')
+    ap.add_argument('--height', type=str, metavar='X', help='stagnation: half height of the cylinder along the field [6 bohr]')
+    ap.add_argument('--planes', nargs='+', type=str, metavar='X',
+                    help='stagnation: heights of the seed planes normal to the field, relative to the centre [nine planes]')
+    ap.add_argument('--no-strengths', action='store_true', help='stagnation: do not integrate the current strengths of the lines')
+    ap.add_argument('--direction', nargs=3, type=float, metavar='D',
+                    help='stagnation: direction of the surface from an open stagnation line to the edge of the region [away from the centre]')
     ap.add_argument('--fixpoint', type=int, metavar='ATOM', help='use this atom as reference centre instead of the ring centroid')
     ap.add_argument('--fixcoord', nargs=3, type=float, metavar='C', help='reference centre as coordinates (bohr, or Angstrom with --angstrom)')
     ap.add_argument('--rotation', nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar='DEG', help='rotate the plane (Euler angles, degrees)')
@@ -2351,6 +2569,8 @@ def main():
 
     mode = args.mode or (rec and rec['mode']) or 'current'
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
+    if nuc_wanted and mode == 'stagnation':
+        sys.exit('--nucleus does not go with --mode stagnation (the field of a nuclear moment has no single direction)')
     if nuc_wanted and mode != '3d':
         sys.exit('--nucleus goes with --mode 3d and --mode shielding only')
     four_c = four_c_setting(args, rec, quiet=(mode == '3d'))
@@ -2367,6 +2587,8 @@ def main():
     mode = args.mode or (rec and rec['mode']) or 'current'
     if mode == '3d':
         return main_3d(args, ask, atoms, rec)
+    if mode == 'stagnation':
+        return main_stagnation(args, ask, atoms, rec)
     p = {'mode': mode, 'openshell': args.openshell or bool(rec and rec.get('openshell')),
          'tropicity': args.tropicity or bool(rec and rec.get('tropicity')),
          'four_component': four_c}

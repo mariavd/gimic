@@ -10,7 +10,8 @@ runs GIMIC or submits the job, and plots the result. Current profiles (the
 current through an integration plane resolved into thin slices) are its
 default; ``--mode integral`` integrates over the plane without slices, and
 ``--mode 3d`` computes the current density in a box around the molecule (see
-the section on the current density in 3D below), and ``--mode shielding``
+the section on the current density in 3D below), ``--mode stagnation`` traces
+the stagnation graph, and ``--mode shielding``
 the nuclear magnetic shieldings and the magnetizability with their spatial
 contributions (see the section on shielding densities below). GIMIC computes all slices of a profile in
 one run (keyword ``slice_thickness``, see the grids section), in parallel with
@@ -365,6 +366,34 @@ group, the *Scaling Factor* value.
 
 The ParaView script of a profile made in the same working directory lays
 the plane and the profile over this current density (see above).
+
+The stagnation graph
+--------------------
+
+``gimic-prepare --mode stagnation`` runs ``calc=stagnation`` (see
+:doc:`stagnation`) in the directory ``stagnation``::
+
+   gimic-prepare --mode stagnation
+   gimic-prepare --mode stagnation --field ring --ring 1 2 3 4 5 --threads 8 --yes
+   gimic-prepare --mode stagnation --field 0 0 1 --height 8 --slurm --time 1 --submit
+   gimic-prepare --rerun stagnation/settings.json --radius 12 --suffix wide
+
+It needs no bond. ``--field`` is the magnetic field as in ``--mode 3d``.
+The searched region is a cylinder along the field: ``--ring`` (the centroid
+of these atoms) or ``--fixcoord`` sets its centre, by default the centroid
+of the atoms other than hydrogen; ``--radius`` its radius, by default all
+atoms plus 3.5 bohr; ``--height`` its half height, 6 bohr by default;
+``--planes`` the heights of the seed planes normal to the field.
+``--no-strengths`` skips the current strengths of the true stagnation
+lines, and ``--direction`` sets the direction of the surface through which
+the strength of an open line is integrated.
+
+The script prints the number of lines, the result of the index count and
+the table of current strengths. The directory holds ``stagnation.txt``,
+``stagnation.vtp``, ``stagnation_points.vtp`` and ``mol-bohr.cml``, all in
+bohr, and ``paraview_stagnation.py``, which opens them in ParaView with the
+lines as tubes coloured by type: paratropic red, diatropic green, saddle
+blue (``paraview --script=stagnation/paraview_stagnation.py``).
 
 Shielding densities and magnetizability
 ---------------------------------------

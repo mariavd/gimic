@@ -108,6 +108,13 @@ module stagnation_module
         logical :: vertical = .false., true_line = .false., closed = .false.
         integer(I4) :: nzero = 0
         type(zero_t), dimension(:), allocatable :: zero
+        ! current strength: 0 none, 1 through the closed line, 2 through the
+        ! surface from an open line outwards; net, positive and negative
+        ! part, the same on the opposite side of an open line, the normal of
+        ! a loop or the direction of the surface of an open line
+        integer(I4) :: strength = 0
+        real(DP), dimension(3) :: flux = 0.d0, flux_opposite = 0.d0
+        real(DP), dimension(3) :: fdir = 0.d0
     end type
 
     type plane_t
@@ -123,7 +130,8 @@ module stagnation_module
         real(DP), dimension(3,3) :: e
         real(DP) :: radius, zmax, step, rho_min, rho_trace, unit
         real(DP), dimension(:), allocatable :: planes
-        logical :: vertical
+        logical :: vertical, strengths, has_direction
+        real(DP), dimension(3) :: direction
         integer(I8) :: neval = 0
         ! the lines found so far
         integer(I4) :: nlines = 0
@@ -171,12 +179,18 @@ contains
             call analyse_line(sg, sg%lines(l))
             call true_zeros(sg, mol, xdens, sg%lines(l))
         end do
+        if (sg%strengths) then
+            do l=1,sg%nlines
+                call line_strength(sg, mol, xdens, sg%lines(l))
+            end do
+        end if
         do i=1,size(planes)
             call census(sg, mol, xdens, planes(i))
         end do
         call report(sg, planes)
         call write_lines_vtp(sg, 'stagnation.vtp')
         call write_points_vtp(sg, 'stagnation_points.vtp')
+        call write_cml(mol, 'mol-bohr.cml')
         call del_jtensor(sg%jt)
         deallocate(planes)
     end subroutine
@@ -253,6 +267,19 @@ contains
         call getkw(input, 'Stagnation.step', sg%step)
         call getkw(input, 'Stagnation.rho_min', sg%rho_min)
         call getkw(input, 'Stagnation.across_field', sg%vertical)
+        sg%strengths=.true.
+        call getkw(input, 'Stagnation.strengths', sg%strengths)
+        sg%has_direction=keyword_is_set(input, 'Stagnation.direction')
+        if (sg%has_direction) then
+            call getkw(input, 'Stagnation.direction', sg%direction)
+            ! the part normal to the field
+            sg%direction=sg%direction-dot_product(sg%direction, b)*b
+            if (norm(sg%direction) < 1.d-6) then
+                call msg_error('Stagnation.direction must not be along the field')
+                stop 1
+            end if
+            sg%direction=sg%direction/norm(sg%direction)
+        end if
         if (sg%radius <= 0.d0) then
             ! all atoms, and 3.5 bohr around them
             do i=1,get_natoms(mol)
@@ -1114,6 +1141,174 @@ contains
 
 ! ------------------------------------------------------------------- output
 
+! ------------------------------------------------------- current strengths
+
+    ! The current that circulates around a true stagnation line is the flux
+    ! of the current density through a surface that ends on the line. For a
+    ! closed line this is the surface spanned by the line (a fan from its
+    ! centroid). For an open line that leaves the region at both ends it is
+    ! the surface swept by moving the line normal to the field, away from
+    ! the centre of the region, until the density has died off; the surface
+    ! on the opposite side is integrated as well, and the two add up to
+    ! zero as far as the current is conserved. The sign for an open line is
+    ! that of GIMIC's integration planes: positive for a diatropic current
+    ! around the line.
+    subroutine line_strength(sg, mol, xdens, ln)
+        type(stag_t) :: sg
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        type(line_t) :: ln
+
+        ! width of a panel of the quadrature (bohr), its nodes and weights,
+        ! how far an open line is continued beyond the region
+        real(DP), parameter :: PANEL = 0.15d0, BEYOND = 4.d0
+        real(DP), dimension(3), parameter :: GX = (/0.1127016653792583d0, &
+            0.5d0, 0.8872983346207417d0/), GW = (/5.d0/18.d0, 4.d0/9.d0, &
+            5.d0/18.d0/)
+        real(DP), dimension(:,:), allocatable :: q, r, w, f
+        real(DP), dimension(:), allocatable :: rho
+        real(DP), dimension(3) :: c, d, a, seg, mid, perp, b, area
+        real(DP) :: far, tmax, qd, q2, t, val, piece, sgn
+        integer(I4) :: nq, i, j, k, m, np, n, side, g
+
+        ln%strength=0
+        if (.not.ln%true_line .or. ln%n < 3) return
+        b=sg%e(3,:)
+        if (ln%closed) then
+            ! the points once round
+            nq=ln%n
+            if (norm(ln%p(ln%n)%r-ln%p(1)%r) > SAME) nq=nq+1
+            allocate(q(3,nq))
+            do i=1,ln%n
+                q(:,i)=ln%p(i)%r
+            end do
+            q(:,nq)=q(:,1)
+            c=sum(q(:,1:nq-1), 2)/real(nq-1,DP)
+            n=0
+            do i=1,nq-1
+                mid=0.5d0*(q(:,i)+q(:,i+1))
+                n=n+3*(int(norm(mid-c)/PANEL)+1)
+            end do
+            allocate(r(3,n), w(3,n), f(3,n), rho(n))
+            n=0
+            do i=1,nq-1
+                mid=0.5d0*(q(:,i)+q(:,i+1))
+                seg=q(:,i+1)-q(:,i)
+                np=int(norm(mid-c)/PANEL)+1
+                area=cross(mid-c, seg)
+                do j=1,np
+                    do k=1,3
+                        t=(real(j-1,DP)+GX(k))/real(np,DP)
+                        n=n+1
+                        r(:,n)=c+t*(mid-c)
+                        w(:,n)=area*t*GW(k)/real(np,DP)
+                    end do
+                end do
+            end do
+            call jfield(sg, mol, xdens, r, f, rho)
+            ln%flux=0.d0
+            do m=1,n
+                val=dot_product(matmul(transpose(sg%e), f(:,m)), w(:,m))
+                ln%flux(1)=ln%flux(1)+val
+                if (val > 0.d0) ln%flux(2)=ln%flux(2)+val
+                if (val < 0.d0) ln%flux(3)=ln%flux(3)+val
+            end do
+            ! the normal that makes the net flux positive
+            area=0.d0
+            do i=1,nq-1
+                area=area+0.5d0*cross(q(:,i)-c, q(:,i+1)-c)
+            end do
+            if (ln%flux(1) < 0.d0) then
+                area=-area
+                ln%flux=(/-ln%flux(1), -ln%flux(3), -ln%flux(2)/)
+            end if
+            ln%fdir=area/max(norm(area), 1.d-12)
+            ln%strength=1
+            deallocate(q, r, w, f, rho)
+            return
+        end if
+
+        if (any(ln%ends /= END_LEFT)) return
+        ! the line, continued straight at both ends
+        nq=ln%n+2
+        allocate(q(3,nq))
+        do i=1,ln%n
+            q(:,i+1)=ln%p(i)%r
+        end do
+        a=q(:,2)-q(:,3)
+        q(:,1)=q(:,2)+BEYOND*a/norm(a)
+        a=q(:,nq-1)-q(:,nq-2)
+        q(:,nq)=q(:,nq-1)+BEYOND*a/norm(a)
+        sgn=sign(1.d0, dot_product(q(:,nq)-q(:,1), b))
+        ! the direction of the surface
+        if (sg%has_direction) then
+            d=sg%direction
+        else
+            c=sum(q(:,2:nq-1), 2)/real(nq-2,DP)-sg%centre
+            d=c-dot_product(c, b)*b
+            if (norm(d) < 0.05d0) then
+                d=sg%e(1,:)
+            else
+                d=d/norm(d)
+            end if
+        end if
+        far=sg%radius+BEYOND
+        do side=1,2
+            if (side == 2) d=-d
+            ! the continuations are cut into pieces as long as the others
+            piece=DS_MAX
+            n=0
+            do i=1,nq-1
+                m=int(norm(q(:,i+1)-q(:,i))/piece)+1
+                n=n+m*3*(int(2.d0*far/PANEL)+1)
+            end do
+            allocate(r(3,n), w(3,n), f(3,n), rho(n))
+            n=0
+            do i=1,nq-1
+                m=int(norm(q(:,i+1)-q(:,i))/piece)+1
+                seg=(q(:,i+1)-q(:,i))/real(m,DP)
+                do np=1,m
+                    mid=q(:,i)+(real(np,DP)-0.5d0)*seg
+                    ! where the surface leaves the cylinder of radius far
+                    perp=mid-sg%centre
+                    perp=perp-dot_product(perp, b)*b
+                    qd=dot_product(perp, d)
+                    q2=dot_product(perp, perp)
+                    if (q2 >= far**2) cycle
+                    tmax=-qd+sqrt(qd**2+far**2-q2)
+                    area=sgn*cross(seg, d)
+                    k=int(tmax/PANEL)+1
+                    do j=1,k
+                        do g=1,3
+                            t=tmax*(real(j-1,DP)+GX(g))/real(k,DP)
+                            n=n+1
+                            r(:,n)=mid+t*d
+                            w(:,n)=area*tmax*GW(g)/real(k,DP)
+                        end do
+                    end do
+                end do
+            end do
+            call jfield(sg, mol, xdens, r(:,1:n), f(:,1:n), rho(1:n))
+            a=0.d0
+            do m=1,n
+                val=dot_product(matmul(transpose(sg%e), f(:,m)), w(:,m))
+                a(1)=a(1)+val
+                if (val > 0.d0) a(2)=a(2)+val
+                if (val < 0.d0) a(3)=a(3)+val
+            end do
+            if (side == 1) then
+                ln%flux=a
+                ln%fdir=d
+            else
+                ! with the normal turned as well, the same current
+                ln%flux_opposite=a
+            end if
+            deallocate(r, w, f, rho)
+        end do
+        ln%strength=2
+        deallocate(q)
+    end subroutine
+
     function kind_name(kind) result(name)
         integer(I4), intent(in) :: kind
         character(10) :: name
@@ -1226,6 +1421,33 @@ contains
                     '                                   ', ln%vertical))
             end associate
         end do
+        if (sg%strengths) then
+            write(fd, *)
+            write(fd, '(a)') '# Current strengths (' // trim(current_unit) // &
+                '): the flux of the current density through a surface that &
+                &ends on a true stagnation line.'
+            write(fd, '(a)') '# loop: through the closed line, normal as given. &
+                &open: through the surface from the line in the direction given,'
+            write(fd, '(a)') '# positive for a diatropic current around the &
+                &line; "opposite" is the same current seen through the surface &
+                &on the other side, and'
+            write(fd, '(a)') '# "leak" their difference, which vanishes for a &
+                &conserved current.'
+            write(fd, '(a)') '#        line  kind       net  positive  negative   &
+                &direction or normal           opposite      leak'
+            do l=1,sg%nlines
+                associate (ln => sg%lines(l))
+                    if (ln%strength == 1) then
+                        write(fd, '(a,i4,2x,a,3f10.4,3x,3f8.4)') 'strength ', l, &
+                            'loop', ln%flux, ln%fdir
+                    else if (ln%strength == 2) then
+                        write(fd, '(a,i4,2x,a,3f10.4,3x,3f8.4,2f10.4)') &
+                            'strength ', l, 'open', ln%flux, ln%fdir, &
+                            ln%flux_opposite(1), ln%flux(1)-ln%flux_opposite(1)
+                    end if
+                end associate
+            end do
+        end if
         write(fd, *)
         write(fd, '(a)') '# True stagnation points on the lines that are not &
             &true stagnation lines:'
@@ -1263,7 +1485,7 @@ contains
                 &typically where lines meet.')
         end if
         call msg_out('Written to stagnation.txt, stagnation.vtp and &
-            &stagnation_points.vtp')
+            &stagnation_points.vtp; the molecule to mol-bohr.cml (bohr)')
         call nl
     end subroutine
 
@@ -1411,6 +1633,90 @@ contains
         write(fd, '(a)') '</VTKFile>'
         call closefd(fd)
     end subroutine
+
+    ! The molecule in CML with the coordinates in bohr, the unit of the vtp
+    ! files, for the CML reader of ParaView (as gimic-prepare writes it for
+    ! the other calculations). Bonds: atoms closer than 1.25 times the sum of
+    ! their covalent radii, all written as single bonds.
+    subroutine write_cml(mol, fname)
+        type(molecule_t) :: mol
+        character(*), intent(in) :: fname
+
+        type(atom_t), pointer :: atom
+        real(DP), dimension(:,:), allocatable :: xyz
+        real(DP), dimension(:), allocatable :: rad
+        character(2), dimension(:), allocatable :: sym
+        character(2) :: s
+        character(16), dimension(3) :: num
+        integer(I4) :: fd, i, j, n, c
+
+        n=get_natoms(mol)
+        allocate(xyz(3,n), rad(n), sym(n))
+        do i=1,n
+            call get_atom(mol, i, atom)
+            call get_coord(atom, xyz(:,i))
+            call get_symbol(atom, s)
+            s=adjustl(s)
+            c=iachar(s(1:1))
+            if (c >= iachar('a') .and. c <= iachar('z')) s(1:1)=achar(c-32)
+            c=iachar(s(2:2))
+            if (c >= iachar('A') .and. c <= iachar('Z')) s(2:2)=achar(c+32)
+            sym(i)=s
+            rad(i)=covalent_radius(s)
+        end do
+        call getfd(fd)
+        open(fd, file=trim(fname), status='unknown')
+        write(fd, '(a)') '<?xml version="1.0"?>'
+        write(fd, '(a)') '<molecule xmlns="http://www.xml-cml.org/schema">'
+        write(fd, '(a)') ' <atomArray>'
+        do i=1,n
+            do j=1,3
+                write(num(j), '(f16.8)') xyz(j,i)
+            end do
+            write(fd, '(a,i0,9a)') '  <atom id="a', i, '" elementType="', &
+                trim(sym(i)), '" x3="', trim(adjustl(num(1))), '" y3="', &
+                trim(adjustl(num(2))), '" z3="', trim(adjustl(num(3))), '"/>'
+        end do
+        write(fd, '(a)') ' </atomArray>'
+        write(fd, '(a)') ' <bondArray>'
+        do i=1,n
+            do j=i+1,n
+                if (norm(xyz(:,i)-xyz(:,j)) < 1.25d0*(rad(i)+rad(j))) &
+                    write(fd, '(a,i0,a,i0,a)') '  <bond atomRefs2="a', i, ' a', &
+                    j, '" order="1"/>'
+            end do
+        end do
+        write(fd, '(a)') ' </bondArray>'
+        write(fd, '(a)') '</molecule>'
+        call closefd(fd)
+        deallocate(xyz, rad, sym)
+    end subroutine
+
+    ! covalent radius in bohr (Cordero et al. 2008, rounded); 1.5 A for the
+    ! elements not listed
+    function covalent_radius(s) result(r)
+        character(2), intent(in) :: s
+        real(DP) :: r
+
+        character(2), dimension(36), parameter :: el = (/ &
+            'H ', 'He', 'Li', 'Be', 'B ', 'C ', 'N ', 'O ', 'F ', 'Ne', &
+            'Na', 'Mg', 'Al', 'Si', 'P ', 'S ', 'Cl', 'Ar', 'K ', 'Ca', &
+            'Sc', 'Ti', 'V ', 'Cr', 'Mn', 'Fe', 'Co', 'Ni', 'Cu', 'Zn', &
+            'Ga', 'Ge', 'As', 'Se', 'Br', 'Kr'/)
+        real(DP), dimension(36), parameter :: ang = (/ &
+            0.31d0, 0.28d0, 1.28d0, 0.96d0, 0.84d0, 0.76d0, 0.71d0, 0.66d0, &
+            0.57d0, 0.58d0, 1.66d0, 1.41d0, 1.21d0, 1.11d0, 1.07d0, 1.05d0, &
+            1.02d0, 1.06d0, 2.03d0, 1.76d0, 1.70d0, 1.60d0, 1.53d0, 1.39d0, &
+            1.39d0, 1.32d0, 1.26d0, 1.24d0, 1.32d0, 1.22d0, 1.22d0, 1.20d0, &
+            1.19d0, 1.20d0, 1.20d0, 1.16d0/)
+        integer(I4) :: i
+
+        r=1.5d0
+        do i=1,size(el)
+            if (el(i) == s) r=ang(i)
+        end do
+        r=r/0.52917721d0
+    end function
 
     function divergence(sg, g) result(div)
         type(stag_t), intent(in) :: sg

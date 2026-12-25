@@ -76,6 +76,51 @@ Zeros in the far tail of the density, where the current is noise of the most
 diffuse basis functions, are not traced (``rho_min``); their index is taken
 out of the check.
 
+Current strengths
+-----------------
+
+The current that circulates around a stagnation line is the flux of the
+current density through a surface that ends on the line. Such a surface is
+an integration plane whose edge follows the vortex, also where the line is
+tilted or curved. The flux is computed for every true stagnation line that
+is closed or that runs through the whole region:
+
+* *Closed line.* The surface spanned by the line (a fan from its centroid).
+  The flux is the current that threads the loop; the normal is chosen so
+  that the net flux is positive, and is printed.
+* *Open line.* The surface swept by moving the line normal to the field,
+  away from the centre of the region (or along ``direction``), until the
+  density has died off. The sign is that of the integration planes of
+  GIMIC: positive for a diatropic current around the line. For the line on
+  the sixfold axis of benzene this is the ring-current strength, 11.8 nA/T
+  with the test density, as from an integration plane that starts at the
+  ring centre. The surface on the opposite side of the line is integrated
+  as well. Both carry the same current if the current is conserved, and
+  their difference is printed as the leak.
+
+The positive and negative parts are given beside the net flux. A line that
+passes through a nucleus, as the vortex line of an atom does, has the
+current around that atom in its strength.
+
+A flux needs a closed circuit of the graph: a loop, or an open line closed
+at infinity. The weight of a single edge between two branch points is a line
+integral of the induced magnetic field and is not available from the
+current density alone.
+
+The leak measures the basis set. For LiH with the field perpendicular to
+the bond (B3LYP), the flux through the closed line at Li is 5.3 nA/T in
+aug-cc-pVTZ and 4.7 nA/T in uncontracted aug-cc-pVQZ, where the leak falls
+from 1.0 to 0.03 nA/T; the line at H gives 4.0 nA/T in both. The line
+integrals of the induced field give 4.6 and 3.8 nA/T [Berger2022]_.
+
+Running it
+----------
+
+The shortest way is ``gimic-prepare --mode stagnation`` (see
+:doc:`scripts`), which writes the input below, runs it and prints the
+current strengths. By hand, an input needs ``calc=stagnation``, the field
+as ``magnet`` and, if the defaults do not fit, a ``Stagnation`` section.
+
 Keywords
 --------
 
@@ -104,6 +149,14 @@ Keywords
 ``across_field``
     Seed also in planes that contain the field. Default: on.
 
+``strengths``
+    Compute the current strengths. Default: on.
+
+``direction=[x, y, z]``
+    Direction of the surfaces of the open lines; its part normal to the
+    field is used. Default: away from the centre of the region, and
+    :math:`\mathbf{e}_1` for a line through the centre.
+
 Output
 ------
 
@@ -111,7 +164,10 @@ Output
     The frame, the index count of every seed plane, one row per line (number
     of points, length, how its two ends terminated, its extent along the
     field, the largest :math:`|J_\parallel|` on it, whether it is a true
-    stagnation line, and how many of its points are of each type), and the
+    stagnation line, and how many of its points are of each type), the
+    current strengths (net, positive and negative part, the normal of a loop
+    or the direction of the surface of an open line, and for an open line
+    the flux on the opposite side and the leak), and the
     isolated stagnation points with the eigenvalues of the Jacobian.
     Positions are relative to the centre, along :math:`\mathbf{e}_1`,
     :math:`\mathbf{e}_2` and the field.
@@ -127,6 +183,10 @@ Output
 
 ``stagnation_points.vtp``
     The isolated stagnation points with their ``rank`` and ``signature``.
+
+``mol-bohr.cml``
+    The molecule in CML format with the coordinates in bohr, the unit of the
+    two vtp files, for ParaView.
 
 Things to know
 --------------
@@ -150,6 +210,9 @@ Things to know
   same lines, at positions that differ by 0.1 to 0.15 bohr where they were
   measured.
 * Only uniform fields: with ``nucleus`` the calculation stops.
+
+.. [Berger2022] R. J. F. Berger and M. Dimitrova, Phys. Chem. Chem. Phys. 24
+   (2022) 23089-23095, doi:10.1039/d2cp02262a.
 
 .. [Monaco2019] G. Monaco and R. Zanasi, Magnetically Induced Current Density
    Spatial Domains, J. Phys. Chem. A 123 (2019) 1558-1569,

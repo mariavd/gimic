@@ -148,6 +148,35 @@ for n in ('jvec_dia.vti', 'jvec_para.vti', 'jvec_undef.vti', 'tropicity.vti'):
     if not os.path.exists(os.path.join(a.work_dir, '3D_tropicity', n)):
         sys.exit('gimic-prepare --mode 3d --tropicity: %s was not written' % n)
 
+# --mode stagnation: the stagnation graph with the current strengths; the
+# axis of benzene carries the ring current (11.8 nA/T)
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'stagnation', '--field', '0', '0', '1',
+       '--radius', '4.2', '--height', '3.2', '--planes', '0', '1.5', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode stagnation failed')
+ds = os.path.join(a.work_dir, 'stagnation')
+for n in ('gimic.inp', 'gimic.out', 'stagnation.txt', 'stagnation.vtp', 'stagnation_points.vtp', 'mol-bohr.cml',
+          'settings.json', 'paraview_stagnation.py'):
+    if not os.path.exists(os.path.join(ds, n)):
+        sys.exit('missing %s' % os.path.join(ds, n))
+compile(open(os.path.join(ds, 'paraview_stagnation.py')).read(), 'paraview_stagnation.py', 'exec')
+with open(os.path.join(ds, 'settings.json')) as f:
+    recs = json.load(f)
+if recs['mode'] != 'stagnation' or recs['planes'] != [0.0, 1.5] or not recs['strengths']:
+    sys.exit('stagnation/settings.json does not record the settings')
+opens = [float(l.split()[3]) for l in r.stdout.splitlines() if l.startswith('strength') and l.split()[2] == 'open']
+if len(opens) != 1 or abs(opens[0] - 11.8) > 0.2:
+    sys.exit('gimic-prepare --mode stagnation: expected one open line of about 11.8 nA/T, got %s' % opens)
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--rerun', os.path.join('stagnation', 'settings.json'),
+       '--no-strengths', '--suffix', 'plain', '--dry-run', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode != 0 or 'strengths=off' not in open(os.path.join(a.work_dir, 'stagnation_plain', 'gimic.inp')).read():
+    sys.exit(r.stdout + 'gimic-prepare --rerun of a stagnation run with --no-strengths failed')
+print('gimic-prepare --mode stagnation: axis of benzene %.3f nA/T' % opens[0])
+
 # --mode shielding: the numgrid grid, the mesh, shieldings of two nuclei and
 # the magnetizability, one binary .vtu per nucleus. Needs numgrid and SciPy.
 try:

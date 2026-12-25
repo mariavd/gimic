@@ -230,6 +230,11 @@ def parse_keywords(args):
     stag.add_kw('step', 'DBL', (0.1,))
     # zeros where the electron density is below this are not traced
     stag.add_kw('rho_min', 'DBL', (1.e-4,))
+    # current strengths: the flux of the current density through surfaces
+    # that end on the true stagnation lines; for open lines the surface
+    # runs from the line in this direction (by default away from the centre)
+    stag.add_kw('strengths', 'BOOL', (True,))
+    stag.add_kw('direction', 'DBL_ARRAY', 3)
     # also seed in planes that contain the field (lines across the field)
     stag.add_kw('across_field', 'BOOL', (True,))
 

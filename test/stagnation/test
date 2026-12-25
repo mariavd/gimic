@@ -68,9 +68,15 @@ def run(name, radius):
                               ends=(m.group(4).strip(), m.group(5).strip()), lo=float(m.group(6)), hi=float(m.group(7)),
                               jpar=float(m.group(8)), true=m.group(9) == 'yes', types=m.group(10),
                               across='containing B' in m.group(10), zeros=[]))
+        elif l.startswith('strength'):
+            lines[int(w[1]) - 1]['strength'] = dict(kind=w[2], net=float(w[3]), pos=float(w[4]), neg=float(w[5]),
+                                                    opposite=float(w[9]) if len(w) > 9 else None)
         elif l.startswith('zero'):
             zeros.append((int(w[1]), [float(x) for x in w[2:5]], int(w[5])))
             lines[int(w[1]) - 1]['zeros'].append(zeros[-1][1])
+    cml = open(os.path.join(wd, 'mol-bohr.cml')).read()
+    check(cml.count('<atom ') in (9, 12) and cml.count('<bond ') == cml.count('<atom '),
+          name + ': the molecule is written to mol-bohr.cml')
     s = open(os.path.join(wd, 'stagnation.vtp')).read()
 
     def array(name):
@@ -104,6 +110,14 @@ down = sorted((round(z[1][0], 2), round(z[1][1], 2), round(-z[1][2], 2)) for z i
 check(len(up) > 0 and len(up) == len(down) and all(max(abs(u - d) for u, d in zip(x, y)) < 0.011 for x, y in zip(up, down)),
       'benzene: the stagnation points above and below the ring plane mirror each other')
 
+# current strengths: the surface from the axis outwards is an integration plane that starts at the ring centre
+st = [l['strength'] for l in lines if 'strength' in l and l['strength']['kind'] == 'open']
+check(len(st) == 1 and 11.6 < st[0]['net'] < 12.0 and 17.5 < st[0]['pos'] < 18.4 and -6.6 < st[0]['neg'] < -5.7,
+      'benzene: the current around the axis is the ring-current strength (11.8 nA/T, 17.9 diatropic, -6.1 paratropic)')
+check(len(st) == 1 and abs(st[0]['net'] - st[0]['opposite']) < 0.01, 'benzene: the same through the surface on the opposite side')
+loops = [l['strength'] for l in lines if 'strength' in l and l['strength']['kind'] == 'loop']
+check(len(loops) >= 12 and all(q['net'] > -1e-6 for q in loops), 'benzene: fluxes through the closed stagnation lines')
+
 # ---- thiophene: ring in the xy plane, mirror plane containing the field
 planes, lines, zeros, pts = run('thiophene', 5.5)
 check(len(planes) == 2 and all(q['ok'] for q in planes), 'thiophene: the index count closes in both planes')
@@ -111,5 +125,9 @@ check(sum(l['true'] for l in lines) >= 3, 'thiophene: true stagnation lines in t
 check(any(l['true'] and l['lo'] < -3.0 and l['hi'] > 3.0 for l in lines), 'thiophene: one of them runs through the whole region')
 check(len(zeros) > 20 and all(any(not l['true'] for l in lines if l['n'] == z[0]) for z in zeros),
       'thiophene: isolated stagnation points on the other lines')
+
+st = [l['strength'] for l in lines if 'strength' in l]
+check(sum(q['kind'] == 'loop' and q['net'] > 2.0 for q in st) >= 2 and sum(q['kind'] == 'open' for q in st) == 1,
+      'thiophene: current strengths for the closed lines and the open line')
 
 sys.exit(1 if failed else 0)
