@@ -24,7 +24,12 @@ x2c-giao
       transformed. So the electrons do not screen the spin-orbit coupling
       of the nuclei. --screening snso reduces the spin-orbit coupling of
       the nuclei by the screened-nuclear factors of Boettger, a simple
-      model of that screening. Needs an uncontracted basis.
+      model of that screening. With a contracted basis set the Dirac
+      equation is solved in the primitive functions. --picture-change
+      writes the densities in four-component form instead, U P U+ and its
+      field derivative, as XDENS4C (version 2): with it GIMIC uses the
+      four-component current operator on the X2C state, which removes the
+      picture-change error.
 
 4c    The exact two-component representation of a four-component Dirac
       Hartree-Fock or Kohn-Sham calculation with coupled response, as for
@@ -43,6 +48,7 @@ Command line:
                [--gauge X Y Z]      (common gauge origin in bohr, default 0 0 0)
     xdens2c.py molecule.xyz outdir --basis unc-cc-pvdz --producer x2c-giao
                [--xc PBE0] [--grid LEVEL] [--spin-free] [--screening snso]
+               [--picture-change]
     xdens2c.py molecule.xyz outdir --basis unc-cc-pvdz --producer 4c
                [--balance RMB|RKB] [--gauge X Y Z] [--xc PBE] [--grid LEVEL]
                [--spin-density betasigma|sigma]      (as in xdens4c.py)
@@ -332,23 +338,51 @@ def _screen_spin_orbit(mol, h, h1):
     return h, h1
 
 
-def x2c_core(mol, spin_free=False, screening='none'):
+def primitive_basis(mol):
+    """The molecule with its basis set uncontracted, and the contraction
+    matrix c with chi(contracted) = chi(primitive) @ c in the real spherical
+    basis. Primitives with the same exponent on one atom and for one l are
+    taken once."""
+    from pyscf import gto
+    if all(mol.bas_nprim(i) == 1 for i in range(mol.nbas)):
+        return mol, np.eye(mol.nao)
+    basis = {}
+    for key, shells in mol._basis.items():
+        exps = {}
+        for sh in shells:
+            rows = [r for r in sh[1:] if not isinstance(r, (int, np.integer))]     # without kappa
+            exps.setdefault(sh[0], set()).update(float(r[0]) for r in rows)
+        basis[key] = [[l, [e, 1.0]] for l in sorted(exps) for e in sorted(exps[l], reverse=True)]
+    pmol = gto.M(atom=mol._atom, unit='Bohr', basis=basis, charge=mol.charge, spin=mol.spin,
+                 nucmod=mol.nucmod, cart=mol.cart, verbose=0)
+    c = np.linalg.solve(pmol.intor('int1e_ovlp'), gto.intor_cross('int1e_ovlp', pmol, mol))
+    s = c.T @ pmol.intor('int1e_ovlp') @ c
+    if abs(s - mol.intor('int1e_ovlp')).max() > 1e-8:
+        raise RuntimeError('xdens2c: the primitive functions do not span the contracted basis set (%.1e)'
+                           % abs(s - mol.intor('int1e_ovlp')).max())
+    return pmol, c
+
+
+def x2c_core(mol, spin_free=False, screening='none', with_decoupling=False):
     """The one-electron X2C Hamiltonian and its field derivative for London
     orbitals, in the basis (alpha, beta) x AO. The transformation is that of
-    the one-electron Dirac equation in the same basis and follows the field.
+    the one-electron Dirac equation and follows the field. For a contracted
+    basis set the Dirac equation is solved in the primitive functions, and
+    the two-component Hamiltonian is then contracted.
     spin_free: without the spin-dependent part (spin-orbit coupling and the
     spin Zeeman term) of the transformed Hamiltonian. It is dropped after the
     decoupling, so the energy is not that of the usual spin-free X2C.
     screening='snso': the spin-orbit coupling of the nuclei is reduced by the
-    factors of snso_factors(), a model of the screening by the electrons."""
+    factors of snso_factors(), a model of the screening by the electrons.
+    with_decoupling: also return (pmol, c, U, dU): the primitive molecule,
+    the contraction matrix and the decoupling in the spinor basis of pmol."""
     from scipy.linalg import eigh
-    if any(mol.bas_nprim(i) != 1 for i in range(mol.nbas)):
-        raise NotImplementedError('xdens2c: the X2C transformation needs an uncontracted basis (unc-...)')
     if screening not in SCREENINGS:
         raise ValueError('xdens2c: screening must be one of %s' % (SCREENINGS,))
-    h, s, h1, s1 = _dirac_one_electron(mol)
+    pmol, ctr = primitive_basis(mol)
+    h, s, h1, s1 = _dirac_one_electron(pmol)
     if screening == 'snso':
-        h, h1 = _screen_spin_orbit(mol, h, h1)
+        h, h1 = _screen_spin_orbit(pmol, h, h1)
     e, c = eigh(h, s)
     u, du = decouple(e, c, s, h1, s1)
     core = dagger(u) @ h @ u
@@ -356,11 +390,13 @@ def x2c_core(mol, spin_free=False, screening='none'):
     for w, hb in zip(du, h1):
         t = dagger(w) @ h @ u
         core1.append(t + dagger(t) + dagger(u) @ hb @ u)
-    sph = np.vstack(mol.sph2spinor_coeff())
+    sph = np.kron(np.eye(2), ctr.T) @ np.vstack(pmol.sph2spinor_coeff())
     core = sph @ core @ dagger(sph)
     core1 = np.array([sph @ x @ dagger(sph) for x in core1])
     if spin_free:
         core, core1 = _spin_free(core), np.array([_spin_free(x) for x in core1])
+    if with_decoupling:
+        return core, core1, (pmol, ctr, u, du)
     return core, core1
 
 
@@ -374,22 +410,194 @@ def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening='none'):
     from pyscf import dft, scf
     if mol.spin != 0 or mol.nelectron % 2:
         raise NotImplementedError('xdens2c: closed-shell molecules only')
-    core, core1 = x2c_core(mol, spin_free, screening)
+    if mol.has_ecp():
+        raise NotImplementedError('xdens2c: X2C is an all-electron method, no effective core potentials')
+    core, core1, decoupling = x2c_core(mol, spin_free, screening, with_decoupling=True)
     mf = scf.GHF(mol) if xc is None else dft.GKS(mol)
     if xc is not None:
         mf.xc = xc
         mf.grids.level = grid
     mf.get_hcore = lambda *args, **kwargs: core
-    mf._keys = set(mf._keys) | {'x2c_giao_core1', 'x2c_giao_spin_free', 'x2c_giao_screening'}
+    mf._keys = set(mf._keys) | {'x2c_giao_core1', 'x2c_giao_spin_free', 'x2c_giao_screening',
+                                'x2c_giao_decoupling'}
     mf.x2c_giao_core1, mf.x2c_giao_spin_free, mf.x2c_giao_screening = core1, spin_free, screening
+    mf.x2c_giao_decoupling = decoupling
     mf.conv_tol, mf.conv_tol_grad, mf.max_cycle = 1e-11, 1e-8, 200
     mf.kernel(dm0=np.kron(np.eye(2), 0.5 * scf.RHF(mol).get_init_guess()))
     return mf
 
 
+def from_pauli(p):
+    """The matrix sum_k p[k] x sigma_k in the basis (alpha, beta) x AO, with
+    sigma_0 = 1: the inverse of pauli_parts(...) / 2."""
+    return np.block([[p[0] + p[3], p[1] - 1j * p[2]], [p[1] + 1j * p[2], p[0] - p[3]]])
+
+
+def _giao_two_electron(mol, p0, hyb):
+    """Pauli parts of the Coulomb and exchange matrices of the density p0
+    (four Pauli parts) with the field derivatives of the two-electron
+    integrals over London orbitals, d(mu nu|lambda sigma)/dB =
+    -i [A(mu nu, lambda sigma) + A(lambda sigma, mu nu)], A = int2e_ig1."""
+    from pyscf.scf import _vhf
+    dms = np.array([p0[0].real, p0[1].imag, p0[2].imag, p0[3].imag])
+    vj, vk = _vhf.direct_mapdm(mol._add_suffix('int2e_ig1'), 'a4ij', ('lk->s1ij', 'jk->s1il'),
+                               dms, 3, mol._atm, mol._bas, mol._env)
+    vj, vk = vj.reshape(4, 3, *p0.shape[1:]), vk.reshape(4, 3, *p0.shape[1:])
+    out = np.zeros((3, 4) + p0.shape[1:], complex)
+    out[:, 0] = -1j * vj[0] + 0.5j * hyb * (vk[0] - vk[0].transpose(0, 2, 1))
+    for k in range(1, 4):       # P^k = i A_k with A_k real and antisymmetric
+        out[:, k] = -0.5 * hyb * (vk[k] + vk[k].transpose(0, 2, 1))
+    return out
+
+
+class _TripletKernel:
+    """The exchange-correlation kernel of the spin density of a closed shell
+    in the scalar basis: the potential of sigma_k for a spin density along
+    k, the same for k = x, y, z."""
+    def __init__(self, mf, p0, max_memory):
+        from pyscf import dft
+        self.mol, self.grids, self.xc, self.max_memory = mf.mol, mf.grids, mf.xc, max_memory
+        self.ni = dft.numint.NumInt()
+        self.xctype = self.ni._xc_type(mf.xc)
+        self.dm0 = p0
+        fxc = self.ni.cache_xc_kernel1(self.mol, self.grids, self.xc, np.array([0.5 * p0, 0.5 * p0]), spin=1,
+                                       max_memory=max_memory)[2]
+        self.fxc = np.array(fxc[0, :, 0] - fxc[0, :, 1], order='C')
+
+    def potential_giao(self):
+        """The field derivative of the matrix of the potential over London
+        orbitals"""
+        from pyscf.prop.nmr import rks
+        return -1j * rks.get_vxc_giao(self.ni, self.mol, self.grids, self.xc, self.dm0, self.max_memory)
+
+    def induced(self, spin_dms):
+        """sigma_k parts of the potential for real symmetric spin densities"""
+        dms = np.asarray(spin_dms)
+        v = self.ni.nr_rks_fxc(self.mol, self.grids, self.xc, None, dms.reshape(-1, *dms.shape[-2:]), hermi=1,
+                               fxc=self.fxc, max_memory=self.max_memory)
+        return 0.5 * np.asarray(v).reshape(dms.shape)
+
+    def explicit(self, a):
+        """sigma_k parts [field, k] of the potential of the spin density that
+        the London phases make of the zero-field spin density matrices
+        P^k = i a[k]: m_k^(b) = sum (R_mu x r)_b chi_mu a[k]_mu,nu chi_nu."""
+        from pyscf.dft import numint
+        mol, ni = self.mol, self.ni
+        nao = mol.nao
+        centre = np.zeros((nao, 3))
+        for ia, (_, _, p0, p1) in enumerate(mol.aoslice_by_atom()):
+            centre[p0:p1] = mol.atom_coord(ia)
+        gga = self.xctype != 'LDA'
+        out = np.zeros((3, 3, nao, nao))
+        shls, loc = (0, mol.nbas), mol.ao_loc_nr()
+        q1 = 0
+        for ao, mask, weight, coords in ni.block_loop(mol, self.grids, nao, 1 if gga else 0, self.max_memory):
+            q0, q1 = q1, q1 + weight.size
+            fxc = self.fxc[:, :, q0:q1]
+            chi = ao[0] if gga else ao
+            right = [chi @ m.T for m in a]                       # sum_nu a_mu,nu chi_nu
+            dright = [[ao[x] @ m.T for m in a] for x in range(1, 4)] if gga else None
+            for b in range(3):
+                x = np.cross(centre[None], coords[:, None])[:, :, b]          # (R_mu x r)_b
+                rho = np.zeros((4 if gga else 1, 3, weight.size))
+                for k in range(3):
+                    rho[0, k] = np.einsum('pm,pm->p', chi * x, right[k])
+                    if gga:
+                        for c in range(3):
+                            dx = np.cross(centre, np.eye(3)[c])[:, b]         # d/dr_c of (R_mu x r)_b
+                            rho[1 + c, k] = np.einsum('pm,pm->p', ao[1 + c] * x + chi * dx, right[k]) \
+                                + np.einsum('pm,pm->p', chi * x, dright[c][k])
+                wv = 0.5 * np.einsum('xkp,xyp,p->kyp', rho, fxc, weight)
+                for k in range(3):
+                    if gga:
+                        wv[k, 0] *= 0.5
+                        v = numint._dot_ao_ao(mol, chi, numint._scale_ao(ao[:4], wv[k, :4]), mask, shls, loc)
+                        out[b, k] += v + v.T
+                    else:
+                        out[b, k] += numint._dot_ao_ao(mol, chi, numint._scale_ao(chi, wv[k, 0]), mask, shls, loc)
+        return out
+
+
 def x2c_giao_response(mf, tol=1e-10):
     """D and dD/dB_x,y,z of x2c_scf(), London orbitals, basis (alpha, beta)
-    x AO. The spin-density kernel is the triplet kernel, as for 4c."""
+    x AO. The spin-density kernel is the triplet kernel, as for 4c. All
+    two-electron and grid work is done in the real scalar basis, on the
+    parts of the matrices that multiply 1, sigma_x, sigma_y and sigma_z."""
+    from pyscf import lib, scf
+    from pyscf.prop.nmr import dhf
+    mol = mf.mol
+    if not mf.converged:
+        raise RuntimeError('xdens2c: the SCF did not converge')
+    nao = mol.nao
+    d0 = mf.make_rdm1()
+    p0 = pauli_parts(d0)
+    is_ks = hasattr(mf, 'xc')
+    hyb, kern = 1.0, None
+    if is_ks:
+        xctype, hyb = xc_type(mf)
+        if xctype != 'HF':
+            mem = max(2000, mf.max_memory * .8 - lib.current_memory()[0])
+            kern = _TripletKernel(mf, p0[0].real, mem)
+    scalar = scf.RHF(mol)       # for exchange matrices of real densities
+    scalar.direct_scf_tol = min(1e-14, mf.direct_scf_tol)
+
+    f1 = _giao_two_electron(mol, p0, hyb)
+    if kern is not None:
+        f1[:, 0] += kern.potential_giao()
+        f1[:, 1:] += kern.explicit(p0[1:].imag)
+    f1 = np.array(mf.x2c_giao_core1) + np.array([from_pauli(x) for x in f1])
+    s1 = np.array([np.kron(np.eye(2), x) for x in -1j * mol.intor('int1e_igovlp', 3)])
+
+    c, occ = mf.mo_coeff, mf.mo_occ > 0
+    co = c[:, occ]
+    nmo, nocc = c.shape[1], co.shape[1]
+
+    def density(x):
+        t = np.einsum('pa,xai,qi->xpq', c, x.reshape(-1, nmo, nocc), co.conj(), optimize=True)
+        return t + dagger(t)
+
+    def exchange(parts, hermi):
+        """exchange matrices of the real matrices that are not zero"""
+        out = np.zeros_like(parts)
+        use = [i for i, m in enumerate(parts) if abs(m).max() > 1e-14]
+        if use:
+            out[use] = scalar.get_k(mol, parts[use], hermi=hermi).reshape(len(use), nao, nao)
+        return out
+
+    def induced(x):
+        # no induced charge density, hence no Coulomb term
+        p = np.array([pauli_parts(y) for y in density(x)])          # field, k, AO, AO
+        v = np.zeros_like(p)
+        if abs(hyb) > 1e-10:
+            flat = p.reshape(-1, nao, nao)
+            vk = exchange(np.ascontiguousarray(flat.real), 1) + 1j * exchange(np.ascontiguousarray(flat.imag), 2)
+            v -= 0.5 * hyb * vk.reshape(p.shape)
+        if kern is not None:
+            v[:, 1:] += kern.induced(p[:, 1:].real)
+        v = np.array([from_pauli(y) for y in v])
+        return (dagger(c) @ v @ co).ravel()
+
+    h1mo, s1mo = dagger(c) @ f1 @ co, dagger(c) @ s1 @ co
+    mo1 = dhf._solve_withs1_real(induced, mf.mo_energy, mf.mo_occ, h1mo, s1mo, max_cycle=200, tol=tol)[0]
+    mo1 = np.asarray(mo1).reshape(3, nmo, nocc)
+    d1 = density(mo1)
+    e = mf.mo_energy
+    rhs = (h1mo - s1mo * e[occ])[:, ~occ]
+    resid = rhs + induced(mo1).reshape(mo1.shape)[:, ~occ] + (e[~occ, None] - e[occ]) * mo1[:, ~occ]
+    rel = [float(np.linalg.norm(r) / max(np.linalg.norm(b), 1e-12)) for r, b in zip(resid, rhs)]
+    if not all(x <= MAX_RESIDUAL for x in rel):
+        raise RuntimeError('xdens2c: response equations not converged (%s)' % rel)
+    s = np.kron(np.eye(2), mol.intor('int1e_ovlp'))
+    return d0, d1, {
+        'response_relative_residual': rel,
+        'idempotency_error': [float(abs(x @ s @ d0 + d0 @ s @ x + d0 @ y @ d0 - x).max())
+                              for x, y in zip(d1, s1)]}
+
+
+def x2c_giao_response_spinors(mf, tol=1e-10):
+    """As x2c_giao_response(), with the integral and grid routines of the
+    four-component code in the spinor basis: several times slower, kept as
+    an independent reference (check_x2c_giao.py)."""
     from pyscf import dft, lib
     from pyscf.prop.nmr import dhf, dks
     from pyscf.scf import _vhf
@@ -467,6 +675,26 @@ def x2c_giao_response(mf, tol=1e-10):
         'response_relative_residual': rel,
         'idempotency_error': [float(abs(x @ s @ d0 + d0 @ s @ x + d0 @ y @ d0 - x).max())
                               for x, y in zip(d1, s1)]}
+
+
+def x2c_giao_fourc(mf, d0, d1):
+    """The four-component densities D = U P U+ and dD/dB = U P' U+ + U' P U+
+    + U P U'+ of x2c_scf() and its response, in the spinors of the primitive
+    basis with restricted magnetic balance and London orbitals: the densities
+    of the X2C calculation in the picture of the Dirac equation. Returns the
+    primitive molecule and the two densities."""
+    if mf.x2c_giao_spin_free:
+        raise NotImplementedError('xdens2c: no four-component form without spin-orbit coupling: the spin-dependent '
+                                  'part was removed after the decoupling')
+    pmol, ctr, u, du = mf.x2c_giao_decoupling
+    back = dagger(np.vstack(pmol.sph2spinor_coeff())) @ np.kron(np.eye(2), ctr)
+    p0 = back @ d0 @ dagger(back)
+    dm0 = u @ p0 @ dagger(u)
+    dm1 = []
+    for d, w in zip(d1, du):
+        t = w @ p0 @ dagger(u)
+        dm1.append(u @ (back @ d @ dagger(back)) @ dagger(u) + t + dagger(t))
+    return pmol, dm0, np.array(dm1)
 
 
 # ------------------------------------------------ current at points
@@ -628,6 +856,82 @@ def _write(mf, outdir, d0, d1, gauge, info, checks):
     return info
 
 
+class _Molecule:
+    def __init__(self, mol):
+        self.mol = mol
+
+
+def _write_fourc(mf, outdir, pmol, dm0, dm1, info, checks):
+    """MOL, XDENS4C (format version 2: restricted magnetic balance, London
+    orbitals) and xdens4c.json for four-component densities in the spinors
+    of pmol, with the checks of xdens4c.export."""
+    from pyscf import lib
+    import pyscf
+    outdir = Path(outdir)
+    for name in ('MOL', 'XDENS_2C', 'xdens2c.json', 'XDENS', 'XDENS4C', 'xdens4c.json', 'XDENS_NUC'):
+        if (outdir / name).exists():
+            raise FileExistsError('xdens2c: %s exists in %s; use a new directory' % (name, outdir))
+    a_sph, b_sph = x4c.scalar_spin_matrices(pmol, dm1)
+    m0, checks['time_reversal_error'] = x4c.unperturbed_matrices(pmol, dm0)
+    n = pmol.nao_2c()
+    for d in dm1:       # the parts that the file leaves out are zero for a closed shell
+        nb, sb = x4c.scalar_spin(pmol, d[n:, :n])
+        checks['time_reversal_error'] = float(max(checks['time_reversal_error'], abs(nb.real).max(),
+                                                  abs(sb.imag).max()))
+    if not checks['time_reversal_error'] <= MAX_SYMMETRY_ERROR * max(1.0, float(abs(dm0).max())):
+        raise RuntimeError('xdens2c: the densities lack the time-reversal symmetry of a closed '
+                           'shell (%.1e)' % checks['time_reversal_error'])
+    molc, blocks, to_gimic = p2g._to_gimic(_Molecule(pmol))
+    a = np.array([to_gimic(x) for x in a_sph])
+    b = np.array([[to_gimic(x) for x in y] for y in b_sph])
+    m0 = np.array([to_gimic(x) for x in m0])
+    xyz = x4c.reference_points(pmol)
+    t_ref = x4c.tensor_from_spinors(pmol, dm1, xyz, dm0, None, 'RMB')
+    order, scale = p2g._gimic_order_and_scale(molc, blocks)
+    phi = (molc.eval_gto('GTOval_cart_deriv1', xyz) * scale)[:, :, order]
+    centre = np.zeros((molc.nao_cart(), 3))
+    for ia, (_, _, p0, p1) in enumerate(molc.aoslice_by_atom()):
+        centre[p0:p1] = pmol.atom_coord(ia)
+    err = float(abs(x4c.tensor_from_matrices(phi[0], phi[1:], xyz, a, b, m0, centre[order], None, 'RMB')
+                    - t_ref).max())
+    if not (np.all(np.isfinite(t_ref)) and err <= x4c.MAX_FORMAT_ERROR * max(1.0, float(abs(t_ref).max()))):
+        raise RuntimeError('xdens2c: the matrices do not reproduce the four-component current (%.1e)' % err)
+    checks['format_vs_spinors_max_error'] = err
+    s4 = np.zeros((2 * n, 2 * n), complex)
+    s4[:n, :n] = pmol.intor('int1e_ovlp_spinor')
+    s4[n:, n:] = pmol.intor('int1e_spsp_spinor') * (0.5 / lib.param.LIGHT_SPEED)**2
+    checks['electrons'] = float(np.einsum('ij,ji', dm0, s4).real)
+    checks['electrons_small_component'] = float(np.einsum('ij,ji', dm0[n:, n:], s4[n:, n:]).real)
+    info = dict({'format': x4c.FORMAT, 'version': 2, 'experimental': True}, **info)
+    info.update({
+        'balance': 'RMB', 'gauge': 'London', 'gauge_origin_bohr': None,
+        'c_au': float(lib.param.LIGHT_SPEED),
+        'nuclear_model': 'gaussian' if pmol.nucmod else 'point',
+        'charge': int(pmol.charge), 'nelectron': int(pmol.nelectron), 'nbas_cart': int(a.shape[1]),
+        'basis': mf.mol.basis if isinstance(mf.mol.basis, str) else 'custom',
+        'basis_in_files': 'the primitive functions of the basis set',
+        'geometry_bohr': [[pmol.atom_symbol(i)] + [float(x) for x in pmol.atom_coord(i)]
+                          for i in range(pmol.natm)],
+        'programs': {'pyscf': pyscf.__version__, 'pyscf-properties': x4c.properties_revision()},
+        'checks': dict({'scf_energy': float(mf.e_tot)}, **checks),
+        'reference': {
+            'points_bohr': xyz.tolist(),
+            'tensor': 'T[point][current][field], GIMIC convention (minus the '
+                      'electronic charge current per unit field), au',
+            'T': t_ref.tolist()},
+    })
+    outdir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=outdir) as tmp:
+        tmp = Path(tmp)
+        p2g.write_mol(molc, blocks, tmp / 'MOL')
+        x4c.write_xdens4c(tmp / 'XDENS4C', a, b, m0, None, 'RMB')
+        info['files'] = {name: {'sha256': x4c.sha256(tmp / name)} for name in ('MOL', 'XDENS4C')}
+        (tmp / 'xdens4c.json').write_text(json.dumps(info, indent=1, allow_nan=False) + '\n')
+        for name in ('MOL', 'XDENS4C', 'xdens4c.json'):
+            os.replace(tmp / name, outdir / name)
+    return info
+
+
 def export_x2c(mf, outdir='.', gauge=(0, 0, 0)):
     """Files for a GHF reference with the one-electron X2C core. Returns the
     dict written to xdens2c.json."""
@@ -639,8 +943,14 @@ def export_x2c(mf, outdir='.', gauge=(0, 0, 0)):
         'response': 'coupled, frozen decoupling'}, checks)
 
 
-def export_x2c_giao(mf, outdir='.'):
-    """Files for a reference made by x2c_scf(), London orbitals."""
+def export_x2c_giao(mf, outdir='.', picture_change=False):
+    """Files for a reference made by x2c_scf(), London orbitals.
+    picture_change=False: XDENS_2C for the Pauli current (the
+    non-relativistic current operator). picture_change=True: the densities
+    are transformed back to four-component form with the decoupling of the
+    X2C Hamiltonian and its field derivative, and written as XDENS4C for the
+    four-component current operator, in the primitive functions of the
+    basis set."""
     d0, d1, checks = x2c_giao_response(mf)
     is_ks = hasattr(mf, 'xc')
     info = {'producer': 'x2c-giao', 'method': 'GKS' if is_ks else 'GHF',
@@ -650,6 +960,11 @@ def export_x2c_giao(mf, outdir='.'):
     info['spin_orbit_screening'] = getattr(mf, 'x2c_giao_screening', 'none')
     if is_ks:
         info.update(xc=str(mf.xc), spin_density='sigma', xc_grid_level=mf.grids.level)
+    if picture_change:
+        pmol, dm0, dm1 = x2c_giao_fourc(mf, d0, d1)
+        info['current_operator'] = ('four-component: the two-component densities transformed back with the '
+                                    'decoupling of the one-electron Dirac equation and its field derivative')
+        return _write_fourc(mf, outdir, pmol, dm0, dm1, info, checks)
     return _write(mf, outdir, d0, d1, None, info, checks)
 
 
@@ -683,6 +998,9 @@ def main():
     ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
     ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma')
     ap.add_argument('--spin-free', action='store_true', help='x2c-giao: without spin-orbit coupling')
+    ap.add_argument('--picture-change', action='store_true',
+                    help='x2c-giao: write XDENS4C instead of XDENS_2C: the densities transformed back to '
+                         'four-component form, for the four-component current operator')
     ap.add_argument('--screening', choices=SCREENINGS, default='none',
                     help='x2c-giao: snso reduces the spin-orbit coupling of the nuclei by the '
                          'screened-nuclear factors of Boettger (default: none)')
@@ -691,6 +1009,8 @@ def main():
         ap.error('--spin-free goes with --producer x2c-giao')
     if a.screening != 'none' and a.producer != 'x2c-giao':
         ap.error('--screening goes with --producer x2c-giao')
+    if a.picture_change and (a.producer != 'x2c-giao' or a.spin_free):
+        ap.error('--picture-change goes with --producer x2c-giao, with spin-orbit coupling')
     from pyscf import dft, gto, scf
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, unit='Angstrom')
     if a.producer == 'x2c':
@@ -703,7 +1023,7 @@ def main():
     elif a.producer == 'x2c-giao':
         if a.gauge is not None:
             ap.error('--producer x2c-giao uses London orbitals, --gauge is not possible')
-        info = export_x2c_giao(x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening), a.outdir)
+        info = export_x2c_giao(x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening), a.outdir, a.picture_change)
     else:
         if a.xc is None:
             mf = scf.dhf.DHF(mol)
@@ -715,9 +1035,10 @@ def main():
         mf.kernel()
         info = export_4c(mf, a.outdir, a.gauge, a.balance, a.spin_density)
     c = info['checks']
-    print('EXPERIMENTAL two-component export (%s, %s, %s).' % (info['producer'], info['method'], info['gauge']))
+    print('EXPERIMENTAL %s export (%s, %s, %s).' % ('four-component' if a.picture_change else 'two-component',
+                                                    info['producer'], info['method'], info['gauge']))
     print('E = %.10f Eh, response residual %.1e, symmetry %.1e, format check %.1e au'
-          % (c['scf_energy'], max(c['response_relative_residual']), c['symmetry_error'],
+          % (c['scf_energy'], max(c['response_relative_residual']), c.get('symmetry_error', c.get('time_reversal_error')),
              c['format_vs_spinors_max_error']))
 
 

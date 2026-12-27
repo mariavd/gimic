@@ -440,6 +440,83 @@ if r.returncode == 0 or 'MOL is not the file that xdens4c.json was written with'
     sys.exit('gimic-prepare with a MOL of another basis set: not refused\n' + r.stdout)
 print('gimic-prepare with XDENS4C: shieldings within %.1e ppm of the analytic DHF values' % worst)
 
+# two-component densities (experimental): with XDENS_2C and neither XDENS nor
+# XDENS4C the inputs use xdens2c and no GIAOs. HBr of test/two-component:
+# the orbital and the spin part of the Pauli current through a half plane
+# add up to the total, and the settings are those of the record.
+w2 = os.path.join(a.work_dir, 'two-component')
+os.makedirs(w2)
+for n in ('MOL', 'XDENS_2C', 'xdens2c.json'):
+    shutil.copy(os.path.join(here, '..', 'two-component', 'hbr-x2c', n), os.path.join(w2, n))
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--bond', '1', '2', '--field', '1', '0', '0',
+       '--in', '1', '--out', '6', '--up', '5', '--down', '5', '--slice', '0.5', '--spacing', '0.3', '--threads', '2',
+       '--yes']
+flux = {}
+for part in ('total', 'orbital', 'spin'):
+    extra = [] if part == 'total' else ['--suffix', part, '--pauli-part', part]
+    r = subprocess.run(cmd + extra, cwd=w2, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    if a.verbose or r.returncode != 0:
+        print(r.stdout)
+    if r.returncode != 0 or 'Two-component (Pauli) current from XDENS_2C (experimental): common gauge origin' \
+            not in r.stdout or 'close to heavy nuclei' not in r.stdout:
+        sys.exit('gimic-prepare with XDENS_2C (%s) failed' % part)
+    d = os.path.join(w2, 'current_profile_1.2' + ('' if part == 'total' else '_' + part))
+    with open(os.path.join(d, 'gimic.inp')) as f:
+        inp = f.read()
+    if 'xdens2c="../XDENS_2C"' not in inp or 'xdens="' in inp or 'GIAO' in inp \
+            or ('xdens2c_current=%s\n' % part in inp) != (part != 'total'):
+        sys.exit('gimic.inp for XDENS_2C (%s):\n' % part + inp)
+    with open(os.path.join(d, 'profile.json')) as f:
+        rec = json.load(f)
+    if not rec.get('two_component') or rec.get('two_c_current') != part:
+        sys.exit('profile.json does not record the two-component settings: %s' % rec)
+    with open(os.path.join(d, 'gimic.out')) as f:
+        for line in f:
+            if 'Induced current (nA/T)' in line:
+                flux[part] = float(line.split()[-1])
+if len(flux) != 3 or abs(flux['total'] - 8.333993) > 1e-4 or abs(flux['spin'] + 0.044193) > 1e-5 \
+        or abs(flux['orbital'] + flux['spin'] - flux['total']) > 1e-5:
+    sys.exit('two-component currents %s, expected 8.333993 in total and -0.044193 for the spin part' % flux)
+r = subprocess.run(cmd[:2] + ['--rerun', os.path.join('current_profile_1.2_spin', 'profile.json'), '--suffix', 'again',
+                              '--dry-run', '--yes'], cwd=w2, env=env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode != 0 or 'only the spin part of the Pauli current' not in r.stdout:
+    sys.exit('gimic-prepare --rerun of a two-component run does not keep --pauli-part spin\n' + r.stdout)
+for opts, word in ((['--openshell'], 'does not go with two-component'), (['--part', 'curie'], 'needs an open-shell'),
+                   (['--four-component'], 'needs XDENS4C')):
+    r = subprocess.run(cmd + ['--suffix', 'x', '--dry-run'] + opts, cwd=w2, env=env, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True)
+    if r.returncode == 0 or word not in r.stdout:
+        sys.exit('gimic-prepare %s with XDENS_2C: not refused\n%s' % (' '.join(opts), r.stdout))
+# a density file of another export
+with open(os.path.join(w2, 'XDENS_2C')) as f:
+    text2c = f.read()
+with open(os.path.join(w2, 'XDENS_2C'), 'w') as f:
+    f.write(text2c.replace('0.3 -0.2 0.5', '0.3 -0.2 0.6', 1))
+r = subprocess.run(cmd + ['--suffix', 'bad', '--dry-run'], cwd=w2, env=env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode == 0 or 'XDENS_2C is not the file that xdens2c.json was written with' not in r.stdout \
+        or '0.3 -0.2 0.5' not in text2c:
+    sys.exit('gimic-prepare with an XDENS_2C of another export: not refused\n' + r.stdout)
+# open shell (format version 2): the part of the current and the temperature
+w2o = os.path.join(a.work_dir, 'two-component-open')
+os.makedirs(w2o)
+for n in ('MOL', 'XDENS_2C', 'xdens2c.json'):
+    shutil.copy(os.path.join(here, '..', 'two-component-open', 'nh2', n), os.path.join(w2o, n))
+r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', '3d', '--field', '1', '0', '0',
+                    '--spacing', '1.5', '--threads', '2', '--part', 'curie', '--temperature', '250', '--yes'],
+                   cwd=w2o, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+with open(os.path.join(w2o, '3D', 'gimic.inp')) as f:
+    inp = f.read()
+if r.returncode != 0 or 'open shell, S = 0.5, London orbitals; only the Curie part of the current, at 250.00 K' \
+        not in r.stdout or 'xdens2c_part=curie\n' not in inp or 'temperature=250.0\n' not in inp:
+    sys.exit('gimic-prepare with an open-shell XDENS_2C failed\n' + inp)
+print('gimic-prepare with XDENS_2C: total %.6f = orbital %.6f + spin %.6f nA/T'
+      % (flux['total'], flux['orbital'], flux['spin']))
+
 # open shell from PySCF (pyscf2gimic.py --spin): NH2 doublet, UHF/6-31G, in a
 # general orientation. The orbital shieldings are those of pyscf.prop.nmr.UHF,
 # the hyperfine tensors (--hyperfine) those of pyscf.prop.hfc (Fermi contact

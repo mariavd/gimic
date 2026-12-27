@@ -14,12 +14,16 @@ With --x2c the spin-orbit X2C calculation with London orbitals (producer
 x2c-giao of xdens2c.py) is done too, and its Pauli current is compared with
 both: x2c - 2c is the error of the X2C Hamiltonian; the picture-change error of the
 current operator largely cancels. --spin-free leaves the spin-orbit
-coupling out of the X2C calculation. --densities reads
+coupling out of the X2C calculation, --screening snso screens it.
+--picture-change also transforms the X2C densities back to four-component
+form (xdens2c.py --picture-change) and compares that current, x2c_4c, with
+the four-component one. --densities reads
 the four-component densities from the densities.npz of an earlier run.
 
     check_xdens2c.py hbr.xyz outdir --basis unc-cc-pvdz [--xc PBE] [--grid 5]
                      [--bond 1 2 ...] [--normal 0 0 1] [--export]
-                     [--x2c [--spin-free]] [--densities FILE]
+                     [--x2c [--spin-free] [--screening snso] [--picture-change]]
+                     [--densities FILE]
 
 The half plane starts on the bond and extends along +n x d and along
 -n x d (two numbers), where d is the bond direction and n the field
@@ -44,14 +48,19 @@ BATCH = 1000
 
 class Currents:
     """T_ab at points: four-component, two-component total, orbital, spin,
-    and with px the X2C total, orbital, spin"""
-    def __init__(self, mol, dm0, dm1, p, balance, px=None):
+    and with px the X2C total, orbital, spin; with fourc_x = (pmol, dm0,
+    dm1) of xdens2c.x2c_giao_fourc the four-component current of the X2C
+    densities, x2c_4c"""
+    def __init__(self, mol, dm0, dm1, p, balance, px=None, fourc_x=None):
         self.mol, self.dm0, self.dm1, self.balance = mol, dm0, dm1, balance
+        self.fourc_x = fourc_x
         self.names = ['4c', '2c', '2c_orbital', '2c_spin']
         self.pauli = [p]
         if px is not None:
             self.names += ['x2c', 'x2c_orbital', 'x2c_spin']
             self.pauli.append(px)
+        if fourc_x is not None:
+            self.names.append('x2c_4c')
 
     def __call__(self, xyz):
         out = []
@@ -64,6 +73,9 @@ class Currents:
                 orb[:, 1:] = 0
                 total, to = (x2c.tensor_from_spinors(self.mol, q, r) for q in (p, orb))
                 t += [total, to, total - to]
+            if self.fourc_x is not None:
+                pmol, d0x, d1x = self.fourc_x
+                t.append(x4c.tensor_from_spinors(pmol, d1x, r, d0x, None, 'RMB'))
             out.append(np.array(t))
         return np.concatenate(out, axis=1)
 
@@ -93,6 +105,8 @@ def shells(mol, currents, npt=200, seed=1):
             if 'x2c' in t:
                 rows[-1].update(rms_x2c_minus_2c=rms(t['x2c'] - t2), rms_x2c_minus_4c=rms(t['x2c'] - t4),
                                 rms_x2c_spin=rms(t['x2c_spin']), rms_x2c_spin_minus_2c_spin=rms(t['x2c_spin'] - ts))
+            if 'x2c_4c' in t:
+                rows[-1].update(rms_x2c_4c_minus_4c=rms(t['x2c_4c'] - t4))
     return rows
 
 
@@ -164,12 +178,17 @@ def main():
     ap.add_argument('--export', action='store_true', help='also write the files for GIMIC')
     ap.add_argument('--x2c', action='store_true', help='also compare an X2C calculation')
     ap.add_argument('--spin-free', action='store_true', help='--x2c without spin-orbit coupling')
+    ap.add_argument('--screening', choices=x2c.SCREENINGS, default='none', help='--x2c with this screening')
+    ap.add_argument('--picture-change', action='store_true',
+                    help='--x2c: also the X2C densities in four-component form')
     ap.add_argument('--densities', default=None, help='densities.npz of an earlier run of the same calculation')
     a = ap.parse_args()
     if a.densities and a.export:
         ap.error('--export needs the four-component calculation, not --densities')
-    if a.spin_free and not a.x2c:
-        ap.error('--spin-free goes with --x2c')
+    if (a.spin_free or a.picture_change or a.screening != 'none') and not a.x2c:
+        ap.error('--spin-free, --screening and --picture-change go with --x2c')
+    if a.spin_free and a.picture_change:
+        ap.error('--picture-change needs spin-orbit coupling')
     from pyscf import gto
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, unit='Angstrom')
     outdir = Path(a.outdir)
@@ -182,16 +201,18 @@ def main():
         energy, checks = None, {}
     else:
         dm0, dm1, p, energy, checks = four_component(mol, a, outdir)
-    px = None
+    px = fourc_x = None
     if a.x2c:
-        mx = x2c.x2c_scf(mol, a.xc, a.grid, a.spin_free)
+        mx = x2c.x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening)
         print('X2C energy %.8f' % mx.e_tot, flush=True)
         d0, d1, checks['x2c'] = x2c.x2c_giao_response(mx)
         checks['x2c']['scf_energy'] = float(mx.e_tot)
         px = np.array([x2c.pauli_parts(d) for d in (d0, *d1)])
         np.savez(outdir / 'x2c_densities.npz', p=px)
+        if a.picture_change:
+            fourc_x = x2c.x2c_giao_fourc(mx, d0, d1)
 
-    cur = Currents(mol, dm0, dm1, p, a.balance, px)
+    cur = Currents(mol, dm0, dm1, p, a.balance, px, fourc_x)
     res = {'xc': a.xc or 'HF', 'basis': a.basis, 'balance': a.balance, 'energy': energy,
            'checks': checks, 'shells': shells(mol, cur), 'bonds': {}}
     if energy is not None:
@@ -209,6 +230,13 @@ def main():
             print('%2s%-2d %7.2f %12.4e %11.3f%% %12.4e %12.4e'
                   % (r['symbol'], r['atom'], r['r_bohr'], r['rms_x2c_minus_2c'],
                      100 * r['rms_x2c_minus_2c'] / r['rms_4c'], r['rms_x2c_minus_4c'], r['rms_x2c_spin']))
+    if fourc_x is not None:
+        print('X2C with the Pauli current (x2c) and in four-component form (x2c_4c), relative to 4c')
+        print('%4s %7s %14s %14s' % ('atom', 'r/bohr', '(x2c-4c)/4c', '(x2c_4c-4c)/4c'))
+        for r in res['shells']:
+            print('%2s%-2d %7.2f %13.4f%% %13.4f%%' % (r['symbol'], r['atom'], r['r_bohr'],
+                                                     100 * r['rms_x2c_minus_4c'] / r['rms_4c'],
+                                                     100 * r['rms_x2c_4c_minus_4c'] / r['rms_4c']))
     for i, j in a.bond:
         b = {n: bond_strength(mol, cur, i - 1, j - 1, a.normal, n=n) for n in (40, 60)}
         res['bonds']['%d-%d' % (i, j)] = b

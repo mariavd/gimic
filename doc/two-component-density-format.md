@@ -93,7 +93,9 @@ are no prefactors; in particular not the −2 of the perturbed matrices in
 `XDENS`.
 
 The density type is there so that a later format for picture-change-corrected
-densities cannot be mistaken for this one.
+densities cannot be mistaken for this one. (Picture-change-corrected
+densities of the `x2c-giao` producer are written in the existing `XDENS4C`
+format, see "Picture-change correction".)
 
 ## Using it
 
@@ -107,8 +109,12 @@ and in `gimic.inp`, instead of `xdens`:
     xdens2c="XDENS_2C"
     xdens2c_current=total        # or orbital, spin
 
-`gimic-prepare` does not know the format yet: write the inputs by hand, or
-replace `xdens=...` in those that it writes and remove `GIAO=on`.
+`gimic-prepare` writes these inputs when the directory holds `XDENS_2C` and
+neither `XDENS` nor `XDENS4C`, or with `--two-component`. `--pauli-part
+orbital` or `spin` selects a part of the current; for an open-shell file
+`--part` and `--temperature` work as for `XDENS4C`. It checks the files against
+the checksums in `xdens2c.json` and refuses `--openshell`, `--mode stagnation`
+and the properties listed under "Limits".
 
 Producers:
 
@@ -127,7 +133,11 @@ Producers:
   the spin-dependent part of the Hamiltonian after the decoupling. This is not
   the usual spin-free X2C, where it is dropped before: the total energies
   differ (0.04 hartree for HBr, 0.56 for HI, uncontracted STO-3G), the currents
-  through the bond agree within 10⁻⁴ nA/T. The basis set must be uncontracted.
+  through the bond agree within 10⁻⁴ nA/T. The basis set may be contracted:
+  the Dirac equation is then solved in the primitive functions and the
+  two-component Hamiltonian is contracted afterwards, as in PySCF's X2C. With
+  `--picture-change` the producer writes picture-change-corrected
+  densities instead, see "Picture-change correction" below.
 - `4c`: a four-component Dirac–Hartree–Fock or Dirac–Kohn–Sham calculation
   with coupled response, brought to two-component form with its converged Fock
   matrix (as in molecular mean-field X2C) and including the response of the
@@ -174,6 +184,53 @@ Producers:
   results without electron–electron interaction, the energy of PySCF's X2C,
   the exchange–correlation kernel, a shifted and rotated molecule, and the
   non-relativistic limit.
+
+## Picture-change correction
+
+Added 28 December 2026. The `x2c-giao` producer has the decoupling matrix U
+of the one-electron Dirac equation and its derivative with respect to the
+field, U'. With them the two-component density matrix P and its response P'
+go back to the four-component picture,
+
+    D  = U P U†
+    D' = U P' U† + U' P U† + U P U'†,
+
+in the spinors of the primitive basis with restricted magnetic balance and
+London orbitals. `xdens2c.py ... --producer x2c-giao --picture-change` (from
+Python `export_x2c_giao(mf, outdir, picture_change=True)`) writes them as
+`MOL`, `XDENS4C` (version 2) and `xdens4c.json` in the output directory,
+instead of the `XDENS_2C` files. GIMIC reads them with `xdens4c` and
+evaluates the four-component current operator, so the X2C state is no longer
+combined with the non-relativistic operator. The remaining difference from a
+four-component calculation is that of the X2C Hamiltonian. Nothing in GIMIC
+changes for this.
+
+- The basis of `MOL` is the primitive one, also when the calculation used
+  a contracted basis set, and the file is as large as that of a
+  four-component calculation.
+- Not available with `--spin-free` (the spin-dependent part is removed after
+  the decoupling, so there is no four-component state that it belongs to).
+  With `--screening snso` the decoupling is still that of the bare nuclei.
+- Checks: the density integrates to the number of electrons (7·10⁻¹⁵), and
+  GIMIC reproduces the exporter's reference points within 3·10⁻¹⁰ au. HF
+  molecule, uncontracted STO-3G, shell at 0.03 bohr from F: the current
+  differs from the four-component one by 1.5·10⁻² (relative, rms) with the
+  Pauli operator and by 2.0·10⁻³ in four-component form, which is the
+  difference between the Hamiltonians there (`check_x2c_giao.py`, and
+  `check_xdens2c.py --x2c --picture-change` for the table by shells).
+
+## Speed of the `x2c-giao` response
+
+Since 28 December 2026 the response is solved in the scalar basis functions
+with the matrices split into their Pauli parts (P = Σ_k P^k ⊗ σ_k), with the
+non-relativistic London-orbital integrals of libcint and the
+non-relativistic exchange–correlation routines (the kernel of the
+closed-shell reference acts on the density as a singlet and on each
+component of the spin density as a triplet). The earlier code worked with
+spinor integrals and is kept as `x2c_giao_response_spinors` for comparison:
+the densities agree to 10⁻¹³ (HBr HF, LDA, PBE0; HI PBE), and the response of
+H2S with PBE0 in uncontracted cc-pVDZ took 8.7 s instead of 158.7 s on four
+cores.
 
 ## Screened spin–orbit coupling
 
