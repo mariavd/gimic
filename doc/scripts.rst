@@ -11,7 +11,8 @@ current through an integration plane resolved into thin slices) are its
 default; ``--mode integral`` integrates over the plane without slices, and
 ``--mode 3d`` computes the current density in a box around the molecule (see
 the section on the current density in 3D below), ``--mode stagnation`` traces
-the stagnation graph, and ``--mode shielding``
+the stagnation graph, ``--mode lorentz`` finds the critical points of the
+isotropically averaged Lorentz force density, and ``--mode shielding``
 the nuclear magnetic shieldings and the magnetizability with their spatial
 contributions (see the section on shielding densities below). GIMIC computes all slices of a profile in
 one run (keyword ``slice_thickness``, see the grids section), in parallel with
@@ -400,6 +401,31 @@ bohr, and ``paraview_stagnation.py``, which opens them in ParaView with the
 lines as tubes coloured by type: paratropic red, diatropic green, saddle
 blue (``paraview --script=stagnation/paraview_stagnation.py``).
 
+Critical points of the Lorentz force density
+--------------------------------------------
+
+``gimic-prepare --mode lorentz`` runs ``calc=lorentz`` (see
+:ref:`lorentz-critical-points`) in the directory ``lorentz``::
+
+   gimic-prepare --mode lorentz
+   gimic-prepare --mode lorentz --spacing 0.05 --threads 8 --yes
+   gimic-prepare --rerun lorentz/settings.json --margin 6 --suffix wide
+
+No field and no bond are needed. ``--margin X`` sets how far the searched
+box reaches beyond the outermost nuclei (default 4 bohr), ``--spacing X``
+the spacing of the starting points (default 0.1 bohr) and ``--rho-min X``
+the electron density below which critical points are left out (default
+0.001). The script prints the number of critical points of each kind and
+the sum of their indices. The directory holds ``lorentz_cp.txt``,
+``lorentz_cp.vtp`` and ``mol-bohr.cml``, all in bohr, and
+``paraview_lorentz.py``, which shows the points as spheres: attractors
+green, repellers red, saddles blue
+(``paraview --script=lorentz/paraview_lorentz.py``).
+
+The field itself is written by ``--mode 3d`` runs with ``lorentz=on``
+added to the input, or on the numgrid grid with
+``gimic-prepare --mode shielding --lorentz`` (see below).
+
 Shielding densities and magnetizability
 ---------------------------------------
 
@@ -485,6 +511,12 @@ Options, each with its default:
     The magnetic field, as in ``--mode 3d``; default ``0 0 -1``. Only
     ``jvec.vtu`` depends on it: the shieldings and the magnetizability use
     the whole current density tensor.
+``--lorentz``, ``--tensor-trace``
+    Also write the isotropically averaged Lorentz force density
+    (``lorentz.txt``, ``lorentz.vtu``, a vector field) and a third of the
+    trace of the current density tensor (``jtrace.txt``, ``jtrace.vtu``) on
+    the same grid and mesh; see :ref:`tensor-parts`.
+
 ``--angular MIN MAX``, ``--radial-precision X``
     The numgrid grid: the fewest and the most angular points per radial
     shell (default 86 and 302) and the radial precision (default 1e-12).

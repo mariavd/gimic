@@ -290,7 +290,8 @@ contains
 
     ! Write the divergence of the isotropically averaged Lorentz force
     ! density per unit of B^2 (DIAL) to dial.txt (all grids: x, y, z, div f)
-    ! and dial.vti (evenly spaced grids). Atomic units. Negative where the
+    ! and dial.vti (evenly spaced grids) or dial.vtu (file and quadrature
+    ! grids, if the mesh grid.1.ele is there). Atomic units. Negative where the
     ! local contribution to the magnetizability is diamagnetic, positive
     ! where it is paramagnetic; -rho/4 for a closed-shell atom.
     subroutine dial_plots(this)
@@ -299,6 +300,10 @@ contains
 
         integer(I4) :: i, j, k, p1, p2, p3, n, np, fd
         real(DP), allocatable :: val(:,:,:)
+        integer(int32), allocatable :: cells(:,:)
+        real(DP), allocatable :: xyz(:,:)
+        integer :: ncells, dummy1, dummy2
+        logical :: elements_exists
 
         if (.not.allocated(this%dial)) return
         call get_grid_size(this%grid, p1, p2, p3)
@@ -327,6 +332,25 @@ contains
             val=reshape(this%dial(1:np), (/p1,p2,p3/))
             call write_vtk_imagedata('dial.vti', this%grid, val)
             deallocate(val)
+        else
+            inquire(file='grid.1.ele', exist=elements_exists)
+            if (elements_exists) then
+                open(GRIDELE, file='grid.1.ele')
+                read(GRIDELE, *) ncells, dummy1, dummy2
+                allocate(cells(4,ncells))
+                do n=1,ncells
+                    read(GRIDELE, *) dummy1, cells(1:4,n)
+                end do
+                close(GRIDELE)
+                allocate(xyz(3,np))
+                do n=1,np
+                    call get_grid_index(this%grid, n, i, j, k)
+                    xyz(:,n)=gridpoint(this%grid, i, j, k)
+                end do
+                call write_vtk_scalar_unstructuredgrid('dial.vtu', xyz, &
+                    this%dial(1:np), cells)
+                deallocate(xyz, cells)
+            end if
         end if
     end subroutine
 

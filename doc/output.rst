@@ -35,6 +35,7 @@ With ``lorentz=on`` and ``trace=on`` (Essential section), see :ref:`tensor-parts
 * ``lorentz.vti``: the same vector field, written for evenly spaced grids
 * ``jtrace.txt``: one line per grid point: x,y,z in bohr and a third of the trace of the current density tensor, in atomic units
 * ``jtrace.vti``: the same, written for evenly spaced grids
+* ``lorentz.vtu``, ``jtrace.vtu``: the same two fields on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
 
 With ``velocity=on`` (Essential section), see :doc:`input`:
 
@@ -54,6 +55,7 @@ With ``lorentz=on`` (Essential section), see :ref:`tensor-parts`:
 
 * ``dial.txt``: one line per grid point: x,y,z in bohr and the divergence of the isotropically averaged Lorentz force density per B², in atomic units
 * ``dial.vti``: the same, written for evenly spaced grids
+* ``dial.vtu``: the same on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
 
 With ``vorticity=on`` (Essential section):
 

@@ -866,7 +866,9 @@ contains
     ! (jvec). It is a pseudoscalar and vanishes on mirror planes.
     !
     ! lorentz.txt (x, y, z, f_x, f_y, f_z) and jtrace.txt (x, y, z, trace/3)
-    ! for every grid, lorentz.vti and jtrace.vti for evenly spaced grids.
+    ! for every grid, lorentz.vti and jtrace.vti for evenly spaced grids,
+    ! lorentz.vtu and jtrace.vtu for file and quadrature grids if the mesh
+    ! grid.1.ele is there.
     ! Atomic units. Only for the total current.
     subroutine tensor_parts_plots(this)
         use vtkplot_module
@@ -876,14 +878,28 @@ contains
         real(DP), dimension(:,:), pointer :: t
         real(DP), allocatable :: f(:,:), tr(:)
         real(DP), allocatable :: vec(:,:,:,:), val(:,:,:)
+        real(DP), allocatable :: xyz(:,:)
+        integer(int32), allocatable :: cells(:,:)
         real(DP) :: fmax
-        logical :: is_regular
+        logical :: is_regular, has_mesh
 
         call get_grid_size(this%grid, p1, p2, p3)
         np=p1*p2*p3
         t => this%tens
         is_regular = trim(this%grid%mode) /= 'file' .and. &
             trim(this%grid%gtype) == 'even'
+        ! file and quadrature grids: .vtu files on the tetrahedral mesh
+        has_mesh=.false.
+        if (.not.is_regular) then
+            call read_mesh_cells(np, cells, has_mesh)
+            if (has_mesh) then
+                allocate(xyz(3,np))
+                do n=1,np
+                    call get_grid_index(this%grid, n, i, j, k)
+                    xyz(:,n)=gridpoint(this%grid, i, j, k)
+                end do
+            end if
+        end if
 
         if (settings%lorentz) then
             allocate(f(3,np))
@@ -912,6 +928,9 @@ contains
                 end do
                 call write_vtk_vector_imagedata('lorentz.vti', this%grid, vec)
                 deallocate(vec)
+            else if (has_mesh) then
+                call write_vtk_vector_unstructuredgrid('lorentz.vtu', xyz, &
+                    transpose(f), cells)
             end if
             deallocate(f)
             call nl
@@ -943,9 +962,40 @@ contains
                 end do
                 call write_vtk_imagedata('jtrace.vti', this%grid, val)
                 deallocate(val)
+            else if (has_mesh) then
+                call write_vtk_scalar_unstructuredgrid('jtrace.vtu', xyz, &
+                    tr, cells)
             end if
             deallocate(tr)
             call nl
+        end if
+    end subroutine
+
+    ! The tetrahedra of the mesh grid.1.ele, if the file is there and fits a
+    ! grid of np points
+    subroutine read_mesh_cells(np, cells, ok)
+        use iso_fortran_env, only: int32
+        integer(I4), intent(in) :: np
+        integer(int32), allocatable, intent(out) :: cells(:,:)
+        logical, intent(out) :: ok
+
+        integer(int32) :: ncells, dummy1, dummy2, n
+
+        inquire(file='grid.1.ele', exist=ok)
+        if (.not.ok) return
+        open(GRIDELE, file='grid.1.ele')
+        read(GRIDELE, *) ncells, dummy1, dummy2
+        allocate(cells(4,ncells))
+        do n=1,ncells
+            read(GRIDELE, *) dummy1, cells(1:4,n)
+        end do
+        close(GRIDELE)
+        if (ncells > 0) then
+            if (maxval(cells) > np .or. minval(cells) < 1) then
+                call msg_warn('grid.1.ele does not belong to this grid: &
+                    &no .vtu files for lorentz and trace')
+                ok=.false.
+            end if
         end if
     end subroutine
 

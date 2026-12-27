@@ -177,6 +177,30 @@ if r.returncode != 0 or 'strengths=off' not in open(os.path.join(a.work_dir, 'st
     sys.exit(r.stdout + 'gimic-prepare --rerun of a stagnation run with --no-strengths failed')
 print('gimic-prepare --mode stagnation: axis of benzene %.3f nA/T' % opens[0])
 
+# --mode lorentz: the critical points of the isotropically averaged Lorentz
+# force density; benzene has 18 + 36 + 31 + 14 of them
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'lorentz', '--spacing', '0.2',
+       '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode lorentz failed')
+dl = os.path.join(a.work_dir, 'lorentz')
+for n in ('gimic.inp', 'gimic.out', 'lorentz_cp.txt', 'lorentz_cp.vtp', 'mol-bohr.cml', 'settings.json',
+          'paraview_lorentz.py'):
+    if not os.path.exists(os.path.join(dl, n)):
+        sys.exit('missing %s' % os.path.join(dl, n))
+compile(open(os.path.join(dl, 'paraview_lorentz.py')).read(), 'paraview_lorentz.py', 'exec')
+counts = [int(l.split()[-1]) for l in r.stdout.splitlines() if re.search(r',\s+n[0-3] = ', l)]
+if counts != [18, 36, 31, 14]:
+    sys.exit('gimic-prepare --mode lorentz: expected 18, 36, 31 and 14 critical points, got %s' % counts)
+with open(os.path.join(dl, 'settings.json')) as f:
+    recl = json.load(f)
+if recl['mode'] != 'lorentz' or abs(recl['spacing'] - 0.2) > 1e-12:
+    sys.exit('lorentz/settings.json does not record the settings')
+print('gimic-prepare --mode lorentz: %d critical points' % sum(counts))
+
 # --mode shielding: the numgrid grid, the mesh, shieldings of two nuclei and
 # the magnetizability, one binary .vtu per nucleus. Needs numgrid and SciPy.
 try:
@@ -187,7 +211,7 @@ except ImportError as e:
 before = sorted(os.listdir(a.work_dir))
 # a coarse grid (14 angular points per shell) to keep the test short
 cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--nuclei', '7', '1',
-       '--angular', '14', '14', '--threads', '2', '--yes']
+       '--angular', '14', '14', '--lorentz', '--tensor-trace', '--threads', '2', '--yes']
 r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
 if a.verbose or r.returncode != 0:
     print(r.stdout)
@@ -195,7 +219,8 @@ if r.returncode != 0:
     sys.exit('gimic-prepare --mode shielding failed')
 ds = os.path.join(a.work_dir, 'shielding')
 for n in ('gimic.inp', 'gimic.out', 'gridfile.grd', 'grid_w.grd', 'coord.au', 'nelpts.info', 'grid.1.ele',
-          'mol-bohr.cml', 'settings.json', 'shieldings.txt', 'sigma_1.vtu', 'sigma_7.vtu', 'intchi.vtu', 'jvec.vtu'):
+          'mol-bohr.cml', 'settings.json', 'shieldings.txt', 'sigma_1.vtu', 'sigma_7.vtu', 'intchi.vtu', 'jvec.vtu',
+          'lorentz.txt', 'lorentz.vtu', 'jtrace.txt', 'jtrace.vtu'):
     if not os.path.exists(os.path.join(ds, n)):
         sys.exit('missing %s' % os.path.join(ds, n))
 sigma = sorted(n for n in os.listdir(ds) if n.startswith('sigma'))

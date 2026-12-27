@@ -24,7 +24,7 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral,divj,edens,vortex,stagnation
+calc=cdens,integral,divj,edens,vortex,stagnation,lorentz
     This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
     ’integral’ – integrate the current flow through a cut-plane,
@@ -34,7 +34,9 @@ calc=cdens,integral,divj,edens,vortex,stagnation
     the point where an integration plane should start (it needs no grid;
     see “The vortex origin” in the chapter on grids), ’stagnation’ – trace
     the stagnation graph of the current density (no grid either; see the
-    chapter “The stagnation graph”). Each of these options
+    chapter “The stagnation graph”), ’lorentz’ – find the critical points
+    of the isotropically averaged Lorentz force density (no grid and no
+    field; see :ref:`lorentz-critical-points`). Each of these options
     have their own respective sections to specify options and grids.
 
 title
@@ -567,8 +569,8 @@ lorentz=off
     points to the nucleus. The critical points of the field, where
     :math:`\mathbf{f} = 0`, are analysed like those of the gradient of the
     electron density by M. Orza, F. F. Summa, R. Zanasi and G. Monaco,
-    *Molecules* **29**, 4502 (2024). GIMIC writes the field; it does not
-    search for the critical points.
+    *Molecules* **29**, 4502 (2024); ``calc=lorentz`` finds them (see
+    :ref:`lorentz-critical-points`).
 
     With ``calc=divj``: write the divergence of :math:`\mathbf{f}`
     (called DIAL in the papers above) from the same six displaced points as
@@ -594,7 +596,75 @@ trace=off
 Both keywords are for closed-shell and open-shell (total current)
 calculations in a uniform field. They are ignored with ``nucleus`` and
 refused with a finite-field density (``xdensff``), where the tensor is not
-available. The output files are listed in :doc:`output`.
+available. The output files are listed in :doc:`output`. On a grid read
+from a file, and on Gauss grids, the fields are also written on the
+tetrahedral mesh ``grid.1.ele`` when that file is there (``lorentz.vtu``,
+``jtrace.vtu``, ``dial.vtu``), like ``jvec.vtu``;
+``gimic-prepare --mode shielding --lorentz --tensor-trace`` makes the grid
+and the mesh (see :doc:`scripts`).
+
+.. _lorentz-critical-points:
+
+Critical points of the Lorentz force density
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``calc=lorentz`` searches for the points where the isotropically averaged
+Lorentz force density :math:`\mathbf{f}` vanishes and classifies them. The
+field depends neither on the direction of the magnetic field nor on an
+origin, so the calculation needs no ``magnet`` and no grid::
+
+    calc=lorentz
+    basis="MOL"
+    xdens="XDENS"
+
+    Lorentz {
+    }
+
+A critical point is classified by the eigenvalues of the Jacobian
+:math:`\partial f_\alpha / \partial x_\beta` as (rank, signature), as in
+the topology of the electron density: (3,-3) is an attractor, on which the
+field lines end (in every atom there is one close to the nucleus, and
+others lie in bonds), (3,+3) a repeller, and (3,-1) and (3,+1) are saddles.
+The trace of the Jacobian is the divergence of the field (DIAL): negative,
+diamagnetic, at attractors and positive, paramagnetic, at repellers.
+
+GIMIC evaluates :math:`\mathbf{f}` on a grid in a box around the nuclei
+and starts Newton's method from every nucleus, from every cell of the grid
+in whose corners each component of the field takes both signs, and from
+every grid point where the field is weaker than at all its neighbours. The
+Jacobian comes from central differences. The run is parallelised with
+OpenMP and takes seconds for a small molecule.
+
+Section: Lorentz
+    margin=4.0
+        The box reaches this far beyond the outermost nuclei (bohr).
+
+    spacing=0.1
+        Spacing of the grid of starting points (bohr). The time grows with
+        the third power of its inverse. With 0.2 some critical points of
+        ethyne and ethene are missed; a triple bond may need 0.05.
+
+    rho_min=1.0e-3
+        Critical points where the electron density is below this value
+        (atomic units) are left out. Far from the molecule the field is
+        tiny, and zeros found there come and go with the basis set.
+
+The points are printed and written to ``lorentz_cp.txt`` (type,
+coordinates in bohr, the nearest atom and its distance, the electron
+density, the divergence and the eigenvalues; a ``c`` after the type marks a
+complex pair of eigenvalues) and to ``lorentz_cp.vtp`` for ParaView (point
+arrays ``signature``, ``rank``, ``negative``, ``focus``, ``rho``,
+``div_f``), with the molecule in ``mol-bohr.cml``. The file ends with the
+number of points of each kind, :math:`n_3, n_2, n_1, n_0` for 3, 2, 1 and 0
+negative eigenvalues, and the alternating sum
+:math:`-n_3 + n_2 - n_1 + n_0`, which Orza *et al.* find to be -1 for
+molecules without a ring and +1 for monocyclic ones. A different value
+means that points are missing: lower ``spacing``, or look at ``rho_min``.
+GIMIC reproduces the counts of their Table 1 for LiH, methane, ethyne,
+ethene (BHandHLYP/aug-pc-2) and benzene. The set of critical points
+depends on the basis set, as the authors note.
+
+``calc=lorentz`` is not available with ``nucleus`` or a finite-field
+density.
 
 Modulus of the current density
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
