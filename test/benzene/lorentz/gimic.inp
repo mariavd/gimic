@@ -1,0 +1,35 @@
+# The isotropically averaged Lorentz force density (lorentz.txt, lorentz.vti)
+# and a third of the trace of the current density tensor (jtrace.txt,
+# jtrace.vti) on a plane 1 bohr above benzene
+calc=cdens
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell=false
+magnet=[0.0, 0.0, -1.0]
+
+Grid(base) {
+    type=even
+    origin=[-6.0, -6.0, 1.0]
+    ivec=[1.0, 0.0, 0.0]
+    jvec=[0.0, 1.0, 0.0]
+    lengths=[12.0, 12.0, 0.0]
+    grid_points=[17, 17, 30]
+}
+
+Advanced {
+    vti_format=ascii   # the reference files are text
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}
+
+Essential {
+    lorentz=on
+    trace=on
+}

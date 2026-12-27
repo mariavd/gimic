@@ -39,6 +39,11 @@ ParaView). The options are --field, --ring or --fixcoord (centre of the
 searched region), --radius, --height, --planes, --direction,
 --no-strengths, --separatrices, --streamlines and --domains.
 
+--mode lorentz finds and classifies the critical points of the
+isotropically averaged Lorentz force density (directory lorentz:
+lorentz_cp.txt, lorentz_cp.vtp and mol-bohr.cml for ParaView). It needs no
+field; the options are --margin, --spacing and --rho-min.
+
 --mode shielding computes the shielding constants of the chosen nuclei
 (--nuclei, default all) and the magnetizability on a numgrid grid, and writes
 the shielding densities as one .vtu file per nucleus for ParaView (directory
@@ -52,6 +57,9 @@ tensors of the chosen nuclei with their densities (rotg.vtu, nsr_<N>.vtu);
 --isotope-masses and --nuclear-g take one number per atom (0: the default);
 --rotational-density electronic writes xi - xi_dia and sigma - sigma_dia
 densities (without the inertia tensor and the nuclear factors) instead.
+--lorentz adds the isotropically averaged Lorentz force density
+(lorentz.txt, lorentz.vtu) and --tensor-trace a third of the trace of the
+current density tensor (jtrace.txt, jtrace.vtu).
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
@@ -1714,6 +1722,156 @@ def main_stagnation(args, ask, atoms, rec):
     print('ParaView: paraview --script=%s (paratropic red, diatropic green, saddle blue)' % script)
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
 
+# -------------------------------------------------------------- Lorentz force density
+
+INPUT_LORENTZ = """# GIMIC input written by gimic-prepare {version} on {date}
+# critical points of the isotropically averaged Lorentz force density
+
+calc=lorentz
+title="critical points of the Lorentz force density"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell={openshell}
+
+Lorentz {{
+    margin={margin:.4f}      # the box: this far beyond the outermost nuclei (bohr)
+    spacing={spacing:.4f}     # grid of starting points (bohr)
+    rho_min={rho_min:.3e}   # no critical points below this electron density
+}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+"""
+
+# green = attractor (diamagnetic), red = repeller (paramagnetic), blue = saddle
+PARAVIEW_LORENTZ = """# ParaView script written by gimic-prepare: paraview --script={name}
+# Critical points of the isotropically averaged Lorentz force density (bohr):
+# attractors (3,-3) green, repellers (3,+3) red, saddles (3,-1) blue and
+# (3,+1) light blue.
+import os
+from paraview.simple import *
+
+here = os.path.dirname(os.path.abspath(__file__))
+view = GetActiveViewOrCreate('RenderView')
+
+points = XMLPolyDataReader(registrationName='critical points', FileName=[os.path.join(here, 'lorentz_cp.vtp')])
+balls = Glyph(registrationName='critical points as spheres', Input=points, GlyphType='Sphere')
+balls.ScaleArray = ['POINTS', 'No scale array']
+balls.ScaleFactor = 0.12
+balls.GlyphMode = 'All Points'
+rep = Show(balls, view)
+ColorBy(rep, ('POINTS', 'signature'))
+lut = GetColorTransferFunction('signature')
+lut.InterpretValuesAsCategories = 1
+lut.Annotations = ['-3', 'attractor (3,-3)', '-1', 'saddle (3,-1)', '1', 'saddle (3,+1)', '3', 'repeller (3,+3)']
+lut.IndexedColors = [0.173, 0.627, 0.173, 0.122, 0.467, 0.706, 0.682, 0.780, 0.910, 0.839, 0.153, 0.157]
+
+mol = os.path.join(here, 'mol-bohr.cml')
+if os.path.exists(mol):
+    molecule = CMLMoleculeReader(registrationName='molecule', FileName=mol)
+    Show(molecule, view)
+
+view.ResetCamera()
+Render()
+"""
+
+
+def main_lorentz(args, ask, atoms, rec):
+    """the critical points of the isotropically averaged Lorentz force
+    density (calc=lorentz)"""
+    p = {'mode': 'lorentz', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+    if args.tropicity:
+        sys.exit('--tropicity does not go with --mode lorentz')
+    if four_c_setting(args, rec, quiet=True):
+        sys.exit('--mode lorentz has not been tested with four-component densities (XDENS4C)')
+    if args.field:
+        print('--field is not used: the Lorentz force density is an average over all field directions')
+
+    def number(name, given, default, length=True):
+        if given is not None:
+            try:
+                x = float(given)
+            except ValueError:
+                sys.exit('--%s: a number' % name.replace('_', '-'))
+            if x <= 0:
+                sys.exit('--%s: a positive number' % name.replace('_', '-'))
+            return ask.length(given) if length else x
+        return rec[name] if rec and rec.get(name) is not None else default
+
+    if args.margin and len(args.margin) != 1:
+        sys.exit('--margin: one number with --mode lorentz')
+    p['margin'] = number('margin', args.margin[0] if args.margin else None, 4.0)
+    p['spacing'] = number('spacing', args.spacing, 0.1)
+    p['rho_min'] = number('rho_min', args.rho_min, 1.0e-3, length=False)
+
+    dirname = 'lorentz' + (('_' + args.suffix) if args.suffix else '')
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(INPUT_LORENTZ.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                                     openshell='true' if p['openshell'] else 'false',
+                                     margin=p['margin'], spacing=p['spacing'], rho_min=p['rho_min']))
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+    script = os.path.join(dirname, 'paraview_lorentz.py')
+    with open(script, 'w') as f:
+        f.write(PARAVIEW_LORENTZ.format(name=script))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    for l in full.splitlines():
+        if re.search(r'Box from|to <x,y,z>|Spacing of the seed grid|WARN|ERROR', l):
+            print('  ' + l.strip())
+    lo = [min(a[k + 1] for a in atoms) - p['margin'] for k in range(3)]
+    hi = [max(a[k + 1] for a in atoms) + p['margin'] for k in range(3)]
+    nseed = 1
+    for k in range(3):
+        nseed *= int((hi[k] - lo[k]) / p['spacing']) + 1
+    print('  %d starting points; the run time grows with the third power of 1/spacing' % nseed)
+
+    p['dirname'] = dirname
+    p['angstrom'] = args.angstrom
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    if args.dry_run:
+        print('Input and settings.json written; not running (--dry-run)')
+        return
+    if not run_gimic(args, ask, p, dirname, result='grep "^# " lorentz_cp.txt | tail -8'):
+        return
+    out = os.path.join(dirname, 'lorentz_cp.txt')
+    if not os.path.exists(out):
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC wrote no lorentz_cp.txt: see %s/gimic.out' % dirname)
+    with open(out) as f:
+        rows = f.readlines()
+    tail = False
+    for l in rows:
+        tail = tail or l.startswith('# critical points')
+        if tail:
+            print('  ' + l[1:].strip())
+    print('written %s/lorentz_cp.txt, lorentz_cp.vtp and mol-bohr.cml (all in bohr)' % dirname)
+    print('In ParaView: paraview --script=%s (attractors green, repellers red, saddles blue)' % script)
+    print('The set of critical points depends on the basis set; check it with a smaller --spacing.')
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
 # -------------------------------------------------------------- shielding densities
 
 INPUT_SHIELDING = """# GIMIC input written by gimic-prepare {version} on {date}
@@ -1748,7 +1906,7 @@ Advanced {{
 Essential {{
     prop=on
     acid=off
-    jmod=off
+    jmod=off{parts}
 }}
 
 Properties {{
@@ -2180,6 +2338,14 @@ def main_shielding(args, ask, rec):
     p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
     p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
     p['anapole'] = True if args.anapole or args.anapole_origin else setting('anapole', None, False)
+    # the antisymmetric part and the trace of the current density tensor
+    p['lorentz'] = True if args.lorentz else setting('lorentz', None, False)
+    p['tensor_trace'] = True if args.tensor_trace else setting('tensor_trace', None, False)
+    if p['lorentz'] or p['tensor_trace']:
+        if p['nucleus']:
+            sys.exit('--lorentz and --tensor-trace do not go with --nucleus (they are for a uniform magnetic field)')
+        if four_c:
+            sys.exit('--lorentz and --tensor-trace have not been tested with four-component densities (XDENS4C)')
     p['anapole_origin'] = setting('anapole_origin', args.anapole_origin, None)
     p['rotational_g'] = True if args.rotational_g else setting('rotational_g', None, False)
     p['spin_rotation'] = True if args.spin_rotation else setting('spin_rotation', None, False)
@@ -2308,6 +2474,8 @@ def main_shielding(args, ask, rec):
                                   bx=B[0], by=B[1], bz=B[2], vtu_format=p['vtu_format'],
                                   openshell='true' if p['openshell'] else 'false',
                                   shielding='on' if p['shielding'] else 'off',
+                                  parts=('\n    lorentz=on' if p['lorentz'] else '') +
+                                        ('\n    trace=on' if p['tensor_trace'] else ''),
                                   magnetizability='on' if p['magnetizability'] else 'off',
                                   nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '',
                                   anapole=('\n    anapole=on' + ('\n    anapole_origin=[%s]' % ', '.join(repr(float(x)) for x in p['anapole_origin'])
@@ -2369,6 +2537,10 @@ def main_shielding(args, ask, rec):
                  size_string(one), size_string(total)))
         if p['anapole']:
             print('  and anapole.vtu, about %s' % size_string(vtu_size(npts, ncells, 4, 1, ascii)))
+        if p['lorentz']:
+            print('  and lorentz.vtu, about %s' % size_string(vtu_size(npts, ncells, 1, 3, ascii)))
+        if p['tensor_trace']:
+            print('  and jtrace.vtu, about %s' % size_string(vtu_size(npts, ncells, 1, 1, ascii)))
         nrot = (1 if p['rotational_g'] else 0) + (len(chosen_nsr) if p['spin_rotation'] else 0)
         if nrot:
             print('  and %s%s, about %s each' % ('rotg.vtu' if p['rotational_g'] else '',
@@ -2458,6 +2630,11 @@ def main_shielding(args, ask, rec):
         if p['anapole']:
             print('%s/anapole.vtu has the arrays anapole (density of the isotropic anapole magnetizability) and' % dirname)
             print('anapole_xx, anapole_yy, anapole_zz (densities of the diagonal elements), in a.u. per bohr^3.')
+        if p['lorentz']:
+            print('%s/lorentz.vtu has the isotropically averaged Lorentz force density per B^2 (a.u.), a vector field' % dirname)
+            print('that does not depend on the field direction or on an origin.')
+        if p['tensor_trace']:
+            print('%s/jtrace.vtu has a third of the trace of the current density tensor (a.u.).' % dirname)
         if rotational and p['rotational_density'] == 'electronic':
             print('%s/rotg.vtu and nsr_<N>.vtu have the densities of xi - xi_dia(centre of mass) in a.u. and of' % dirname)
             print('sigma - sigma_dia(nucleus) in ppm, per bohr^3: the diagonal elements in the principal axes of')
@@ -2474,7 +2651,7 @@ def main_shielding(args, ask, rec):
 
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'stagnation', 'shielding'], default=None,
+    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'stagnation', 'lorentz', 'shielding'], default=None,
                     help='slices along the width (current), the height (vertical), both (squares), or no slices (integral); '
                          '3d: the current density in a box around the molecule (jvec.vti for ParaView); '
                          'stagnation: the stagnation graph and the current strengths of its lines')
@@ -2493,12 +2670,14 @@ def parse_args():
     ap.add_argument('--distance', type=str, metavar='X', help='position of the plane along the bond from atom A1 [midpoint]')
     ap.add_argument('--slice', type=str, metavar='X', help='slice thickness [0.02; squares 0.25]')
     ap.add_argument('--spacing', type=str, metavar='X', help='grid spacing along the height [from the slice thickness]; '
-                                                             '3d: distance between the grid points [0.5; 1 above 100 atoms]')
+                                                             '3d: distance between the grid points [0.5; 1 above 100 atoms]; '
+                                                             'lorentz: spacing of the starting points of the search [0.1]')
     ap.add_argument('--field', nargs='+', metavar='B', help='magnetic field: three components, "ring" (normal of the ring plane) or "X" (magnet_axis=X) [0 0 -1]; '
                                                             '3d: three components, "molecule" (normal of the mean plane of all atoms) or "ring"')
     ap.add_argument('--margin', nargs='+', type=str, metavar='X',
                     help='3d: space between the outermost atoms and the faces of the box, one value or three (x y z) '
-                         '[8, and 4 along the field when it is along x, y or z]')
+                         '[8, and 4 along the field when it is along x, y or z]; '
+                         'lorentz: one value, the searched box reaches this far beyond the outermost nuclei [4]')
     ap.add_argument('--radius', type=str, metavar='X', help='stagnation: radius of the searched cylinder around the centre [the atoms plus 3.5 bohr]')
     ap.add_argument('--height', type=str, metavar='X', help='stagnation: half height of the cylinder along the field [6 bohr]')
     ap.add_argument('--planes', nargs='+', type=str, metavar='X',
@@ -2553,6 +2732,12 @@ def parse_args():
                     help='3d, shielding: the current induced by the magnetic moment of nucleus K instead of by a field '
                          '(needs XDENS_NUC from pyscf2gimic.py --nuclei); with --mode shielding the integrals are the '
                          'orbital part (DSO + PSO) of the spin-spin couplings of K with the --nuclei')
+    ap.add_argument('--rho-min', type=str, metavar='X',
+                    help='lorentz: no critical points where the electron density is below this [0.001 a.u.]')
+    ap.add_argument('--lorentz', action='store_true',
+                    help='shielding: also write the isotropically averaged Lorentz force density (lorentz.txt, lorentz.vtu)')
+    ap.add_argument('--tensor-trace', action='store_true',
+                    help='shielding: also write a third of the trace of the current density tensor (jtrace.txt, jtrace.vtu)')
     ap.add_argument('--anapole', action='store_true', help='shielding: also compute the anapole magnetizability (anapole.vtu)')
     ap.add_argument('--anapole-origin', nargs=3, type=float, metavar='C',
                     help='shielding: origin for the anapole magnetizability in bohr [centre of the nuclei]; implies --anapole')
@@ -2644,6 +2829,8 @@ def main():
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
     if nuc_wanted and mode == 'stagnation':
         sys.exit('--nucleus does not go with --mode stagnation (the field of a nuclear moment has no single direction)')
+    if nuc_wanted and mode == 'lorentz':
+        sys.exit('--nucleus does not go with --mode lorentz (the Lorentz force density is for a uniform magnetic field)')
     if nuc_wanted and mode != '3d':
         sys.exit('--nucleus goes with --mode 3d and --mode shielding only')
     four_c = four_c_setting(args, rec, quiet=(mode == '3d'))
@@ -2662,6 +2849,8 @@ def main():
         return main_3d(args, ask, atoms, rec)
     if mode == 'stagnation':
         return main_stagnation(args, ask, atoms, rec)
+    if mode == 'lorentz':
+        return main_lorentz(args, ask, atoms, rec)
     p = {'mode': mode, 'openshell': args.openshell or bool(rec and rec.get('openshell')),
          'tropicity': args.tropicity or bool(rec and rec.get('tropicity')),
          'four_component': four_c}

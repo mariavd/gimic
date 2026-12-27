@@ -54,6 +54,8 @@ module stagnation_module
     implicit none
 
     public stagnation_graph
+    ! also used by the critical points of the Lorentz force density
+    public solve3, eigenvalues3, write_cml
     private
 
     integer(I4), parameter :: KIND_PARA = 0, KIND_DIA = 1, KIND_SADDLE = 2, &

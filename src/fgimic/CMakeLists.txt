@@ -14,6 +14,7 @@ add_executable(gimic.bin
     velocity.f90
     vortex.f90
     stagnation.f90
+    lorentzcp.f90
     )
 target_link_libraries(gimic.bin gimic2)
 

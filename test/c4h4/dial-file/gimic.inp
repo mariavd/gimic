@@ -1,0 +1,29 @@
+# The divergence of the isotropically averaged Lorentz force density (DIAL)
+# on a grid read from a file, with the tetrahedral mesh grid.1.ele: dial.vtu
+calc=divj
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell=false
+magnet=[0.0, 0.0, -1.0]
+
+Grid(file) {
+     file=gridfile.grd
+}
+
+Advanced {
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+    vtu_format=ascii    # the reference files are text
+    divj_step=1.0e-3
+}
+
+Essential {
+    lorentz=on
+}

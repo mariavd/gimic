@@ -1,0 +1,23 @@
+# Critical points of the isotropically averaged Lorentz force density of
+# benzene: 18 attractors, 36 + 31 saddles and 14 repellers, as in Table 1
+# of M. Orza et al., Molecules 29, 4502 (2024)
+calc=lorentz
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell=false
+
+Lorentz {
+    spacing=0.2     # coarser than the default, to keep the test short
+}
+
+Advanced {
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}

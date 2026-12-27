@@ -19,6 +19,14 @@
 ! with S and W the symmetric and antisymmetric parts of G, are written as
 ! well (see vorticity_plots). Q > 0 where rotation dominates over strain.
 !
+! With Essential.lorentz=on the six tensors also give the divergence of the
+! isotropically averaged Lorentz force density f (see tensor_parts_plots in
+! jfield.f90),
+!
+!   div f = -1/12 sum_abc eps_abc dT(b,c)/dx_a,
+!
+! which does not depend on the direction of the field (see dial_plots).
+!
 ! Parallelised with OpenMP only.
 !
 module divj_class
@@ -39,10 +47,13 @@ module divj_class
         real(DP), dimension(:), allocatable :: div
         ! G(a,c) = dJ_a/dx_c at element a+3*(c-1), with vorticity=on
         real(DP), dimension(:,:), allocatable :: jac
+        ! divergence of the Lorentz force density, with lorentz=on
+        real(DP), dimension(:), allocatable :: dial
         type(grid_t), pointer :: grid
     end type
 
     public divj_t, new_divj, del_divj, calc_divj, divj_plots, vorticity_plots
+    public dial_plots
     private
 
 contains
@@ -70,6 +81,10 @@ contains
             allocate(this%jac(9,i*j*k))
             this%jac=0.d0
         end if
+        if (settings%lorentz) then
+            allocate(this%dial(i*j*k))
+            this%dial=0.d0
+        end if
 
         write(str_g, '(a,es10.3,a)') 'Central differences, step = ', &
             this%step, ' bohr'
@@ -82,6 +97,7 @@ contains
 
         deallocate(this%div)
         if (allocated(this%jac)) deallocate(this%jac)
+        if (allocated(this%dial)) deallocate(this%dial)
         nullify(this%grid)
     end subroutine
 
@@ -94,7 +110,7 @@ contains
         integer(I4) :: i, j, k, p1, p2, p3
         integer(I4) :: n, nn, ip, a, c, q
         integer(I4) :: npts
-        logical :: full
+        logical :: full, want_dial
         real(DP) :: h, jp, jm
         real(DP), dimension(3) :: r
         real(DP), dimension(:,:), allocatable :: coords, tens
@@ -110,6 +126,7 @@ contains
 
         h=this%step
         full=allocated(this%jac)
+        want_dial=allocated(this%dial)
         call get_grid_size(this%grid, p1, p2, p3)
         npts=p1*p2*p3
 
@@ -121,7 +138,7 @@ contains
 
         !$omp parallel default(none) &
         !$omp private(jt,coords,tens,n,nn,ip,i,j,k,a,c,q,r,jp,jm) &
-        !$omp shared(this,mol,xdens,spincase,npts,h,full)
+        !$omp shared(this,mol,xdens,spincase,npts,h,full,want_dial)
         call new_jtensor(jt, mol, xdens)
         allocate(coords(3,6*JT_BLOCK), tens(9,6*JT_BLOCK))
 
@@ -151,6 +168,16 @@ contains
                     jm=dot_product(tens(a:9:3,q+1), this%b)
                     this%div(n+ip-1)=this%div(n+ip-1)+(jp-jm)/(2.d0*h)
                 end do
+                if (want_dial) then
+                    ! a = 1, 2, 3 with (b,c) = (2,3), (3,1), (1,2):
+                    ! T(b,c) - T(c,b) at the points displaced along a
+                    q=6*(ip-1)
+                    this%dial(n+ip-1)=-( &
+                        (tens(8,q+1)-tens(6,q+1)) - (tens(8,q+2)-tens(6,q+2)) + &
+                        (tens(3,q+3)-tens(7,q+3)) - (tens(3,q+4)-tens(7,q+4)) + &
+                        (tens(4,q+5)-tens(2,q+5)) - (tens(4,q+6)-tens(2,q+6)) &
+                        )/(24.d0*h)
+                end if
                 if (.not.full) cycle
                 ! dJ_a/dx_c from the points displaced along c
                 do c=1,3
@@ -256,6 +283,72 @@ contains
                 end do
                 call write_vtk_scalar_unstructuredgrid(trim(base) // '.vtu', &
                     xyz, this%div(1:np), cells)
+                deallocate(xyz, cells)
+            end if
+        end if
+    end subroutine
+
+    ! Write the divergence of the isotropically averaged Lorentz force
+    ! density per unit of B^2 (DIAL) to dial.txt (all grids: x, y, z, div f)
+    ! and dial.vti (evenly spaced grids) or dial.vtu (file and quadrature
+    ! grids, if the mesh grid.1.ele is there). Atomic units. Negative where the
+    ! local contribution to the magnetizability is diamagnetic, positive
+    ! where it is paramagnetic; -rho/4 for a closed-shell atom.
+    subroutine dial_plots(this)
+        use vtkplot_module
+        type(divj_t), intent(inout) :: this
+
+        integer(I4) :: i, j, k, p1, p2, p3, n, np, fd
+        real(DP), allocatable :: val(:,:,:)
+        integer(int32), allocatable :: cells(:,:)
+        real(DP), allocatable :: xyz(:,:)
+        integer :: ncells, dummy1, dummy2
+        logical :: elements_exists
+
+        if (.not.allocated(this%dial)) return
+        call get_grid_size(this%grid, p1, p2, p3)
+        np=p1*p2*p3
+
+        call getfd(fd)
+        open(fd, file='dial.txt', status='unknown')
+        do n=1,np
+            call get_grid_index(this%grid, n, i, j, k)
+            write(fd, '(3f16.10,es20.10)') gridpoint(this%grid, i, j, k), &
+                this%dial(n)
+        end do
+        call closefd(fd)
+
+        call msg_out('Divergence of the isotropically averaged Lorentz &
+            &force density per B^2, atomic units:')
+        write(str_g, '(a,2es14.6)') '   min, max = ', minval(this%dial), &
+            maxval(this%dial)
+        call msg_out(str_g)
+        call msg_out('   written to dial.txt')
+        call nl
+
+        if (trim(this%grid%mode) /= 'file' .and. &
+            trim(this%grid%gtype) == 'even') then
+            allocate(val(p1,p2,p3))
+            val=reshape(this%dial(1:np), (/p1,p2,p3/))
+            call write_vtk_imagedata('dial.vti', this%grid, val)
+            deallocate(val)
+        else
+            inquire(file='grid.1.ele', exist=elements_exists)
+            if (elements_exists) then
+                open(GRIDELE, file='grid.1.ele')
+                read(GRIDELE, *) ncells, dummy1, dummy2
+                allocate(cells(4,ncells))
+                do n=1,ncells
+                    read(GRIDELE, *) dummy1, cells(1:4,n)
+                end do
+                close(GRIDELE)
+                allocate(xyz(3,np))
+                do n=1,np
+                    call get_grid_index(this%grid, n, i, j, k)
+                    xyz(:,n)=gridpoint(this%grid, i, j, k)
+                end do
+                call write_vtk_scalar_unstructuredgrid('dial.vtu', xyz, &
+                    this%dial(1:np), cells)
                 deallocate(xyz, cells)
             end if
         end if

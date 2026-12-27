@@ -25,6 +25,7 @@ program gimic
     use velocity_class
     use vortex_module
     use stagnation_module
+    use lorentzcp_module
     use caos_module
     use gaussint_module
     ! acid and jav stuff
@@ -133,6 +134,8 @@ contains
         settings%vtu_ascii = read_format('vtu_format')
 
         call getkw(input, 'Essential.acid', settings%acid)
+        call getkw(input, 'Essential.lorentz', settings%lorentz)
+        call getkw(input, 'Essential.trace', settings%trace)
         call getkw(input, 'Essential.jmod', settings%jmod)
         call getkw(input, 'Essential.prop', settings%prop)
         call getkw(input, 'Properties.shielding', settings%shielding)
@@ -232,6 +235,22 @@ contains
         if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
             call msg_warn('vorticity=on needs calc=divj, ignored')
             settings%vorticity=.false.
+        end if
+        if (settings%lorentz .and. settings%calc(1:5) /= 'cdens' .and. &
+            settings%calc(1:4) /= 'divj') then
+            call msg_warn('lorentz=on needs calc=cdens or calc=divj, ignored')
+            settings%lorentz=.false.
+        end if
+        if (settings%trace .and. settings%calc(1:5) /= 'cdens') then
+            call msg_warn('trace=on needs calc=cdens, ignored')
+            settings%trace=.false.
+        end if
+        if ((settings%lorentz .or. settings%trace) .and. &
+            settings%nucleus /= 0) then
+            call msg_warn('lorentz=on and trace=on are for the current &
+                &induced by a magnetic field, ignored with nucleus')
+            settings%lorentz=.false.
+            settings%trace=.false.
         end if
         call getkw(input, 'Essential.velocity', settings%velocity)
         if (settings%velocity .and. settings%calc(1:5) /= 'cdens') then
@@ -469,6 +488,10 @@ contains
         if (settings%acid) then
             call finite_field_error('Essential.acid=on (needs the tensor for &
                 &three field directions)')
+        end if
+        if (settings%lorentz .or. settings%trace) then
+            call finite_field_error('Essential.lorentz=on or trace=on &
+                &(need the tensor for three field directions)')
         end if
         if (.not.settings%use_diamag .or. .not.settings%use_paramag) then
             call finite_field_error('diamag=off or paramag=off')
@@ -731,9 +754,12 @@ contains
 
         ! the vortex origin search and the stagnation graph need no grid
         if (settings%calc(1:6) == 'vortex' .or. &
-            settings%calc(1:10) == 'stagnation') then
+            settings%calc(1:10) == 'stagnation' .or. &
+            trim(settings%calc) == 'lorentz') then
             if (settings%calc(1:6) == 'vortex') then
                 call run_vortex(mol, xdens)
+            else if (trim(settings%calc) == 'lorentz') then
+                call run_lorentz(mol, xdens)
             else
                 call run_stagnation(mol, xdens)
             end if
@@ -881,6 +907,7 @@ contains
             call calc_divj(dj, mol, xdens)
             call divj_plots(dj)
             call vorticity_plots(dj)
+            call dial_plots(dj)
 
             if (settings%is_uhf) then
                 call calc_divj(dj, mol, xdens, 'alpha')
@@ -935,6 +962,25 @@ contains
             call msg_info('Open-shell calculation: the total current is traced')
         end if
         call stagnation_graph(input, mol, xdens)
+    end subroutine
+
+    subroutine run_lorentz(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+
+        if (settings%nucleus /= 0) then
+            call msg_error('calc=lorentz: not with nucleus (the Lorentz &
+                &force density is for a uniform magnetic field)')
+            stop 1
+        end if
+        if (settings%finite_field) then
+            call finite_field_error('calc=lorentz (needs the tensor for &
+                &three field directions)')
+        end if
+        if (settings%is_uhf) then
+            call msg_info('Open-shell calculation: the total current is used')
+        end if
+        call lorentz_critical_points(input, mol, xdens)
     end subroutine
 
     subroutine run_edens(mol,xdens)

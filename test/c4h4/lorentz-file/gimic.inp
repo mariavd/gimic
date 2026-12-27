@@ -1,0 +1,30 @@
+# The isotropically averaged Lorentz force density and the trace of the
+# current density tensor on a grid read from a file, with the tetrahedral
+# mesh grid.1.ele: lorentz.vtu and jtrace.vtu
+calc=cdens
+title=""
+basis="MOL"
+xdens="XDENS"
+debug=1
+openshell=false
+magnet=[0.0, 0.0, -1.0]
+
+Grid(file) {
+     file=gridfile.grd
+}
+
+Advanced {
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+    vtu_format=ascii    # the reference files are text
+}
+
+Essential {
+    lorentz=on
+    trace=on
+}
