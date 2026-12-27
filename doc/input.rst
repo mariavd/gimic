@@ -516,6 +516,86 @@ acid=on
     Turn on/off ACID calculation. It can only be done in current-density 
     calculations with the ``calc=cdens`` keyword and the respective grid. 
 
+.. _tensor-parts:
+
+Lorentz force density and trace
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The current density tensor
+:math:`\mathcal{J}_{\gamma\alpha} = \partial J_\gamma / \partial B_\alpha`
+(component :math:`\gamma` of the current density for a field along
+:math:`\alpha`) has nine components. They form three parts that do not mix
+when the molecule is rotated, and each gives a quantity that depends
+neither on the direction of the field nor on an origin:
+
+==============================  ==========  ================================
+part                            components  quantity
+==============================  ==========  ================================
+trace                           1           ``trace=on``
+antisymmetric part              3           ``lorentz=on``
+symmetric part without trace    5           ``acid=on`` (its magnitude)
+==============================  ==========  ================================
+
+lorentz=off
+    With ``calc=cdens``: write the isotropically averaged Lorentz force
+    density of G. Monaco and R. Zanasi, *J. Chem. Phys.* **153**, 104114
+    (2020). The current density induced by the field feels the force
+    density :math:`\mathbf{J}\times\mathbf{B}`. Its average over all
+    orientations of the field, for a freely tumbling molecule, is
+
+    .. math::
+
+       \langle F_\alpha \rangle = \frac{B^2}{12}\,
+       \epsilon_{\alpha\beta\gamma}\, \mathcal{J}_{\beta\gamma}
+
+    GIMIC writes :math:`\mathbf{f} = \langle\mathbf{F}\rangle / B^2` in
+    atomic units, with :math:`\mathcal{J}` the tensor of the electric
+    current density (GIMIC's tensor with the opposite sign, as for the
+    magnetizability). The prefactor is such that
+
+    .. math::
+
+       \xi_\mathrm{iso} = 2 \int (\mathbf{r} - \mathbf{r}_0) \cdot
+       \mathbf{f}\; d^3r
+
+    is the isotropic magnetizability for any origin :math:`\mathbf{r}_0`.
+    The integrand is the magnetizability density, which depends on
+    :math:`\mathbf{r}_0` (see :ref:`the note on the origin
+    <magnetizability-density-origin>`), whereas :math:`\mathbf{f}` does
+    not. The isotropic shielding density of a nucleus is the same vector
+    field projected on the Biot-Savart factor of that nucleus. In a
+    closed-shell atom :math:`\mathbf{f} = -\rho\,\mathbf{r}/12` and
+    points to the nucleus. The critical points of the field, where
+    :math:`\mathbf{f} = 0`, are analysed like those of the gradient of the
+    electron density by M. Orza, F. F. Summa, R. Zanasi and G. Monaco,
+    *Molecules* **29**, 4502 (2024). GIMIC writes the field; it does not
+    search for the critical points.
+
+    With ``calc=divj``: write the divergence of :math:`\mathbf{f}`
+    (called DIAL in the papers above) from the same six displaced points as
+    the divergence of the current density. It is negative where the local
+    contribution to the magnetizability is diamagnetic and positive where
+    it is paramagnetic; in a closed-shell atom it is :math:`-\rho/4`. It is
+    equal to :math:`-\frac{1}{12}` times the sum over the field directions
+    x, y and z of the component of the vorticity along the field.
+
+trace=off
+    With ``calc=cdens``: write a third of the trace of the tensor,
+    :math:`\frac{1}{3}(\mathcal{J}_{xx} + \mathcal{J}_{yy} +
+    \mathcal{J}_{zz})`, in atomic units and with the sign of the current
+    density that GIMIC writes. It is the average over all orientations of
+    the field of the component of the current density along the field (P.
+    Lazzeretti, *J. Chem. Phys.* **148**, 134109 (2018)). The current
+    density is a polar vector and the magnetic field an axial one, so the
+    trace changes sign under a reflection: it is zero on every mirror plane
+    of the molecule and in a closed-shell atom, and it has opposite signs
+    in the two enantiomers of a chiral molecule. It does not contribute to
+    the magnetizability or to the shieldings.
+
+Both keywords are for closed-shell and open-shell (total current)
+calculations in a uniform field. They are ignored with ``nucleus`` and
+refused with a finite-field density (``xdensff``), where the tensor is not
+available. The output files are listed in :doc:`output`.
+
 Modulus of the current density
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Calculate the mod(J) integral, this is useful to verify that the actual

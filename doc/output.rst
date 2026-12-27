@@ -29,6 +29,13 @@ closed-shell calculation:
 * ``jmod.txt``: contains a grid point and the modulus of the current density vector function, x,y,z, f_mod(x,y,z)
 * ``jmod.vti``: contains the signed modulus of the current density vector function 
 
+With ``lorentz=on`` and ``trace=on`` (Essential section), see :ref:`tensor-parts`:
+
+* ``lorentz.txt``: one line per grid point: x,y,z in bohr and the three components of the isotropically averaged Lorentz force density per B², in atomic units
+* ``lorentz.vti``: the same vector field, written for evenly spaced grids
+* ``jtrace.txt``: one line per grid point: x,y,z in bohr and a third of the trace of the current density tensor, in atomic units
+* ``jtrace.vti``: the same, written for evenly spaced grids
+
 With ``velocity=on`` (Essential section), see :doc:`input`:
 
 * ``velocity.txt``: one line per grid point: x,y,z in bohr, the electron velocity v_x, v_y, v_z in m/s per tesla, the local angular velocity about the magnetic field in units of the Larmor frequency, and the electron density in electrons per bohr³
@@ -42,6 +49,11 @@ divergence calculation (``calc=divj``):
 * ``divj.txt``: one line per grid point, in the order of the grid points: x,y,z in bohr and the divergence of the current density in atomic units
 * ``divj.vti``: the divergence of the current density, written for evenly spaced grids
 * ``divj.vtu``: the divergence of the current density on the tetrahedral mesh ``grid.1.ele``, written for grids read from a file and for Gauss grids if that file is present
+
+With ``lorentz=on`` (Essential section), see :ref:`tensor-parts`:
+
+* ``dial.txt``: one line per grid point: x,y,z in bohr and the divergence of the isotropically averaged Lorentz force density per B², in atomic units
+* ``dial.vti``: the same, written for evenly spaced grids
 
 With ``vorticity=on`` (Essential section):
 

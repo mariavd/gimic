@@ -450,6 +450,12 @@ contains
           call closefd(fd2)
         end if
 
+        ! the other parts of the tensor of the total current
+        if ((settings%lorentz .or. settings%trace) .and. &
+            .not.present(tag)) then
+          call tensor_parts_plots(this)
+        end if
+
         ! case 3D grid
         if (grid_is_3d(this%grid)) then
           if (settings%acid) then
@@ -839,6 +845,120 @@ contains
         call write_vtk_imagedata('acid.vti', this%grid, val)
         deallocate(val)
     end subroutine
+
+    ! The two parts of the current density tensor T(a,b) = dJ_a/dB_b that
+    ! ACID does not use. ACID is the size of the symmetric traceless part.
+    !
+    ! Essential.lorentz=on: the isotropically averaged Lorentz force
+    ! density per unit of B^2 (G. Monaco and R. Zanasi, J. Chem. Phys. 153,
+    ! 104114 (2020)), which is the antisymmetric part,
+    !
+    !   f_a = 1/12 sum_bc eps_abc Jel_bc,    Jel = -T,
+    !
+    ! Jel being the tensor of the electric current density (GIMIC's tensor
+    ! contracted with -B, as for the magnetizability). 2 (r - r0).f is the
+    ! density of the isotropic magnetizability for r measured from r0; f
+    ! itself does not depend on r0. For a closed-shell atom f = -rho r/12.
+    !
+    ! Essential.trace=on: a third of the trace of T, the average over all
+    ! field directions of the component of the current density along the
+    ! field, with the sign of the current density that GIMIC writes
+    ! (jvec). It is a pseudoscalar and vanishes on mirror planes.
+    !
+    ! lorentz.txt (x, y, z, f_x, f_y, f_z) and jtrace.txt (x, y, z, trace/3)
+    ! for every grid, lorentz.vti and jtrace.vti for evenly spaced grids.
+    ! Atomic units. Only for the total current.
+    subroutine tensor_parts_plots(this)
+        use vtkplot_module
+        type(jfield_t) :: this
+
+        integer(I4) :: p1, p2, p3, n, np, i, j, k, fd
+        real(DP), dimension(:,:), pointer :: t
+        real(DP), allocatable :: f(:,:), tr(:)
+        real(DP), allocatable :: vec(:,:,:,:), val(:,:,:)
+        real(DP) :: fmax
+        logical :: is_regular
+
+        call get_grid_size(this%grid, p1, p2, p3)
+        np=p1*p2*p3
+        t => this%tens
+        is_regular = trim(this%grid%mode) /= 'file' .and. &
+            trim(this%grid%gtype) == 'even'
+
+        if (settings%lorentz) then
+            allocate(f(3,np))
+            do n=1,np
+                f(:,n)=lorentz_force_density(t(:,n))
+            end do
+            call getfd(fd)
+            open(fd, file='lorentz.txt', status='unknown')
+            do n=1,np
+                call get_grid_index(this%grid, n, i, j, k)
+                write(fd, '(3f16.10,3es20.10)') gridpoint(this%grid, i, j, k), &
+                    f(:,n)
+            end do
+            call closefd(fd)
+            fmax=sqrt(maxval(sum(f**2, dim=1)))
+            call msg_out('Isotropically averaged Lorentz force density &
+                &per B^2, atomic units:')
+            write(str_g, '(a,es14.6)') '   max |f| = ', fmax
+            call msg_out(str_g)
+            call msg_out('   written to lorentz.txt')
+            if (is_regular) then
+                allocate(vec(p1,p2,p3,3))
+                do n=1,np
+                    call get_grid_index(this%grid, n, i, j, k)
+                    vec(i,j,k,:)=f(:,n)
+                end do
+                call write_vtk_vector_imagedata('lorentz.vti', this%grid, vec)
+                deallocate(vec)
+            end if
+            deallocate(f)
+            call nl
+        end if
+
+        if (settings%trace) then
+            allocate(tr(np))
+            do n=1,np
+                tr(n)=(t(1,n)+t(5,n)+t(9,n))/3.d0
+            end do
+            call getfd(fd)
+            open(fd, file='jtrace.txt', status='unknown')
+            do n=1,np
+                call get_grid_index(this%grid, n, i, j, k)
+                write(fd, '(3f16.10,es20.10)') gridpoint(this%grid, i, j, k), &
+                    tr(n)
+            end do
+            call closefd(fd)
+            call msg_out('A third of the trace of the current density &
+                &tensor, atomic units:')
+            write(str_g, '(a,es14.6)') '   max |trace/3| = ', maxval(abs(tr))
+            call msg_out(str_g)
+            call msg_out('   written to jtrace.txt')
+            if (is_regular) then
+                allocate(val(p1,p2,p3))
+                do n=1,np
+                    call get_grid_index(this%grid, n, i, j, k)
+                    val(i,j,k)=tr(n)
+                end do
+                call write_vtk_imagedata('jtrace.vti', this%grid, val)
+                deallocate(val)
+            end if
+            deallocate(tr)
+            call nl
+        end if
+    end subroutine
+
+    ! f_a = -1/12 sum_bc eps_abc T(b,c), with T(b,c) = tens(b+3*(c-1)); see
+    ! tensor_parts_plots
+    pure function lorentz_force_density(tens) result(f)
+        real(DP), dimension(9), intent(in) :: tens
+        real(DP), dimension(3) :: f
+
+        f(1)=-(tens(8)-tens(6))/12.d0
+        f(2)=-(tens(3)-tens(7))/12.d0
+        f(3)=-(tens(4)-tens(2))/12.d0
+    end function
 
     ! With prop=on: stop with a message if the grid is not read from a file,
     ! if one of the files of get_property is missing, if their numbers of

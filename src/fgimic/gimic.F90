@@ -133,6 +133,8 @@ contains
         settings%vtu_ascii = read_format('vtu_format')
 
         call getkw(input, 'Essential.acid', settings%acid)
+        call getkw(input, 'Essential.lorentz', settings%lorentz)
+        call getkw(input, 'Essential.trace', settings%trace)
         call getkw(input, 'Essential.jmod', settings%jmod)
         call getkw(input, 'Essential.prop', settings%prop)
         call getkw(input, 'Properties.shielding', settings%shielding)
@@ -232,6 +234,22 @@ contains
         if (settings%vorticity .and. settings%calc(1:4) /= 'divj') then
             call msg_warn('vorticity=on needs calc=divj, ignored')
             settings%vorticity=.false.
+        end if
+        if (settings%lorentz .and. settings%calc(1:5) /= 'cdens' .and. &
+            settings%calc(1:4) /= 'divj') then
+            call msg_warn('lorentz=on needs calc=cdens or calc=divj, ignored')
+            settings%lorentz=.false.
+        end if
+        if (settings%trace .and. settings%calc(1:5) /= 'cdens') then
+            call msg_warn('trace=on needs calc=cdens, ignored')
+            settings%trace=.false.
+        end if
+        if ((settings%lorentz .or. settings%trace) .and. &
+            settings%nucleus /= 0) then
+            call msg_warn('lorentz=on and trace=on are for the current &
+                &induced by a magnetic field, ignored with nucleus')
+            settings%lorentz=.false.
+            settings%trace=.false.
         end if
         call getkw(input, 'Essential.velocity', settings%velocity)
         if (settings%velocity .and. settings%calc(1:5) /= 'cdens') then
@@ -469,6 +487,10 @@ contains
         if (settings%acid) then
             call finite_field_error('Essential.acid=on (needs the tensor for &
                 &three field directions)')
+        end if
+        if (settings%lorentz .or. settings%trace) then
+            call finite_field_error('Essential.lorentz=on or trace=on &
+                &(need the tensor for three field directions)')
         end if
         if (.not.settings%use_diamag .or. .not.settings%use_paramag) then
             call finite_field_error('diamag=off or paramag=off')
@@ -881,6 +903,7 @@ contains
             call calc_divj(dj, mol, xdens)
             call divj_plots(dj)
             call vorticity_plots(dj)
+            call dial_plots(dj)
 
             if (settings%is_uhf) then
                 call calc_divj(dj, mol, xdens, 'alpha')

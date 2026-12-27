@@ -59,6 +59,11 @@ module settings_module
         logical :: use_diamag=.true.
         logical :: use_paramag=.true.
         logical :: acid=.false.
+        ! the other two parts of the current density tensor, see
+        ! tensor_parts_plots: the isotropically averaged Lorentz force
+        ! density (antisymmetric part) and a third of the trace
+        logical :: lorentz=.false.
+        logical :: trace=.false.
         logical :: jmod=.false.
         logical :: prop=.false.
         ! anapole magnetizability with prop=on, see anapole_property

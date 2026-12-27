@@ -602,7 +602,10 @@ expression above is a separate factor that multiplies the current density.
 The shielding densities have no such freedom, because their distances are
 measured from the nucleus :math:`\mathbf{R}_K`. The origin dependence of the
 magnetizability density is also pointed out by M. Orza, F. F. Summa,
-R. Zanasi and G. Monaco, *Molecules* **29**, 4502 (2024). For the anapole
+R. Zanasi and G. Monaco, *Molecules* **29**, 4502 (2024), who use the
+isotropically averaged Lorentz force density instead. It carries the same
+information without an origin, and GIMIC writes it with ``lorentz=on``
+(see :ref:`tensor-parts`). For the anapole
 magnetizability see :doc:`anapole`.
 
 **The grid points left out of the mesh.** ParaView draws contours and
