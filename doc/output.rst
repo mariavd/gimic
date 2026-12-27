@@ -63,7 +63,7 @@ For open-shell calculations ``edens`` is the total density, and the files ``eden
 shieldings and magnetizability (``prop=on``, see ``gimic-prepare --mode shielding``), if the mesh ``grid.1.ele`` is present:
 
 * ``sigma_<N>.vtu``: for each chosen nucleus *N* (the atom number, not padded) the integrands of the diagonal elements of its shielding tensor, as the arrays ``sigma_xx``, ``sigma_yy`` and ``sigma_zz`` in ppm per bohr³. Their sum divided by 3 is the shielding density, the integrand of the shielding constant
-* ``intchi.vtu``: the integrands of the diagonal elements of the magnetizability, as the arrays ``intchi_xx``, ``intchi_yy`` and ``intchi_zz`` in atomic units
+* ``intchi.vtu``: the integrands of the diagonal elements of the magnetizability, as the arrays ``intchi_xx``, ``intchi_yy`` and ``intchi_zz`` in atomic units. Unlike the magnetizability itself they depend on the origin of the coordinates, see :ref:`the note on the origin <magnetizability-density-origin>`
 * ``jvec.vtu``: the current density vector on the same mesh, array ``vectors``
 * ``hfc_<N>.vtu`` (open shells with ``hyperfine=on``): the spin density and the integrands of the diagonal of the dipolar hyperfine tensor of nucleus *N*, arrays ``spin_density``, ``hfc_dip_xx``, ``hfc_dip_yy`` and ``hfc_dip_zz`` (MHz per bohr\ :sup:`3`), see :doc:`hyperfine`
 * ``gshift.vtu`` (open shells with ``gtensor=on``): the integrands of the diagonal of the spin-orbit part of the g shift, arrays ``gshift_xx``, ``gshift_yy`` and ``gshift_zz``, and of the mass correction, ``gshift_mc`` (ppm per bohr\ :sup:`3`), see :doc:`gtensor`
