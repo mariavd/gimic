@@ -15,6 +15,15 @@ pyscf-properties of mariavd/pyscf-properties, not GIMIC.
 4. The current density tensor of the shifted and rotated molecule.
 5. The non-relativistic limit: the difference from the London-orbital
    RHF/RKS current goes to zero as 1/c^2.
+6. The response in the scalar basis against the same in the spinor basis
+   with the routines of the four-component code.
+7. A contracted basis set: the SCF energy against scf.GHF(mol).x2c1e(),
+   which also solves the Dirac equation in the primitive functions
+   (Hartree-Fock only), and the current of the shifted and rotated molecule.
+8. The densities in four-component form (picture-change correction): the
+   number of electrons, and the current close to the fluorine nucleus
+   against a four-component calculation, which must be closer than the
+   Pauli current (Hartree-Fock only).
 """
 import argparse
 import importlib.util
@@ -31,9 +40,9 @@ BASIS = 'unc-sto-3g'
 GEOMETRY = np.array([[0.1, -0.2, 0.3], [0.5, 0.4, 0.85]])      # H, F in angstrom
 
 
-def molecule(coords=GEOMETRY, symbols=('H', 'F')):
+def molecule(coords=GEOMETRY, symbols=('H', 'F'), basis=BASIS):
     from pyscf import gto
-    return gto.M(atom=[[s, tuple(x)] for s, x in zip(symbols, coords)], basis=BASIS, verbose=0)
+    return gto.M(atom=[[s, tuple(x)] for s, x in zip(symbols, coords)], basis=basis, verbose=0)
 
 
 def report(what, value, limit):
@@ -124,17 +133,63 @@ def tensor(mf, points):
     return x2c.tensor_from_spinors(mf.mol, p, points)
 
 
-def check_frame(mf, a, limit):
+def check_frame(mf, a, limit, basis=BASIS):
     from scipy.spatial.transform import Rotation
     from pyscf import lib
     rot = Rotation.from_rotvec([0.4, -0.9, 0.6]).as_matrix()
     shift = np.array([1.1, -0.7, 0.5])
     pts = x2c.x4c.reference_points(mf.mol)
     t = tensor(mf, pts)
-    moved = x2c.x2c_scf(molecule(GEOMETRY @ rot.T + shift), a.xc, a.grid)
+    moved = x2c.x2c_scf(molecule(GEOMETRY @ rot.T + shift, basis=basis), a.xc, a.grid)
     t2 = tensor(moved, pts @ rot.T + shift / lib.param.BOHR)
-    return report('current, shifted and rotated molecule (largest %.2f au)' % abs(t).max(),
+    return report('current, shifted and rotated molecule%s (largest %.2f au)'
+                  % ('' if basis == BASIS else ', ' + basis, abs(t).max()),
                   abs(t2 - np.einsum('ij,pjk,lk->pil', rot, t, rot)).max(), limit)
+
+
+def check_scalar_basis(mf):
+    d1 = x2c.x2c_giao_response(mf)[1]
+    ref = x2c.x2c_giao_response_spinors(mf)[1]
+    return report('dD/dB, scalar basis against spinor basis (largest %.2f)' % abs(ref).max(),
+                  abs(d1 - ref).max(), 1e-8)
+
+
+def check_picture_change(mf):
+    from pyscf import lib, scf
+    mol = mf.mol
+    d0, d1, _ = x2c.x2c_giao_response(mf)
+    pmol, dm0, dm1 = x2c.x2c_giao_fourc(mf, d0, d1)
+    n = pmol.nao_2c()
+    s4 = np.zeros((2 * n, 2 * n), complex)
+    s4[:n, :n] = pmol.intor('int1e_ovlp_spinor')
+    s4[n:, n:] = pmol.intor('int1e_spsp_spinor') * (0.5 / lib.param.LIGHT_SPEED)**2
+    ok = report('four-component form: number of electrons', abs(np.einsum('ij,ji', dm0, s4) - mol.nelectron), 1e-9)
+    ref = scf.dhf.DHF(mol)
+    ref.conv_tol, ref.conv_tol_grad = 1e-12, 1e-7
+    ref.kernel()
+    ref1 = x2c.x4c.solve_response(ref)[0]
+    rng = np.random.default_rng(3)
+    v = rng.normal(size=(40, 3))
+    pts = mol.atom_coord(1) + 0.03 * v / np.linalg.norm(v, axis=1)[:, None]
+    t4 = x2c.x4c.tensor_from_spinors(mol, ref1, pts, ref.make_rdm1(), None, 'RMB')
+    tx = x2c.x4c.tensor_from_spinors(pmol, dm1, pts, dm0, None, 'RMB')
+    tp = x2c.tensor_from_spinors(mol, np.array([x2c.pauli_parts(d) for d in (d0, *d1)]), pts)
+    err, pauli = abs(tx - t4).max() / abs(t4).max(), abs(tp - t4).max() / abs(t4).max()
+    print('  0.03 bohr from F, relative to 4c: Pauli current %.1e, four-component form %.1e' % (pauli, err))
+    return report('four-component form: error at 0.03 bohr from F / that of the Pauli current', err / pauli, 0.5) and ok
+
+
+def check_contracted(a):
+    from pyscf import scf
+    basis = 'cc-pvdz'
+    mf = x2c.x2c_scf(molecule(basis=basis), a.xc, a.grid)
+    ok = True
+    if a.xc is None:
+        ref = scf.GHF(mf.mol).x2c1e()
+        ref.conv_tol = 1e-12
+        ref.kernel(dm0=mf.make_rdm1())
+        ok = report('contracted basis: SCF energy against scf.GHF(mol).x2c1e()', abs(ref.e_tot - mf.e_tot), 1e-8)
+    return check_frame(mf, a, 1e-7 if a.xc is None else 1e-4, basis) and ok
 
 
 def check_limit(mol, a):
@@ -172,6 +227,10 @@ def main():
     # the grid does not rotate with the molecule
     ok.append(check_frame(mf, a, 1e-7 if a.xc is None else 1e-4))
     ok.append(check_limit(mf.mol, a))
+    ok.append(check_scalar_basis(mf))
+    ok.append(check_contracted(a))
+    if a.xc is None:
+        ok.append(check_picture_change(mf))
     if not all(ok):
         raise SystemExit('FAILED')
     print('passed')

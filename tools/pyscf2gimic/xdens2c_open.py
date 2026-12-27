@@ -524,6 +524,8 @@ def _x2c_classes():
             dhf_ku.PNMR.__init__(self, mol)
             self.screening = screening
             self.xc, self.grid, self.collinear = xc, grid, collinear
+            if any(mol.bas_nprim(i) != 1 for i in range(mol.nbas)):
+                raise NotImplementedError('xdens2c_open: the X2C producer needs an uncontracted basis (unc-...)')
             self.core, self.core1 = x2c.x2c_core(mol, screening=screening)
             self._keys = set(self.__dict__.keys())
 

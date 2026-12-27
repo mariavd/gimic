@@ -63,7 +63,7 @@ current density tensor (jtrace.txt, jtrace.vtu).
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
-Needs MOL and XDENS (or XDENS4C, four-component, experimental) in the working directory. The geometry is taken from
+Needs MOL and XDENS (or XDENS4C, four-component, or XDENS_2C, two-component; both experimental) in the working directory. The geometry is taken from
 coord (Turbomole, bohr), coord.xyz (Angstrom) or, failing both, from MOL.
 """
 
@@ -209,24 +209,52 @@ def four_c_setting(args, rec, quiet=False):
     four-component first-order densities (experimental, xdens4c.py; see
     doc/four-component-density-format.md). The file says if it is for London
     orbitals or a common gauge origin, so the inputs get xdens4c instead of
-    xdens and no GIAO keyword."""
-    wanted = args.four_component or bool(rec and rec.get('four_component'))
-    if not wanted and args.nucleus is None and not (rec and rec.get('nucleus')):
-        wanted = os.path.isfile('XDENS4C') and not os.path.exists('XDENS')
-    if not wanted:
+    xdens and no GIAO keyword.
+
+    --two-component, or XDENS_2C without XDENS and XDENS4C: the same for the
+    Pauli current from two-component densities (experimental, xdens2c.py;
+    see doc/two-component-density-format.md), with xdens2c in the inputs.
+    True for either."""
+    FOUR_C_OPEN.clear()
+    TWO_C.clear()
+    wanted = args.four_component or bool(rec and rec.get('four_component') and not rec.get('two_component'))
+    wanted2 = getattr(args, 'two_component', False) or bool(rec and rec.get('two_component'))
+    if args.four_component and getattr(args, 'two_component', False):
+        sys.exit('--four-component and --two-component exclude each other')
+    if args.four_component:
+        wanted2 = False
+    elif getattr(args, 'two_component', False):
+        wanted = False
+    if not wanted and not wanted2 and args.nucleus is None and not (rec and rec.get('nucleus')) \
+            and not os.path.exists('XDENS'):
+        wanted = os.path.isfile('XDENS4C')
+        wanted2 = not wanted and os.path.isfile('XDENS_2C')
+    pauli = getattr(args, 'pauli_part', None) or (rec and rec.get('two_c_current'))
+    if not wanted and not wanted2:
+        if getattr(args, 'pauli_part', None):
+            sys.exit('--pauli-part needs two-component densities (XDENS_2C)')
         return False
-    if not os.path.isfile('XDENS4C'):
-        sys.exit('--four-component needs XDENS4C (tools/pyscf2gimic/xdens4c.py)')
-    model = four_c_model()
+    if wanted2:
+        name, kind, what = 'XDENS_2C', 'two-component', 'Two-component (Pauli) current'
+        if not os.path.isfile(name):
+            sys.exit('--two-component needs XDENS_2C (tools/pyscf2gimic/xdens2c.py)')
+        model = two_c_model()
+        TWO_C.update(two_component=True, two_c_current=pauli or 'total')
+    else:
+        name, kind, what = 'XDENS4C', 'four-component', 'Four-component current'
+        if not os.path.isfile(name):
+            sys.exit('--four-component needs XDENS4C (tools/pyscf2gimic/xdens4c.py)')
+        if getattr(args, 'pauli_part', None):
+            sys.exit('--pauli-part needs two-component densities (XDENS_2C)')
+        model = four_c_model()
     for opt, given in (('--openshell', args.openshell or (rec and rec.get('openshell'))),
                        ('--nucleus', args.nucleus is not None or (rec and rec.get('nucleus'))),
                        ('--rotational-g', getattr(args, 'rotational_g', False) or (rec and rec.get('rotational_g'))),
                        ('--spin-rotation', getattr(args, 'spin_rotation', False) or (rec and rec.get('spin_rotation')))):
         if given:
-            sys.exit('%s does not go with four-component densities (XDENS4C)' % opt)
-    # open shells (format version 3): the part of the current and the
-    # temperature of the thermal average
-    FOUR_C_OPEN.clear()
+            sys.exit('%s does not go with %s densities (%s)' % (opt, kind, name))
+    # open shells (XDENS4C version 3, XDENS_2C version 2): the part of the
+    # current and the temperature of the thermal average
     part = getattr(args, 'part', None) or (rec and rec.get('four_c_part'))
     temperature = args.temperature if args.temperature is not None else (rec and rec.get('four_c_temperature'))
     if model.startswith('open shell'):
@@ -241,12 +269,76 @@ def four_c_setting(args, rec, quiet=False):
         else:
             model += '; thermal average of the current at %.2f K' % FOUR_C_OPEN['four_c_temperature']
     elif part and part != 'total':
-        sys.exit('--part %s needs an open-shell XDENS4C file (format version 3)' % part)
+        sys.exit('--part %s needs an open-shell %s file' % (part, name))
     elif args.temperature is not None:
-        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C file')
+        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C or XDENS_2C file')
+    if TWO_C and TWO_C['two_c_current'] != 'total':
+        model += '; only the %s part of the Pauli current' % TWO_C['two_c_current']
     if not quiet:
-        print('Four-component current from XDENS4C (experimental): %s' % model)
+        print('%s from %s (experimental): %s' % (what, name, model))
+        if TWO_C:
+            print('  The current operator is the non-relativistic one: do not trust the current, or integrals '
+                  'that weight it, close to heavy nuclei.')
     return True
+
+
+# set by four_c_setting for XDENS_2C; saved with the run
+TWO_C = {}
+
+
+def two_c_model():
+    """The model of XDENS_2C, from its header: the checks of GIMIC's reader.
+    When the exporter's xdens2c.json is there, MOL and XDENS_2C must be the
+    files it was written with."""
+    with open('XDENS_2C') as f:
+        head = f.readline().split()
+        dtype = f.readline().split()
+        size = f.readline().split()
+        flag = f.readline().split()
+        origin = f.readline().split()
+        spin = f.readline().split()       # version 2: effective spin
+    if head not in (['GIMIC-XDENS2C', '1'], ['GIMIC-XDENS2C', '2']):
+        sys.exit('XDENS_2C does not start with "GIMIC-XDENS2C" and the version 1 or 2')
+    version = int(head[1])
+    if dtype != ['2c_pauli']:
+        sys.exit('XDENS_2C: the second line is not the density type 2c_pauli')
+    if len(size) != 1 or not size[0].isdigit() or int(size[0]) < 1:
+        sys.exit('XDENS_2C: the third line is not the number of basis functions')
+    try:
+        ok = len(origin) == 3 and all(math.isfinite(float(x.replace('D', 'E').replace('d', 'e'))) for x in origin)
+    except ValueError:
+        ok = False
+    if flag not in (['0'], ['1']) or not ok:
+        sys.exit('XDENS_2C: the header needs a line with 0 or 1 (London orbitals) and a line with the three '
+                 'coordinates of the gauge origin')
+    london = flag == ['1']
+    model = 'London orbitals' if london else 'common gauge origin of the export; the current depends on it'
+    if version == 2:
+        try:
+            ok = len(spin) >= 1 and float(spin[0]) >= 0.5 and (2 * float(spin[0])).is_integer()
+        except ValueError:
+            ok = False
+        if not ok:
+            sys.exit('XDENS_2C: version 2 needs a line that starts with the effective spin after the gauge origin')
+        model = 'open shell, S = %s, %s' % (spin[0], model)
+    if not os.path.isfile('xdens2c.json'):
+        print('XDENS_2C: no xdens2c.json here, so it is not verified that MOL and XDENS_2C belong together')
+        return model
+    try:
+        with open('xdens2c.json') as f:
+            info = json.load(f)
+        found = (info['version'], int(info['nbas_cart']), info['gauge'] == 'London')
+        files = info['files']
+    except (ValueError, KeyError, TypeError) as e:
+        sys.exit('xdens2c.json cannot be read: %r' % e)
+    if found != (version, int(size[0]), london):
+        sys.exit('xdens2c.json describes another calculation than XDENS_2C (version, basis size or gauge)')
+    for name in ('MOL', 'XDENS_2C'):
+        with open(name, 'rb') as f:
+            if hashlib.sha256(f.read()).hexdigest() != files.get(name, {}).get('sha256'):
+                sys.exit('%s is not the file that xdens2c.json was written with: MOL, XDENS_2C and xdens2c.json '
+                         'must come from one export' % name)
+    return model
 
 
 # set by four_c_setting for an open-shell XDENS4C file; saved with the run
@@ -313,12 +405,17 @@ def four_c_model():
 
 
 def four_c_input(text):
-    """the input for XDENS4C instead of XDENS"""
-    text = text.replace('xdens="../XDENS"\n', 'xdens4c="../XDENS4C"   # experimental, four-component\n', 1)
+    """the input for XDENS4C, or for XDENS_2C, instead of XDENS"""
+    if TWO_C:
+        key, note = 'xdens2c="../XDENS_2C"', '   # experimental, two-component'
+        extra = '' if TWO_C['two_c_current'] == 'total' else 'xdens2c_current=%s\n' % TWO_C['two_c_current']
+        part = 'xdens2c_part'
+    else:
+        key, note, extra, part = 'xdens4c="../XDENS4C"', '   # experimental, four-component', '', 'xdens4c_part'
+    line = key + note + '\n'
+    text = text.replace('xdens="../XDENS"\n', line + extra, 1)
     if FOUR_C_OPEN:
-        text = text.replace('xdens4c="../XDENS4C"   # experimental, four-component\n',
-                            'xdens4c="../XDENS4C"   # experimental, four-component, open shell\n'
-                            'xdens4c_part=%s\n' % FOUR_C_OPEN['four_c_part'], 1)
+        text = text.replace(line, key + note + ', open shell\n' + '%s=%s\n' % (part, FOUR_C_OPEN['four_c_part']), 1)
         line = '    temperature=%r\n' % FOUR_C_OPEN['four_c_temperature']
         if 'Properties {\n' in text:
             text = text.replace('Properties {\n', 'Properties {\n' + line, 1)
@@ -328,7 +425,7 @@ def four_c_input(text):
 
 
 def load_geometry(need_xdens=True, four_c=False):
-    dens = 'XDENS4C' if four_c else 'XDENS'
+    dens = ('XDENS_2C' if TWO_C else 'XDENS4C') if four_c else 'XDENS'
     for name in ('MOL', dens) if need_xdens else ('MOL',):
         if not os.path.exists(name):
             sys.exit('%s not found: run gimic-prepare in the directory with MOL and %s' % (name, dens))
@@ -572,6 +669,7 @@ def write_input(p, dirname):
         text = text[:cut] + '    distance=1.000000                       # from coord1 to the bond midpoint' + text[end:]
     if p.get('four_component'):
         p.update(FOUR_C_OPEN)
+        p.update(TWO_C)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -1399,6 +1497,7 @@ def main_3d(args, ask, atoms, rec):
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
         p.update(FOUR_C_OPEN)
+        p.update(TWO_C)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -1569,7 +1668,8 @@ def main_stagnation(args, ask, atoms, rec):
     if args.tropicity:
         sys.exit('--tropicity does not go with --mode stagnation')
     if four_c_setting(args, rec, quiet=True):
-        sys.exit('--mode stagnation has not been tested with four-component densities (XDENS4C)')
+        sys.exit('--mode stagnation has not been tested with four-component or two-component densities '
+                 '(XDENS4C, XDENS_2C)')
     B = choose_field(args, ask, atoms, rec, p)
     p['field'] = B
 
@@ -2275,14 +2375,15 @@ def main_shielding(args, ask, rec):
 
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
     four_c = four_c_setting(args, rec)
-    dens = 'XDENS4C' if four_c else 'XDENS'
+    dens = ('XDENS_2C' if TWO_C else 'XDENS4C') if four_c else 'XDENS'
     for name in ('MOL',) if nuc_wanted else ('MOL', dens):
         if not os.path.exists(name):
             sys.exit('%s not found: run gimic-prepare in the directory with MOL and %s' % (name, dens))
     openshell = args.openshell or bool(rec and rec.get('openshell'))
     if openshell:
         if four_c:
-            sys.exit('--openshell does not go with four-component densities (XDENS4C)')
+            sys.exit('--openshell does not go with %s' % ('two-component densities (XDENS_2C)' if TWO_C else
+                                                         'four-component densities (XDENS4C)'))
         if nuc_wanted:
             sys.exit('--nucleus is for closed-shell molecules only')
         if args.rotational_g or args.spin_rotation or (rec and (rec.get('rotational_g') or rec.get('spin_rotation'))):
@@ -2294,7 +2395,7 @@ def main_shielding(args, ask, rec):
     if (args.so_charges or args.nuclear_so_charges) and not gtensor:
         sys.exit('--so-charges and --nuclear-so-charges need --gtensor')
     if args.temperature is not None and not hyperfine and not FOUR_C_OPEN:
-        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C file')
+        sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C or XDENS_2C file')
     if hyperfine and not openshell:
         sys.exit('--hyperfine needs an open-shell density (--openshell)')
     if args.temperature is not None and args.temperature <= 0.0:
@@ -2496,6 +2597,7 @@ def main_shielding(args, ask, rec):
         text = nucleus_input(text, p['nucleus'])
     if p.get('four_component'):
         p.update(FOUR_C_OPEN)
+        p.update(TWO_C)
         text = four_c_input(text)
     with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
         f.write(text)
@@ -2716,9 +2818,9 @@ def parse_args():
                     help='--gtensor: charge of each atom in the spin-orbit operator, 0 for the default')
     ap.add_argument('--temperature', type=float, metavar='T',
                     help='--hyperfine: temperature in K of the spin part of the shieldings [298.15]; '
-                         'open-shell XDENS4C: temperature of the thermal average of the current')
+                         'open-shell XDENS4C or XDENS_2C: temperature of the thermal average of the current')
     ap.add_argument('--part', choices=('total', 'orbital', 'curie'),
-                    help='open-shell XDENS4C: the thermal average of the current [total], its '
+                    help='open-shell XDENS4C or XDENS_2C: the thermal average of the current [total], its '
                          'temperature-independent part (orbital) or the part proportional to 1/T (curie)')
     ap.add_argument('--isotope-masses', nargs='+', type=float, metavar='M',
                     help='rotational properties: isotope mass of each atom in u, 0 for the most abundant isotope')
@@ -2750,6 +2852,13 @@ def parse_args():
     ap.add_argument('--four-component', action='store_true',
                     help='experimental: four-component first-order densities from XDENS4C (tools/pyscf2gimic/xdens4c.py) '
                          'instead of XDENS; the default when XDENS4C is there and XDENS is not')
+    ap.add_argument('--two-component', action='store_true',
+                    help='experimental: two-component (spin-orbit) densities from XDENS_2C (tools/pyscf2gimic/xdens2c.py) '
+                         'instead of XDENS, for the Pauli current; the default when XDENS_2C is there and XDENS and '
+                         'XDENS4C are not')
+    ap.add_argument('--pauli-part', choices=('total', 'orbital', 'spin'),
+                    help='XDENS_2C: the whole Pauli current [total], only its orbital part, or only its spin part '
+                         '(half the curl of the induced spin density)')
     ap.add_argument('--tropicity', action='store_true',
                     help='also split the current into its diatropic and paratropic parts by following the streamline '
                          'through every grid point (tropicity_profile.dat; 3d: jvec_dia.vti, jvec_para.vti, '

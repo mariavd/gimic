@@ -62,6 +62,11 @@ default; for triplets and higher the zero-field splitting must be small
 against kT, and an estimate of it is written to the JSON file).
 `check_xdens2c_open.py` checks the X2C producer.
 
+The closed-shell X2C producer (`xdens2c.py --producer x2c-giao`) takes
+contracted basis sets, and with `--picture-change` it writes its densities
+in four-component form (`XDENS4C`), so that GIMIC applies the four-component
+current operator to the X2C state. `gimic-prepare` recognises `XDENS_2C`.
+
 ## Finite magnetic fields (experimental)
 
 `xdensff.py` runs the calculation in a finite magnetic field (complex
