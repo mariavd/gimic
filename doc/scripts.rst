@@ -530,7 +530,9 @@ holds:
   arrays of those names, in ppm per bohr³. The shielding density, whose
   integral is the shielding constant, is their sum divided by 3.
 * ``intchi.vtu``: the integrands of the magnetizability, arrays
-  ``intchi_xx``, ``intchi_yy`` and ``intchi_zz``, in atomic units.
+  ``intchi_xx``, ``intchi_yy`` and ``intchi_zz``, in atomic units. They
+  depend on the origin of the coordinates, see
+  :ref:`below <magnetizability-density-origin>`.
 * ``jvec.vtu``: the current density for the field of ``--field`` on the
   same mesh, array ``vectors``.
 * ``mol-bohr.cml``: the molecule in bohr for ParaView.
@@ -546,6 +548,63 @@ the shielding density, the *Contour* filter its isosurfaces and the *Slice*
 filter a cut through the molecule. The integrand grows as the inverse
 square of the distance from the nucleus, so set the range of the colour map
 by hand (for example -10 to 10) instead of taking the range of the data.
+
+.. _magnetizability-density-origin:
+
+**The magnetizability density depends on the origin.** The magnetizability
+is the integral of :math:`\frac{1}{2}\mathbf{r}\times\mathbf{J}`, and GIMIC
+measures :math:`\mathbf{r}` from the origin of the coordinates in ``MOL``.
+With :math:`\mathbf{r}` measured from another point :math:`\mathbf{O}` the
+density changes at every point:
+
+.. math::
+
+   \frac{1}{2}(\mathbf{r}-\mathbf{O})\times\mathbf{J} =
+   \frac{1}{2}\mathbf{r}\times\mathbf{J}
+   - \frac{1}{2}\mathbf{O}\times\mathbf{J}
+
+* The magnetizability does not change, because the integral of the current
+  density over all space is zero for a bound molecule. In a finite basis
+  set this holds only approximately.
+* The density in ``intchi.vtu``, the positive and negative contributions
+  and the contributions of the atoms do change. They have no meaning
+  without the origin they refer to.
+
+For the benzene molecule of ``test/benzene/magnetizability``, whose centre
+is at the origin and whose ring lies in the xy plane, the same current
+density gives (atomic units; atoms 1 and 4 are carbon atoms on opposite
+sides of the ring):
+
+==================  ================  ========  ========  ======  ======
+**r** measured      magnetizability   positive  negative  atom 1  atom 4
+from (bohr)
+==================  ================  ========  ========  ======  ======
+(0, 0, 0)           -11.795           1.368     -13.163   -1.167  -1.167
+(1, 0, 0)           -11.795           1.476     -13.271   -0.969  -1.365
+(5, 0, 0)           -11.795           3.627     -15.422   -0.178  -2.156
+==================  ================  ========  ========  ======  ======
+
+For a single symmetric molecule centred at the origin the choice is natural
+and easily overlooked. It matters for molecules without such a centre, for
+dimers and other complexes, and when a fragment is compared in two different
+positions. Compare magnetizability densities only for the same choice of
+origin relative to the molecule, and state that origin with the picture.
+
+To choose the origin, place the molecule accordingly in the
+quantum-chemical calculation that produces ``MOL`` and ``XDENS``, and check
+the coordinates in ``MOL``, since the program may have moved the molecule.
+Do not shift the coordinates in ``MOL`` afterwards: with GIAOs the perturbed
+density matrices in ``XDENS`` belong to the original coordinates, and the
+shieldings and the magnetizability come out wrong.
+
+GIAOs do not remove this dependence. They make the current density
+independent of the *gauge* origin, whereas :math:`\mathbf{r}` in the
+expression above is a separate factor that multiplies the current density.
+The shielding densities have no such freedom, because their distances are
+measured from the nucleus :math:`\mathbf{R}_K`. The origin dependence of the
+magnetizability density is also pointed out by M. Orza, F. F. Summa,
+R. Zanasi and G. Monaco, *Molecules* **29**, 4502 (2024). For the anapole
+magnetizability see :doc:`anapole`.
 
 **The grid points left out of the mesh.** ParaView draws contours and
 slices of values given at scattered points only on a mesh, here the

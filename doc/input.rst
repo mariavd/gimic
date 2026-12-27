@@ -549,7 +549,9 @@ shielding=on
     Compute the shieldings.
 
 magnetizability=on
-    Compute the magnetizability.
+    Compute the magnetizability. Its density and its positive, negative and
+    atomic contributions depend on the origin of the coordinates in ``MOL``,
+    see :ref:`the note on the origin <magnetizability-density-origin>`.
 
 anapole=off
     Compute the anapole magnetizability (see :doc:`anapole`).
