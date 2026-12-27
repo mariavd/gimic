@@ -576,8 +576,7 @@ density gives (atomic units; atoms 1 and 4 are carbon atoms on opposite
 sides of the ring):
 
 ==================  ================  ========  ========  ======  ======
-**r** measured      magnetizability   positive  negative  atom 1  atom 4
-from (bohr)
+origin (bohr)       magnetizability   positive  negative  atom 1  atom 4
 ==================  ================  ========  ========  ======  ======
 (0, 0, 0)           -11.795           1.368     -13.163   -1.167  -1.167
 (1, 0, 0)           -11.795           1.476     -13.271   -0.969  -1.365
