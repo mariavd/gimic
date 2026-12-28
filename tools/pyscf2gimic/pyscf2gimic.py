@@ -408,11 +408,113 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
         os.replace(molfile, outdir / 'MOL')
 
 
-def run(mf, outdir='.', nuclei=None, tau_gauge='dobson'):
+def nuclear_spin_densities(mf, atoms, parts='fc'):
+    """Spin densities that the magnetic moments of the nuclei `atoms`
+    (0-based) induce in a closed-shell molecule: the triplet response to the
+    Fermi-contact operator (8 pi / 3) delta(r_K) s_z, without the factors
+    alpha^2 and g_e / 2 (PySCF's operator has g_e = 2). Returns an array
+    (len(atoms), 1, nao, nao) of real symmetric matrices D with
+
+        rho_alpha(r) - rho_beta(r) = sum_pq D_pq chi_p(r) chi_q(r)
+
+    Its value at another nucleus L gives the Fermi-contact part of the
+    reduced spin-spin coupling, K_LK = alpha^4 (8 pi / 3) n_K(R_L), which is
+    what pyscf.prop.ssc make_fc computes.
+
+    The response is solved with the triplet kernel. Hartree-Fock is close to
+    or beyond a triplet instability for many molecules with multiple bonds;
+    the equations then converge slowly or to useless numbers, and DFT is the
+    better choice."""
+    if parts != 'fc':
+        raise NotImplementedError('only the Fermi-contact response (fc) is exported')
+    from pyscf.prop import ssc
+    from pyscf.prop.ssc import rhf as ssc_rhf
+    if isinstance(mf, dft.rks.KohnShamDFT):
+        sscobj = ssc.RKS(mf)
+    else:
+        sscobj = ssc.RHF(mf)
+    sscobj.cphf = True
+    sscobj.conv_tol = 1e-10
+    occ = mf.mo_occ > 0
+    c = mf.mo_coeff
+    co, cv = c[:, occ], c[:, ~occ]
+    out = []
+    for ia in atoms:
+        # one nucleus at a time: the solver takes one convergence threshold
+        # for all right-hand sides, and the contact operators of H and of a
+        # heavy nucleus differ by orders of magnitude
+        h1 = np.asarray(ssc_rhf.make_h1_fc(mf.mol, c, mf.mo_occ, [ia]))[0]
+        mo1 = np.zeros_like(h1)
+        rhs = h1
+        # PySCF's Krylov solver stops at a relative residual of about 1e-7
+        # whatever the threshold, and returns zero for a small right-hand
+        # side: solve again for what is left, scaled to the size of h1
+        scale = 1.0
+        for _ in range(8):
+            mo1 = mo1 + scale * np.asarray(ssc_rhf.solve_mo1_fc(sscobj, [rhs / scale])).reshape(h1.shape)
+            res, rhs = _fc_residual(sscobj, mo1, h1)
+            if res < 1e-11:
+                break
+            scale = np.linalg.norm(rhs) / np.linalg.norm(h1)
+        if not res < 1e-8:
+            raise RuntimeError('The triplet response to the Fermi-contact operator of atom %d did '
+                               'not converge (relative residual %.1e). With Hartree-Fock this '
+                               'usually means a triplet instability; use DFT.' % (ia + 1, res))
+        # rho_alpha - rho_beta = 2 sum_ai mo1_ai phi_a phi_i
+        d = cv @ mo1 @ co.T
+        out.append([d + d.T])
+    return np.asarray(out)
+
+
+def _fc_residual(sscobj, mo1, h1):
+    """Residual of mo1 in the triplet coupled-perturbed equations of
+    pyscf.prop.ssc.rhf.solve_mo1_fc, mo1 + vind(mo1) = -h1 / (e_a - e_i):
+    its norm relative to the right-hand side, and the operator h1 whose
+    response is the correction to mo1."""
+    mf = sscobj._scf
+    occ = mf.mo_occ > 0
+    co, cv = mf.mo_coeff[:, occ], mf.mo_coeff[:, ~occ]
+    eai = 1.0 / (mf.mo_energy[~occ][:, None] - mf.mo_energy[occ][None, :])
+    vresp = mf.gen_response(singlet=False, hermi=1)
+    d = cv @ (2.0 * mo1) @ co.T
+    v = cv.T @ vresp(d + d.T) @ co * eai
+    r = mo1 + v + h1 * eai
+    return np.linalg.norm(r) / np.linalg.norm(h1 * eai), r / eai
+
+
+def write_gimic_nuclear_spin(mf, atoms, outdir='.', fname='XDENS_NUC_SPIN', parts='fc'):
+    """Write the spin densities induced by nuclear magnetic moments for the
+    Fermi-contact part of the spin-spin coupling: a line with the number of
+    nuclei, a line with their indices (1-based, the order of MOL), a line
+    with the number of responses per nucleus (1: Fermi contact), then the
+    density matrix and the response matrices of each nucleus, each as in
+    XDENS. MOL must be the one of the same calculation (write_gimic_nuclear
+    writes it)."""
+    _check_closed_shell(mf)
+    mol, blocks, f = _to_gimic(mf)
+    d1 = nuclear_spin_densities(mf, atoms, parts)
+    nresp = d1.shape[1]
+    dms = [f(mf.make_rdm1())] + [f(x) for k in range(len(atoms)) for x in d1[k]]
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    target = outdir / fname
+    if target.name in ('MOL', 'XDENS', 'XDENS_NUC'):
+        raise ValueError('The spin densities need a separate file')
+    header = '%d\n%s\n%d\n' % (len(atoms), ' '.join(str(a + 1) for a in atoms), nresp)
+    with tempfile.TemporaryDirectory(dir=outdir) as tmp:
+        write_xdens(dms, Path(tmp) / 'spin', header)
+        os.replace(Path(tmp) / 'spin', target)
+
+
+def run(mf, outdir='.', nuclei=None, tau_gauge='dobson', coupling=None):
     """Export a uniform response and optionally nuclear responses (0-based).
     Use a fresh directory for a uniform-only run after a nuclear export.
-    tau_gauge: see solve_giao_response (meta-GGA functionals only)."""
+    tau_gauge: see solve_giao_response (meta-GGA functionals only).
+    coupling='fc' adds XDENS_NUC_SPIN, the spin densities that the moments
+    of the nuclei induce (Fermi-contact part of the spin-spin coupling)."""
     _check_reference(mf)
+    if coupling and not nuclei:
+        raise ValueError('coupling needs the nuclei')
     if nuclei:
         _check_closed_shell(mf)
         if isinstance(mf, dft.rks.KohnShamDFT) and mf._numint._xc_type(mf.xc) == 'MGGA':
@@ -427,6 +529,12 @@ def run(mf, outdir='.', nuclei=None, tau_gauge='dobson'):
         write_gimic(mf, solve_giao_response(mf, tau_gauge), tmp)
         if nuclei:
             write_gimic_nuclear(mf, nuclei, tmp)
+            if coupling:
+                write_gimic_nuclear_spin(mf, nuclei, tmp, parts=coupling)
+                os.replace(Path(tmp) / 'XDENS_NUC_SPIN', outdir / 'XDENS_NUC_SPIN')
+            elif (outdir / 'XDENS_NUC_SPIN').exists():
+                # it would belong to the calculation that is being replaced
+                os.remove(outdir / 'XDENS_NUC_SPIN')
             os.replace(Path(tmp) / 'XDENS_NUC', outdir / 'XDENS_NUC')
         for name in ('XDENS', 'MOL'):
             os.replace(Path(tmp) / name, outdir / name)
@@ -444,6 +552,9 @@ def main():
     p.add_argument('--cart', action='store_true', help='Cartesian basis functions')
     p.add_argument('--nuclei', default='', help='atoms (numbers as in the xyz file, e.g. 1,4 or all) '
                    'for which to write the densities induced by the nuclear magnetic moment')
+    p.add_argument('--coupling', default=None, choices=['fc'],
+                   help='with --nuclei: also write XDENS_NUC_SPIN, the spin densities induced by '
+                   'the nuclear moments, for the Fermi-contact part (fc) of the spin-spin coupling')
     p.add_argument('--tau-gauge', default='dobson', choices=TAU_GAUGES,
                    help='meta-GGA functionals: gauge-invariant kinetic energy density, '
                    'tau - |j_p|^2/2n (dobson, default) or tau with the vector potential '
@@ -464,9 +575,13 @@ def main():
         nuclei = list(range(mol.natm))
     else:
         nuclei = [int(x) - 1 for x in a.nuclei.split(',') if x]
-    run(mf, a.outdir, nuclei, a.tau_gauge)
+    if a.coupling and not nuclei:
+        p.error('--coupling needs --nuclei')
+    run(mf, a.outdir, nuclei, a.tau_gauge, a.coupling)
     if nuclei:
         print(f'Wrote {os.path.join(a.outdir, "XDENS_NUC")} for {len(nuclei)} nuclei')
+    if a.coupling:
+        print(f'Wrote {os.path.join(a.outdir, "XDENS_NUC_SPIN")} for {len(nuclei)} nuclei')
     print(f'Wrote {os.path.join(a.outdir, "MOL")} and {os.path.join(a.outdir, "XDENS")}')
     if mol.spin:
         print('Open-shell density (alpha, then beta): set openshell=true in the GIMIC input, '

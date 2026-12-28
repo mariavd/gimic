@@ -43,6 +43,30 @@ with the orbital Zeeman operator it gives the paramagnetic shielding tensor
 of the nucleus for a common gauge origin, which PySCF computes independently
 from the field response. Agreement for HF and B3LYP: 1e-7 or better.
 
+### Fermi-contact part of the spin-spin coupling
+
+    pyscf2gimic.py molecule.xyz --basis pcJ-2 --xc b3lyp --nuclei all --coupling fc
+
+writes in addition `XDENS_NUC_SPIN`: for each listed nucleus the spin
+density (alpha minus beta) that its magnetic moment induces in the
+closed-shell molecule through the Fermi-contact interaction, the triplet
+response to (8 pi/3) delta(r_K) s_z (PySCF's `ssc.rhf.make_h1_fc` and
+`solve_mo1_fc`). From Python: `pyscf2gimic.run(mf, nuclei=[0, 3],
+coupling='fc')`.
+
+Layout: a line with the number of nuclei, a line with their indices, a line
+with the number of responses per nucleus (1), then the density matrix and
+one real symmetric matrix per nucleus, each written as in `XDENS`. The
+matrices are per unit of the operator above, without alpha^2 and with
+g_e = 2; GIMIC applies alpha^4 (g_e/2)^2.
+
+PySCF's Krylov solver stops at a relative residual of about 1e-7, so the
+export solves again for the residual until it is below 1e-11, and stops with
+an error if it stays above 1e-8 (with Hartree-Fock usually a triplet
+instability; use DFT). `check_nuclear_spin.py` verifies the file: its value
+at another nucleus gives the Fermi-contact coupling of `pyscf.prop.ssc`,
+and the couplings from the two nuclei of a pair agree to 1e-9.
+
 ## Relativistic densities (experimental)
 
 `xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`

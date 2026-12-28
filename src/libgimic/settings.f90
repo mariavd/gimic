@@ -20,6 +20,9 @@ module settings_module
         ! by a uniform field (0: uniform field); densities from xdens_nuc
         integer(I4) :: nucleus=0
         character(128) :: xdens_nuc
+        ! spin densities induced by the nuclear moments (Fermi-contact part
+        ! of the spin-spin coupling); used when the file exists
+        character(128) :: xdens_nuc_spin='XDENS_NUC_SPIN'
         real(DP), dimension(3) :: nucleus_pos=0.d0
         ! experimental: four-component first-order densities (XDENS4C, see
         ! doc/four-component-density-format.md) instead of xdens

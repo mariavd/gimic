@@ -201,7 +201,8 @@ def nucleus_setting(args, rec, natoms):
 
 def nucleus_input(text, k):
     """the input with the keywords for the moment of nucleus k"""
-    return text.replace('xdens="../XDENS"\n', 'xdens="../XDENS"\nnucleus=%d\nxdens_nuc="../XDENS_NUC"\n' % k, 1)
+    spin = 'xdens_nuc_spin="../XDENS_NUC_SPIN"\n' if os.path.exists('XDENS_NUC_SPIN') else ''
+    return text.replace('xdens="../XDENS"\n', 'xdens="../XDENS"\nnucleus=%d\nxdens_nuc="../XDENS_NUC"\n%s' % (k, spin), 1)
 
 
 def four_c_setting(args, rec, quiet=False):
@@ -2435,6 +2436,11 @@ def main_shielding(args, ask, rec):
                 sys.exit('%s does not go with --nucleus' % opt)
         print('Current induced by the magnetic moment of nucleus %d (%s): orbital part of its spin-spin couplings'
               % (p['nucleus'], batoms[p['nucleus'] - 1]['element']))
+        if os.path.exists('XDENS_NUC_SPIN'):
+            print('XDENS_NUC_SPIN found: the Fermi-contact part is added from the induced spin density')
+        else:
+            print('No XDENS_NUC_SPIN (pyscf2gimic.py --nuclei ... --coupling fc): the Fermi-contact part, usually the '
+                  'largest, is not included')
 
     p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
     p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
@@ -2668,11 +2674,11 @@ def main_shielding(args, ask, rec):
         return
     if p['nucleus']:
         if not run_gimic(args, ask, p, dirname,
-                         result='grep -E "spin-spin coupling|isotropic|shielding constant" gimic.out; ls -l *.vtu 2>/dev/null'):
+                         result='grep -E "spin-spin coupling|isotropic|shielding constant|Fermi contact|J orbital" gimic.out; ls -l *.vtu 2>/dev/null'):
             return
         table = read_couplings(os.path.join(dirname, 'gimic.out'))
         partners = [k for k in chosen if k != p['nucleus']]
-        if sum(1 for l in table if l.startswith('spin-spin coupling')) != len(partners) or \
+        if sum(1 for l in table if l.startswith('spin-spin coupling') and 'orbital part' in l) != len(partners) or \
                 not any(l.startswith('shielding constant') for l in table):
             with open(os.path.join(dirname, 'gimic.out')) as f:
                 sys.stdout.write(''.join(f.readlines()[-15:]))
@@ -2688,6 +2694,10 @@ def main_shielding(args, ask, rec):
             print('In ParaView open %s/ssc_<N>_%d.vtu and %s/mol-bohr.cml; both are in bohr. The arrays are ssc_xx,'
                   % (dirname, p['nucleus'], dirname))
             print('ssc_yy, ssc_zz and their mean ssc: the density of the reduced coupling, 10^19 T^2 J^-1 per bohr^3.')
+            if any(n.startswith('sscspin_') for n in made):
+                print('%s/sscspin_%d.vtu holds spin_fc, the spin density that the moment induces through the contact'
+                      % (dirname, p['nucleus']))
+                print('interaction (a.u.); its value at another nucleus is the Fermi-contact coupling with it.')
             print('It diverges at both nuclei: set the colour range by hand.')
         elif p['vtu']:
             sys.exit('GIMIC wrote no .vtu file: see %s/gimic.out' % dirname)
@@ -2833,7 +2843,8 @@ def parse_args():
     ap.add_argument('--nucleus', type=int, metavar='K',
                     help='3d, shielding: the current induced by the magnetic moment of nucleus K instead of by a field '
                          '(needs XDENS_NUC from pyscf2gimic.py --nuclei); with --mode shielding the integrals are the '
-                         'orbital part (DSO + PSO) of the spin-spin couplings of K with the --nuclei')
+                         'orbital part (DSO + PSO) of the spin-spin couplings of K with the --nuclei, and with '
+                         'XDENS_NUC_SPIN (pyscf2gimic.py --coupling fc) also the Fermi-contact part')
     ap.add_argument('--rho-min', type=str, metavar='X',
                     help='lorentz: no critical points where the electron density is below this [0.001 a.u.]')
     ap.add_argument('--lorentz', action='store_true',

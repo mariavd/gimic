@@ -61,6 +61,13 @@ xdens\_nuc=XDENS\_NUC
     Name of the file with the densities for ``nucleus`` (written by
     ``pyscf2gimic.py --nuclei``).
 
+xdens\_nuc\_spin=XDENS\_NUC\_SPIN
+    Name of the file with the spin densities induced by the nuclear moments
+    (written by ``pyscf2gimic.py --nuclei ... --coupling fc``). Used with
+    ``nucleus`` and ``Essential.prop=on`` when the file exists: the
+    Fermi-contact part of the spin-spin couplings, see
+    :doc:`nuclear-moment`.
+
 xdens4c=XDENS4C
     Experimental. Compute the current from four-component (Dirac–Coulomb
     HF; restricted magnetic or kinetic balance, London orbitals or a common

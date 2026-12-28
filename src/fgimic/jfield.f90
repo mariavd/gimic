@@ -40,12 +40,17 @@ module jfield_class
         ! the g tensor of gtensor_property (row = field, column = spin)
         real(DP) :: gtens(3,3)
         logical :: have_g = .false.
+        ! orbital (DSO + PSO) reduced coupling tensors of nuclear_property
+        ! with the nucleus of the moment, per atom, in 10^19 T^2 J^-1, for
+        ! the total printed by nuclear_spin_property
+        real(DP), allocatable :: korb(:,:,:)
+        logical, allocatable :: have_korb(:)
     end type
 
     public new_jfield, del_jfield, calc_jtensors, calc_jvectors
     public jfield_t, jvector_plots, jfield_eta, compute_jvectors
     public tropicity_plots, check_property_files, hyperfine_property
-    public gtensor_property
+    public gtensor_property, nuclear_spin_property
     private
 
 
@@ -2124,6 +2129,261 @@ contains
             c(3) = p(1)*q(2) - p(2)*q(1)
         end function
     end subroutine
+    ! The Fermi-contact part of the spin-spin coupling with nucleus K
+    ! (nucleus=K), from the spin density that the moment of K induces in
+    ! the closed-shell molecule (file settings%xdens_nuc_spin, written by
+    ! pyscf2gimic --coupling fc). n(r) = rho_alpha - rho_beta is the
+    ! response to the contact operator (8 pi/3) delta(r_K) s_z, per unit
+    ! of alpha^2 (g_e/2) m_K. The same operator of another nucleus L,
+    ! and its spin-dipole operator, act on this spin density as they act
+    ! on the spin density of a radical in hyperfine_property:
+    !
+    !   K_LK(a,b) = alpha^4 (g_e/2)^2 [ 8 pi/3 n(R_L) delta_ab
+    !               + int n(r) (3 r_a r_b - r^2 delta_ab)/r^5 d^3r ]
+    !
+    ! with r from L: the Fermi-contact term (FC-FC), which is isotropic,
+    ! and the cross term of the spin-dipole operator of L with the contact
+    ! operator of K (SD-FC), which has no trace. The spin-dipole response
+    ! of K (FC-SD and SD-SD) is not in the file. Called after
+    ! get_property, which leaves the orbital tensors in this%korb.
+    subroutine nuclear_spin_property(this, mol, xdens)
+        use vtkplot_module
+        type(jfield_t) :: this
+        type(molecule_t), target :: mol
+        type(dens_t) :: xdens
+
+        real(DP), parameter :: G_ELECTRON = 2.00231930436256d0
+        real(DP), parameter :: PI_C = 3.14159265358979324d0
+        ! reduced coupling: au in 10^19 T^2 J^-1
+        real(DP), parameter :: fac_au2si = 1.26726063d9
+        ! allowed difference between the density matrices of the two files
+        real(DP), parameter :: DENS_TOL = 1.d-5
+        character(len=12), dimension(1), parameter :: spin_names = &
+            (/ 'spin_fc     ' /)
+        character(len=12), dimension(4), parameter :: sdfc_names = &
+            (/ 'spin_fc     ', 'sdfc_xx     ', 'sdfc_yy     ', &
+               'sdfc_zz     ' /)
+        real(DP), allocatable :: wg(:), coord(:,:), rnuc(:,:), tnuc(:,:), &
+            rhonuc(:), gnuc(:), rho(:), vdata(:,:), tblk(:,:)
+        integer(int32), allocatable :: cells(:,:)
+        integer, allocatable :: nuclei(:)
+        real(DP), dimension(3,3) :: sd, ktot
+        real(DP), dimension(3) :: r
+        real(DP) :: fac, kfc, r2, r5, jfac, diff, gk, gl, korb_iso
+        integer :: i, i0, nn, k, l, n, a, b, npts, natoms, ncells, dummy, z
+        integer(I4) :: nresp
+        logical :: have_file, elements_exists
+        type(dens_t) :: sdens
+        type(jtensor_t) :: jt
+        character(len=70) :: filename
+
+        inquire(file=trim(settings%xdens_nuc_spin), exist=have_file)
+        if (.not.have_file) return
+
+        k = settings%nucleus
+        natoms = get_natoms(mol)
+        npts = size(this%tens, 2)
+
+        ! the spin density induced by the contact operator of K, in place
+        ! of the electron density of a density object of its own
+        call new_dens(sdens, mol)
+        call read_dens(sdens, settings%xdens_nuc_spin, settings%nucleus, &
+            1, nresp)
+        diff = maxval(abs(sdens%da(:,:,0) - xdens%da(:,:,0)))
+        if (diff > DENS_TOL) then
+            call msg_error('nuclear_spin_property(): ' // &
+                trim(settings%xdens_nuc_spin) // ' and the densities of the &
+                &current are not of the same calculation')
+            write(str_g, '(a,es9.2)') 'their density matrices differ by &
+                &up to', diff
+            call msg_out(str_g)
+            stop 1
+        end if
+        sdens%da(:,:,0) = sdens%da(:,:,1)
+        sdens%da(:,:,1:3) = 0.d0
+
+        allocate(coord(natoms,3), wg(npts))
+        open(unit=15, file="coord.au")
+        do i=1, natoms
+            read(15,*) coord(i,1:3)
+        end do
+        close(15)
+        open(unit=15, file="grid_w.grd")
+        do i=1, npts
+            read(15,*) wg(i)
+        end do
+        close(15)
+
+        if (allocated(settings%nuclei)) then
+            allocate(nuclei(size(settings%nuclei)))
+            nuclei = settings%nuclei
+        else
+            allocate(nuclei(natoms))
+            nuclei = (/ (i, i=1,natoms) /)
+        end if
+
+        inquire(FILE='grid.1.ele', EXIST=elements_exists)
+        if (elements_exists) then
+            open(GRIDELE, file='grid.1.ele')
+            read(GRIDELE, *) ncells, dummy, dummy
+            allocate(cells(4,ncells))
+            do i=1, ncells
+                read(GRIDELE, *) dummy, cells(1:4,i)
+            end do
+            close(GRIDELE)
+        end if
+
+        allocate(gnuc(natoms))
+        gnuc = 0.d0
+        do l=1, natoms
+            z = element_number(this%symbols(l))
+            if (z == 0) z = nint(this%zcharge(l))
+            if (z >= 1 .and. z <= NUCDATA_MAX) gnuc(l) = nuc_g(z)
+        end do
+        if (allocated(settings%nuclear_g)) then
+            where (settings%nuclear_g /= 0.d0) gnuc = settings%nuclear_g
+        end if
+        gk = gnuc(k)
+
+        ! the induced spin density at the nuclei and on the grid: the
+        ! density that comes with the tensor of a closed-shell molecule
+        allocate(rnuc(3,natoms), tnuc(9,natoms), rhonuc(natoms), rho(npts))
+        rnuc = transpose(coord)
+        call new_jtensor(jt, mol, sdens)
+        call ctensor_batch(jt, rnuc, tnuc, 'total', rhonuc)
+        call del_jtensor(jt)
+
+        !$omp parallel default(none) private(jt,tblk,i0,nn) &
+        !$omp shared(this,mol,sdens,rho,npts)
+        call new_jtensor(jt, mol, sdens)
+        allocate(tblk(9,JT_BLOCK))
+        !$omp do schedule(static)
+        do i0=1, npts, JT_BLOCK
+            nn = min(JT_BLOCK, npts-i0+1)
+            call ctensor_batch(jt, this%grid%xdata(:,i0:i0+nn-1), &
+                tblk(:,1:nn), 'total', rho(i0:i0+nn-1))
+        end do
+        !$omp end do
+        deallocate(tblk)
+        call del_jtensor(jt)
+        !$omp end parallel
+        call del_dens(sdens)
+
+        ! one factor g_e/2 for the moment of K, one for that of L
+        fac = ALPHA_FS**4*(0.5d0*G_ELECTRON)**2*fac_au2si
+
+        write(*,*) ""
+        write(*,"(X,A,I0,3A)") "Spin density induced by the magnetic moment &
+            &of nucleus ", k, " (", trim(this%symbols(k)), &
+            "): Fermi-contact response"
+        write(*,"(X,2A)") "from ", trim(settings%xdens_nuc_spin)
+        write(*,*) "tensors: row = component at the other nucleus, column ="
+        write(*,*) "component of the moment; K in 10^19 T^2 J^-1"
+        if (nresp == 1) then
+            write(*,*) "The spin-dipole response is not in the file: the &
+                &FC-SD and SD-SD"
+            write(*,*) "terms are missing from the totals below."
+        end if
+
+        ! the picture: the spin density per unit of alpha^2 m_K
+        if (elements_exists) then
+            allocate(vdata(npts,1))
+            vdata(:,1) = 0.5d0*G_ELECTRON*rho
+            write(filename, '(a,i0,a)') "sscspin_", k, ".vtu"
+            call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                this%grid%xdata, spin_names, vdata, cells)
+            write(*,*) 'written ', trim(filename)
+            deallocate(vdata)
+        end if
+
+        allocate(vdata(npts,4))
+        do n=1, size(nuclei)
+            l = nuclei(n)
+            if (l == k) cycle
+            gl = gnuc(l)
+            sd = 0.d0
+            vdata(:,1) = 0.5d0*G_ELECTRON*rho
+            do i=1, npts
+                r = this%grid%xdata(:,i) - coord(l,:)
+                r2 = sum(r*r)
+                r5 = r2*r2*sqrt(r2)
+                do a=1, 3
+                    do b=1, 3
+                        sd(a,b) = sd(a,b) + wg(i)*rho(i)*3.d0*r(a)*r(b)/r5
+                    end do
+                    sd(a,a) = sd(a,a) - wg(i)*rho(i)*r2/r5
+                    vdata(i,a+1) = fac*rho(i)*(3.d0*r(a)*r(a) - r2)/r5
+                end do
+            end do
+            sd = fac*sd
+            kfc = fac*8.d0*PI_C/3.d0*rhonuc(l)
+            jfac = gk*gl*(0.5d0/PROTON_MASS_AU)**2*HARTREE_KHZ*1.d3/fac_au2si
+
+            write(*,*) ""
+            write(*,"(X,A,I0,3A,I0,3A)") "spin-spin coupling ", l, " (", &
+                trim(this%symbols(l)), ") - ", k, " (", &
+                trim(this%symbols(k)), "), spin part"
+            write(*,"(X,A,ES20.10)") "induced spin density at the nucleus &
+                &(a.u.) = ", rhonuc(l)
+            write(*,"(X,A30,F16.6)") "K Fermi contact (FC-FC) = ", kfc
+            write(*,*) "K spin dipole - Fermi contact (SD-FC), traceless"
+            do a=1, 3
+                write(*,"(X,A10,I1,3F16.6)") "SD-FC row ", a, sd(a,:)
+            end do
+            write(*,"(X,A30,F16.6)") "trace of SD-FC        = ", &
+                sd(1,1) + sd(2,2) + sd(3,3)
+
+            korb_iso = 0.d0
+            if (allocated(this%have_korb)) then
+                if (this%have_korb(l)) then
+                    ktot = this%korb(:,:,l) + sd
+                    do a=1, 3
+                        ktot(a,a) = ktot(a,a) + kfc
+                    end do
+                    korb_iso = (this%korb(1,1,l) + this%korb(2,2,l) + &
+                        this%korb(3,3,l))/3.d0
+                    write(*,*) "K orbital + FC-FC + SD-FC"
+                    do a=1, 3
+                        write(*,"(X,A10,I1,3F16.6)") "total row ", a, ktot(a,:)
+                    end do
+                    write(*,"(X,A30,F16.6)") "K orbital, isotropic  = ", &
+                        korb_iso
+                    write(*,"(X,A30,F16.6)") "K contact, isotropic  = ", kfc
+                    write(*,"(X,A30,F16.6)") "K sum, isotropic      = ", &
+                        korb_iso + kfc
+                end if
+            end if
+            if (gk /= 0.d0 .and. gl /= 0.d0) then
+                write(*,"(X,A30,F16.6)") "J Fermi contact (Hz)  = ", kfc*jfac
+                if (allocated(this%have_korb)) then
+                    if (this%have_korb(l)) then
+                        write(*,"(X,A30,F16.6)") "J orbital (Hz)        = ", &
+                            korb_iso*jfac
+                        write(*,"(X,A30,F16.6,A,F10.6,A,F10.6)") &
+                            "J orbital + contact (Hz) = ", &
+                            (korb_iso + kfc)*jfac, &
+                            "   nuclear g factors:", gl, ",", gk
+                    end if
+                end if
+            else
+                write(*,*) "no nuclear g factor for one of the nuclei &
+                    &(Properties.nuclear_g sets one): J not printed"
+            end if
+
+            ! the integrand of the SD-FC term, 10^19 T^2 J^-1 bohr^-3
+            if (elements_exists) then
+                write(filename, '(a,i0,a,i0,a)') "sscspin_", l, "_", k, ".vtu"
+                call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                    this%grid%xdata, sdfc_names, vdata, cells)
+                write(*,*) 'written ', trim(filename)
+            end if
+            write(*,*) "****************************************************"
+        end do
+
+        deallocate(wg, coord, nuclei, gnuc, rnuc, tnuc, rhonuc, rho, vdata)
+        if (allocated(cells)) deallocate(cells)
+    end subroutine
+
     ! Properties of the current induced by the magnetic moment of nucleus
     ! K (nucleus=K): T(:,b) is the current per unit of alpha^2 m_Kb, in the
     ! sign convention of GIMIC's tensor (minus the electronic current).
@@ -2265,6 +2525,12 @@ contains
             kpos = kpos*x
             kneg = kneg*x
             kiso = (s(1,1) + s(2,2) + s(3,3))/3.d0
+            if (.not.allocated(this%korb)) then
+                allocate(this%korb(3,3,natoms), this%have_korb(natoms))
+                this%have_korb = .false.
+            end if
+            this%korb(:,:,l) = s
+            this%have_korb(l) = .true.
             ! J (Hz) = g_K g_L mu_N^2 E_h/h K(au)
             jfac = gk*gl*(0.5d0/PROTON_MASS_AU)**2*HARTREE_KHZ*1.d3/fac_au2si
 

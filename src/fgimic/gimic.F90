@@ -88,6 +88,7 @@ contains
         call getkw(input, 'density', settings%density)
         call getkw(input, 'nucleus', settings%nucleus)
         call getkw(input, 'xdens_nuc', settings%xdens_nuc)
+        call getkw(input, 'xdens_nuc_spin', settings%xdens_nuc_spin)
         call getkw(input, 'magnet_axis', settings%magnet_axis)
         call getkw(input, 'magnet', settings%magnet)
         settings%magnet_given=keyword_is_set(input, 'magnet')
@@ -867,6 +868,9 @@ contains
 
         call calc_jvectors(jf, mol, xdens)
         call jvector_plots(jf)
+        if (settings%prop .and. settings%nucleus /= 0) then
+            call nuclear_spin_property(jf, mol, xdens)
+        end if
         if (settings%tropicity) call tropicity_plots(jf, mol, xdens)
         if (settings%velocity) then
             call new_velocity(vel, grid, magnet)
