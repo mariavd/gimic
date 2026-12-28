@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 
-import os, shutil, sys, numpy as np
+import os, re, shutil, sys, numpy as np
 import copy, time
 
 XYZ2NUM = {"X": 0, "Y": 1, "Z": 2}
 OUT_FILES = ("dia_scan.dat", "para_scan.dat", "total_scan.dat")
+_NUMBER = re.compile(r"[-+]?\d+\.\d+")
 
 def build_angle_list(step, max_angle, nsteps):
     """Return a 1‑D array of scan angles (degrees)."""
@@ -101,9 +102,10 @@ def parse_currents(out_text):
     lines = out_text.splitlines()
     for idx, ln in enumerate(lines):
         if "Induced current (au)" in ln:
-            dia   = float(lines[idx + 1].split()[4])
-            para  = float(lines[idx + 2].split()[4])
-            total = float(lines[idx + 4].split()[4])
+            # the last number of each line: the fixed-width fields of
+            # gimic.bin run together for strengths beyond -100 nA/T
+            dia, para, total = (float(_NUMBER.findall(lines[idx + k])[-1])
+                                for k in (1, 2, 4))
             return dia, para, total, lines[:idx]
     sys.stderr.write("Failed to parse GIMIC output\n")
     sys.exit(1)
