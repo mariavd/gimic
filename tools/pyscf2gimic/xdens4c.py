@@ -68,6 +68,9 @@ EPS[0, 1, 2] = EPS[1, 2, 0] = EPS[2, 0, 1] = 1
 EPS[0, 2, 1] = EPS[2, 1, 0] = EPS[1, 0, 2] = -1
 MAX_SCF_GRAD = 1e-7
 MAX_RESIDUAL = 1e-8   # relative residual of the response equations
+# relative norm of the time-odd part of the reference density matrix:
+# 1e-11 for converged closed shells, about 1 for broken-symmetry determinants
+MAX_TIME_REVERSAL_DEFECT = 1e-6
 ZERO_RHS = 1e-12      # below this norm of the right-hand side the residual is absolute
 MAX_FORMAT_ERROR = 1e-10
 
@@ -86,9 +89,27 @@ def is_meta_gga(mf):
     return is_dks(mf) and mf._numint._xc_type(mf.xc) == 'MGGA'
 
 
+def time_reversal_defect(mf):
+    """||S^1/2 (D - T D T^-1) S^1/2|| / ||S^1/2 D S^1/2|| (Frobenius norms)
+    for the density matrix D of the reference and the time-reversal
+    operator T. Zero for a closed shell; it does not depend on how the
+    occupied spinors are mixed among themselves."""
+    from pyscf import scf
+    dm = mf.make_rdm1()
+    s = mf.get_ovlp()
+    odd = dm - scf.dhf.time_reversal_matrix(mf.mol, dm)
+    num = np.einsum('ij,ji->', s @ odd, s @ odd.conj().T).real
+    den = np.einsum('ij,ji->', s @ dm, s @ dm.conj().T).real
+    return float(np.sqrt(max(num, 0.) / den))
+
+
 def check_reference(mf):
     """Refuse anything but a converged, closed-shell, full-rank
-    Dirac-Coulomb HF or Kohn-Sham reference with tight thresholds."""
+    Dirac-Coulomb HF or Kohn-Sham reference with tight thresholds.
+    Closed shell means time-reversal symmetric, not only spin = 0 and an
+    even number of electrons: a broken-symmetry determinant (opposite
+    spins on the two atoms of a stretched bond) has both, and the
+    closed-shell response equations give nonsense for it."""
     from pyscf import lib, scf
     mol = mf.mol
     if not isinstance(mf, scf.dhf.DHF):
@@ -129,6 +150,13 @@ def check_reference(mf):
     occ[n2c:n2c + mol.nelectron] = 1
     if not np.array_equal(mf.mo_occ, occ):
         raise RuntimeError('xdens4c: unexpected occupations')
+    defect = time_reversal_defect(mf)
+    # written so that a NaN fails
+    if not defect <= MAX_TIME_REVERSAL_DEFECT:
+        raise RuntimeError('xdens4c: the reference is not time-reversal symmetric '
+                           '(relative time-odd part of the density matrix %.1e, limit '
+                           '%.0e): not a closed shell. Open-shell and broken-symmetry '
+                           'references go through xdens4c_open.py' % (defect, MAX_TIME_REVERSAL_DEFECT))
     return grad
 
 
@@ -392,6 +420,7 @@ def export(mf, outdir='.', gauge=None, balance='RMB', programs=None, spin_densit
     dm0 = mf.make_rdm1()
     dm1, checks = solve_response(mf, gauge, balance, spin_density=spin_density,
                                  tau_gauge=tau_gauge)
+    checks['time_reversal_defect'] = time_reversal_defect(mf)
     a_sph, b_sph = scalar_spin_matrices(mol, dm1)
 
     molc, blocks, to_gimic = p2g._to_gimic(mf)
