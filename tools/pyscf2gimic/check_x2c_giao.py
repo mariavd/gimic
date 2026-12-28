@@ -27,6 +27,7 @@ pyscf-properties of mariavd/pyscf-properties, not GIMIC.
 """
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
@@ -154,6 +155,41 @@ def check_scalar_basis(mf):
                   abs(d1 - ref).max(), 1e-8)
 
 
+def check_time_reversal(a):
+    """H2 at 4 bohr with opposite spins on the atoms has spin = 0 and an
+    even number of electrons, but it is not a closed shell: the response and
+    both exports must refuse it and write nothing."""
+    import tempfile
+    from pyscf import gto, scf
+    import scipy.linalg
+    ok = []
+    good = x2c.x2c_scf(gto.M(atom='H 0 0 0; H 0 0 1.4', unit='B', basis=BASIS, verbose=0), a.xc, a.grid)
+    ok.append(report('time-odd part of the density matrix, closed shell', x2c.time_reversal_defect(good), 1e-9))
+    far = gto.M(atom='H 0 0 0; H 0 0 4', unit='B', basis=BASIS, verbose=0)
+    n = far.nao
+    da, db = np.zeros((n, n)), np.zeros((n, n))
+    da[:n // 2, :n // 2] = db[n // 2:, n // 2:] = 0.3 * np.eye(n // 2)
+    uhf = scf.UHF(far)
+    uhf.conv_tol = 1e-12
+    uhf.kernel(np.array([da, db]))
+    broken = x2c.x2c_scf(far, a.xc, a.grid, dm0=scipy.linalg.block_diag(*uhf.make_rdm1()))
+    defect = x2c.time_reversal_defect(broken)
+    refused = []
+    for call in (lambda d: x2c.x2c_giao_response(broken), lambda d: x2c.x2c_giao_response_spinors(broken),
+                 lambda d: x2c.export_x2c_giao(broken, d), lambda d: x2c.export_x2c_giao(broken, d, True)):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, 'broken')
+            try:
+                call(target)
+                refused.append(False)
+            except RuntimeError as err:
+                refused.append('time-reversal' in str(err) and not os.path.exists(target))
+    print('  broken-symmetry H2 at 4 bohr: converged %s, time-odd part %.2f, refused by %d of 4 calls'
+          % (broken.converged, defect, sum(refused)))
+    ok.append(report('broken symmetry: calls that did not refuse', 4 - sum(refused) + (defect < 0.1), 0))
+    return all(ok)
+
+
 def check_picture_change(mf):
     from pyscf import lib, scf
     mol = mf.mol
@@ -229,6 +265,7 @@ def main():
     ok.append(check_limit(mf.mol, a))
     ok.append(check_scalar_basis(mf))
     ok.append(check_contracted(a))
+    ok.append(check_time_reversal(a))
     if a.xc is None:
         ok.append(check_picture_change(mf))
     if not all(ok):
