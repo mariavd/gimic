@@ -126,6 +126,8 @@ add_test(
           --binary-dir=${PROJECT_BINARY_DIR}/bin
           --work-dir=${PROJECT_BINARY_DIR}/test/velocity
   )
+gimic_test(benzene/density-decomposition)
+gimic_test(benzene/scan-rotation)
 
 # calc=divj against itself and against calc=cdens; see test/divj-consistency/test
 add_test(
