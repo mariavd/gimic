@@ -149,9 +149,6 @@ density is divergence-free: the induced field sees the divergence-free part
 alone. An edge of a line that leaves the region is cut there and marked
 ``cut``; its weight lacks the part outside.
 
-.. [Berger2022] R. J. F. Berger and M. Dimitrova, Phys. Chem. Chem. Phys.
-   2022, 24, 23089, doi:10.1039/d2cp02262a.
-
 Separatrix surfaces
 -------------------
 
