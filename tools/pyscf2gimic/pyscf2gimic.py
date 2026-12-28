@@ -25,6 +25,7 @@ test/benzene: the current density on two planes agrees to 1% and the
 ring-current strength is 12.04 nA/T (Turbomole: 11.80 nA/T).
 """
 import argparse
+import contextlib
 import os
 import tempfile
 from pathlib import Path
@@ -75,23 +76,56 @@ def _gen_vind(mf, mo_coeff, mo_occ):
     return vind
 
 
-def _patch_vxc_giao():
+def _vxc_giao_compat(orig):
     """pyscf-properties 0.1.0 asks the grid loop for min(block, ngrids) points
     per block, which recent PySCF versions reject unless it is a multiple of
     their block size (AssertionError in block_loop, for small molecules).
     Limit the memory it sees so that it picks a multiple below ngrids."""
-    import pyscf.prop.nmr.rks as nmr_rks
     from pyscf.dft import numint
-    if getattr(nmr_rks.get_vxc_giao, '_pyscf2gimic', False):
-        return
-    orig = nmr_rks.get_vxc_giao
 
     def get_vxc_giao(ni, mol, grids, xc_code, dms, max_memory=2000, verbose=None, **kwargs):
         nblk = max(1, len(grids.weights) // numint.BLKSIZE)
         limit = (nblk + 0.5) * numint.BLKSIZE * 12 * 8 * mol.nao / 1e6
         return orig(ni, mol, grids, xc_code, dms, min(max_memory, limit), verbose, **kwargs)
-    get_vxc_giao._pyscf2gimic = True
-    nmr_rks.get_vxc_giao = get_vxc_giao
+    return get_vxc_giao
+
+
+@contextlib.contextmanager
+def _compat_patches():
+    """The replacements that pyscf-properties 0.1.0 needs, for the duration
+    of one response solve only: the helpers of pyscf.prop.nmr are restored on
+    exit, so that other properties computed in the same interpreter are not
+    changed by an export."""
+    import pyscf.prop.nmr.rhf as nmr_rhf
+    import pyscf.prop.nmr.uhf as nmr_uhf
+    import pyscf.prop.nmr.rks as nmr_rks
+    saved = (nmr_rhf.gen_vind, nmr_uhf.gen_vind, nmr_rks.get_vxc_giao)
+    nmr_rhf.gen_vind = _gen_vind
+    nmr_uhf.gen_vind = _gen_vind_uhf
+    nmr_rks.get_vxc_giao = _vxc_giao_compat(saved[2])
+    try:
+        yield
+    finally:
+        nmr_rhf.gen_vind, nmr_uhf.gen_vind, nmr_rks.get_vxc_giao = saved
+
+
+def check_field_free_reference(mf):
+    """XDENS holds the linear response of a real, field-free reference. A
+    finite-field calculation (London orbitals of pyscf.london, or complex
+    orbitals from an SCF in an explicit field) is refused here: its file is
+    XDENS_FF, written by xdensff.py."""
+    for cls in type(mf).__mro__:
+        if (cls.__module__ + '.').startswith('pyscf.london.'):
+            raise NotImplementedError(
+                'a finite-field London SCF object (pyscf.london) has no linear-response '
+                'XDENS; export it with xdensff.export_london (XDENS_FF)')
+    mo = mf.mo_coeff
+    for c in (mo if isinstance(mo, (tuple, list)) else [mo]):
+        c = np.asarray(c)
+        if np.iscomplexobj(c) and abs(c.imag).max() > 1e-10:
+            raise NotImplementedError(
+                'complex orbitals: XDENS needs a real field-free reference; '
+                'a finite-field calculation is exported with xdensff.py (XDENS_FF)')
 
 
 def _gen_vind_uhf(mf, mo_coeff, mo_occ):
@@ -144,24 +178,17 @@ def solve_giao_response(mf, tau_gauge='dobson'):
     'dobson' (tau - |j_p|^2/2n, the response couples to the induced current
     density) or 'ms' (tau with the vector potential of the external field)."""
     from pyscf.prop import nmr
-    import pyscf.prop.nmr.rhf as nmr_rhf
-    import pyscf.prop.nmr.uhf as nmr_uhf
-    nmr_rhf.gen_vind = _gen_vind
-    nmr_uhf.gen_vind = _gen_vind_uhf
-    _patch_vxc_giao()
+    check_field_free_reference(mf)
     if is_open_shell(mf):
         nmrobj = nmr.UKS(mf) if isinstance(mf, dft.rks.KohnShamDFT) else nmr.UHF(mf)
-        nmrobj.cphf = True
-        _set_tau_gauge(nmrobj, mf, tau_gauge)
-        mo10, _ = nmrobj.solve_mo1()
-        return mo10
-    if isinstance(mf, dft.rks.KohnShamDFT):
+    elif isinstance(mf, dft.rks.KohnShamDFT):
         nmrobj = nmr.RKS(mf)
     else:
         nmrobj = nmr.RHF(mf)
     nmrobj.cphf = True
     _set_tau_gauge(nmrobj, mf, tau_gauge)
-    mo10, _ = nmrobj.solve_mo1()
+    with _compat_patches():
+        mo10, _ = nmrobj.solve_mo1()
     return mo10
 
 
@@ -280,6 +307,7 @@ def _check_closed_shell(mf):
         raise NotImplementedError('the densities of nuclear moments are for closed-shell RHF/RKS only')
     if not mf.converged:
         raise RuntimeError('SCF not converged')
+    check_field_free_reference(mf)
 
 
 def _check_reference(mf):
@@ -287,6 +315,7 @@ def _check_reference(mf):
         raise NotImplementedError('pyscf2gimic handles RHF/RKS and UHF/UKS only')
     if not mf.converged:
         raise RuntimeError('SCF not converged')
+    check_field_free_reference(mf)
 
 
 def _check_uniform_target(outdir):
