@@ -47,7 +47,7 @@ Command line:
                                      MOL, XDENS4C_NUC and xdens4c_nuc.json
                                      for the spin-spin couplings, format
                                      version 4, read with nucleus=K;
-                                     Hartree-Fock only)
+                                     no meta-GGAs)
 
 From Python, after mf = scf.dhf.DHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-7):
     import xdens4c
@@ -394,7 +394,27 @@ def write_xdens4c(path, a, b, m0=None, gauge=None, balance='RKB'):
             f.write('\n')
 
 
-def solve_nuclear_response(mf, atoms, balance='RMB', tol=1e-10):
+def nuclear_coupling_object(mf, spin_density='betasigma'):
+    """pyscf.prop.ssc.dhf.SSC, or ssc.dks.SSC for a Kohn-Sham reference
+    (LDA and GGA functionals with global or range-separated exact exchange;
+    no meta-GGAs)."""
+    if is_dks(mf):
+        try:
+            from pyscf.prop.ssc import dks as ssc_dks
+        except ImportError:
+            raise NotImplementedError('xdens4c: a Kohn-Sham reference with --nuclei needs '
+                                      'pyscf.prop.ssc.dks (mariavd/pyscf-properties)')
+        obj = ssc_dks.SSC(mf)
+        obj.spin_density = spin_density
+    else:
+        from pyscf.prop.ssc import dhf as ssc_dhf
+        obj = ssc_dhf.SSC(mf)
+    obj.verbose = mf.verbose
+    obj.cphf = True
+    return obj
+
+
+def solve_nuclear_response(mf, atoms, balance='RMB', tol=1e-10, spin_density='betasigma'):
     """dD/dm_x,y,z for the magnetic moments of the nuclei atoms (0-based,
     sorted) in the four-component AO basis, shape (nucleus, 3, n4c, n4c),
     the vir-occ amplitudes and the quality checks. The perturbation is
@@ -409,9 +429,7 @@ def solve_nuclear_response(mf, atoms, balance='RMB', tol=1e-10):
     c = mf.mo_coeff
     occ = mf.mo_occ > 0
     co, cv = c[:, occ], c[:, ~occ]
-    obj = ssc.SpinSpinCoupling(mf)
-    obj.verbose = mf.verbose
-    obj.cphf = True
+    obj = nuclear_coupling_object(mf, spin_density)
     obj.conv_tol = tol
     obj.max_cycle_cphf = 200
     obj.nuc_pair = [(k, k) for k in atoms]      # the second index is the perturbing nucleus
@@ -420,8 +438,14 @@ def solve_nuclear_response(mf, atoms, balance='RMB', tol=1e-10):
     mo1 = np.asarray(obj.solve_mo1(h1=h1)[0]).reshape(h1.shape)
 
     # unpreconditioned residual of (e_a - e_i) x + v[x] = -h1, all virtuals
-    # including the negative-energy ones, relative to the right-hand side
-    v1 = ssc.gen_vind(mf, c, mf.mo_occ)(mo1).reshape(h1.shape)
+    # including the negative-energy ones, relative to the right-hand side.
+    # The induced potential is that of the method: Coulomb and exchange for
+    # Hartree-Fock, kernel and scaled exchange for Kohn-Sham.
+    gen_vind = getattr(obj, 'gen_vind', None)
+    if gen_vind is None:          # pyscf-properties before ssc.dks: Hartree-Fock only
+        v1 = ssc.gen_vind(mf, c, mf.mo_occ)(mo1).reshape(h1.shape)
+    else:
+        v1 = gen_vind(mf, c, mf.mo_occ)(mo1).reshape(h1.shape)
     gaps = mf.mo_energy[~occ, None] - mf.mo_energy[occ]
     res = h1 + v1 + gaps * mo1
     rel = []
@@ -451,7 +475,7 @@ def solve_nuclear_response(mf, atoms, balance='RMB', tol=1e-10):
     return dm1, mo1, checks
 
 
-def coupling_tensors(mf, atoms, mo1, balance='RMB'):
+def coupling_tensors(mf, atoms, mo1, balance='RMB', spin_density='betasigma'):
     """The reduced coupling tensors of pyscf.prop.ssc.dhf in au for the
     response mo1 of solve_nuclear_response: {(L, K): 3 x 3} for the
     perturbing nuclei K in atoms and all other atoms L, 0-based. Row:
@@ -459,7 +483,7 @@ def coupling_tensors(mf, atoms, mo1, balance='RMB'):
     from pyscf.prop.ssc import dhf as ssc
     mol = mf.mol
     pairs = [(l, k) for k in atoms for l in range(mol.natm) if l != k]
-    obj = ssc.SpinSpinCoupling(mf)
+    obj = nuclear_coupling_object(mf, spin_density)
     obj.mb = balance
     obj.nuc_pair = pairs
     e11 = ssc.make_para(obj, mol, mo1, mf.mo_coeff, mf.mo_occ, pairs)
@@ -498,14 +522,16 @@ def write_xdens4c_nuclear(path, nuclei, a, b, m0=None, balance='RMB'):
             f.write('\n')
 
 
-def export_nuclear(mf, outdir, nuclei, balance='RMB'):
+def export_nuclear(mf, outdir, nuclei, balance='RMB', spin_density='betasigma'):
     """Write MOL, XDENS4C_NUC and xdens4c_nuc.json into outdir: the
     four-component response to the magnetic moments of the nuclei (atom
     numbers from 1), format version 4. GIMIC integrates the magnetic field
     of the induced current at the other nuclei, which is the whole indirect
-    spin-spin coupling. Hartree-Fock only. Returns the dict written to
+    spin-spin coupling. Hartree-Fock, or Kohn-Sham with LDA and GGA
+    functionals and global or range-separated exact exchange (spin_density:
+    definition used in the kernel). Returns the dict written to
     xdens4c_nuc.json, which holds the analytic coupling tensors of
-    pyscf.prop.ssc.dhf for comparison."""
+    pyscf.prop.ssc.dhf or ssc.dks for comparison."""
     from pyscf import lib
     from pyscf.data import nist
     import pyscf
@@ -517,9 +543,10 @@ def export_nuclear(mf, outdir, nuclei, balance='RMB'):
     if not nuclei or len(set(nuclei)) != len(nuclei) or nuclei[0] < 1 or nuclei[-1] > mol.natm:
         raise ValueError('xdens4c: nuclei are different atom numbers between 1 and %d' % mol.natm)
     grad = check_reference(mf)
-    if is_dks(mf):
-        raise NotImplementedError('xdens4c: the response to nuclear moments is implemented '
-                                  'for Dirac-Hartree-Fock only')
+    dks = is_dks(mf)
+    if is_meta_gga(mf):
+        raise NotImplementedError('xdens4c: the response to nuclear moments is not '
+                                  'implemented for meta-GGA functionals')
     outdir = Path(outdir)
     for name in ('MOL', 'XDENS4C', 'XDENS4C_NUC', 'xdens4c.json', 'xdens4c_nuc.json', 'XDENS',
                  'XDENS_NUC'):
@@ -528,7 +555,7 @@ def export_nuclear(mf, outdir, nuclei, balance='RMB'):
                                   % (name, outdir))
     atoms = [k - 1 for k in nuclei]
     dm0 = mf.make_rdm1()
-    dm1, mo1, checks = solve_nuclear_response(mf, atoms, balance)
+    dm1, mo1, checks = solve_nuclear_response(mf, atoms, balance, spin_density=spin_density)
     checks['time_reversal_defect'] = time_reversal_defect(mf)
 
     molc, blocks, to_gimic = p2g._to_gimic(mf)
@@ -563,7 +590,7 @@ def export_nuclear(mf, outdir, nuclei, balance='RMB'):
     couplings = [{'at': l + 1, 'moment_of': k + 1, 'K_au': e.tolist(),
                   'K_1e19_T2_per_J': (e * au2si).tolist(),
                   'K_iso_1e19_T2_per_J': float(np.trace(e) / 3 * au2si)}
-                 for (l, k), e in coupling_tensors(mf, atoms, mo1, balance).items()]
+                 for (l, k), e in coupling_tensors(mf, atoms, mo1, balance, spin_density).items()]
     nremoved = 2 * mol.nao_2c() - mf.mo_coeff.shape[1]
     info = {
         'format': FORMAT,
@@ -573,7 +600,7 @@ def export_nuclear(mf, outdir, nuclei, balance='RMB'):
         'nuclei': nuclei,
         'hamiltonian': 'Dirac-Coulomb',
         'ssss': 'full',
-        'method': 'DHF',
+        'method': 'DKS' if dks else 'DHF',
         'balance': balance,
         'balance_note': 'RMB as approximated in pyscf.prop.ssc.dhf: the couplings are not '
                         'exactly symmetric in the two nuclei' if balance == 'RMB' else None,
@@ -596,7 +623,7 @@ def export_nuclear(mf, outdir, nuclei, balance='RMB'):
             'smallest_overlap_eigenvalue': float(np.linalg.eigvalsh(mf.get_ovlp()).min()),
         }, **checks),
         'couplings': {
-            'tensor': 'reduced coupling tensor of pyscf.prop.ssc.dhf, row: component at the '
+            'tensor': 'reduced coupling tensor of pyscf.prop.ssc (dhf or dks), row: component at the '
                       'nucleus "at", column: component of the moment',
             'pairs': couplings,
         },
@@ -607,6 +634,13 @@ def export_nuclear(mf, outdir, nuclei, balance='RMB'):
             'T': [t.tolist() for t in t_ref],
         },
     }
+    if dks:
+        info['xc'] = str(mf.xc)
+        info['spin_density'] = spin_density
+        info['xc_grid'] = {'level': mf.grids.level, 'points': int(mf.grids.weights.size),
+                           'prune': getattr(mf.grids.prune, '__name__', None)}
+        info['checks']['xc_grid_electrons'] = float(np.dot(
+            mf._numint.get_rho(mol, dm0, mf.grids).real, mf.grids.weights))
     outdir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=outdir) as tmp:
         tmp = Path(tmp)
@@ -791,10 +825,10 @@ def main():
     ap.add_argument('--nuclei', type=int, nargs='+', default=None, metavar='K',
                     help='the response to the magnetic moments of these nuclei (atom numbers '
                          'from 1) instead of to a field: XDENS4C_NUC for the spin-spin '
-                         'couplings (Hartree-Fock only)')
+                         'couplings (Hartree-Fock, or --xc with an LDA, GGA or hybrid)')
     args = ap.parse_args()
-    if args.nuclei and (args.xc is not None or args.gauge is not None):
-        ap.error('--nuclei does not go with --xc or --gauge')
+    if args.nuclei and args.gauge is not None:
+        ap.error('--nuclei does not go with --gauge')
     from pyscf import gto, scf
     mol = gto.M(atom=args.xyz, basis=args.basis, charge=args.charge, unit='Angstrom')
     if args.xc is None:
@@ -807,14 +841,16 @@ def main():
     mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-7
     mf.kernel()
     if args.nuclei:
-        info = export_nuclear(mf, args.outdir, args.nuclei, args.balance)
+        info = export_nuclear(mf, args.outdir, args.nuclei, args.balance,
+                              spin_density=args.spin_density)
         print('EXPERIMENTAL four-component export of the response to the magnetic moments of '
-              'the nuclei %s (DHF, %s, format version 4).'
-              % (' '.join('%d' % k for k in info['nuclei']), info['balance']))
+              'the nuclei %s (%s%s, %s, format version 4).'
+              % (' '.join('%d' % k for k in info['nuclei']), info['method'],
+                 ' ' + info['xc'] if 'xc' in info else '', info['balance']))
         print('E = %.10f Eh, response residual %.1e, format check %.1e'
               % (info['checks']['scf_energy'], max(info['checks']['response_relative_residual']),
                  info['checks']['format_vs_spinors_max_error']))
-        print('isotropic reduced couplings of pyscf.prop.ssc.dhf (10^19 T^2/J):')
+        print('isotropic reduced couplings of pyscf.prop.ssc (10^19 T^2/J):')
         for x in info['couplings']['pairs']:
             print('  at %d, moment of %d: %14.6f' % (x['at'], x['moment_of'], x['K_iso_1e19_T2_per_J']))
         return

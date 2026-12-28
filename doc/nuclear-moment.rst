@@ -474,7 +474,11 @@ Things to know:
   the error grows with the nuclear charge (8e-4 for the moment on Te, 4e-4
   with ``--angular 194 590``). The positive and negative contributions
   printed separately depend on the grid much more than their sum.
-- Hartree-Fock only so far, with its triplet instabilities (see above).
+- Hartree-Fock (with its triplet instabilities, see above) or Kohn-Sham
+  with LDA, GGA and hybrid functionals: ``xdens4c.py ... --nuclei 1 2 --xc
+  pbe0``. No meta-GGAs. The Kohn-Sham couplings are checked against
+  finite differences and the non-relativistic limit, not yet against
+  another four-component program.
 
 The file format and the checks are in
 ``doc/four-component-density-format.md``, "Version 4".

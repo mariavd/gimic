@@ -868,12 +868,27 @@ without it.
 ### Reference implementation
 
     xdens4c.py molecule.xyz outdir --basis BASIS --nuclei 1 2 [--balance RKB]
+    xdens4c.py molecule.xyz outdir --basis BASIS --nuclei 1 2 --xc pbe0 [--grid 5]
 
 or `xdens4c.export_nuclear(mf, outdir, nuclei, balance='RMB')` from Python.
 The response is that of `pyscf.prop.ssc.dhf` (mariavd/pyscf-properties) with
 the coupled equations solved in the real-linear form, and the exporter checks
 the residual in the full space of virtual spinors, positive and negative
-energy. Dirac–Hartree–Fock only.
+energy.
+
+With `--xc` (a `dft.dks.DKS` object from Python) the response is that of
+`pyscf.prop.ssc.dks`: Dirac–Kohn–Sham with LDA and GGA functionals and
+global or range-separated exact exchange. A nuclear moment is odd under time
+reversal, so in a closed shell it changes no density, only the spin
+magnetisation and the current. The induced potential is therefore the
+exact-exchange part and the spin (triplet) kernel of the functional; there
+is no Coulomb term. `--spin-density` (`spin_density=`) chooses the definition
+of the spin density in that kernel, `betasigma` (default, as in PySCF's
+shieldings) or `sigma` (DIRAC, ReSpect). Meta-GGAs are refused: their kinetic
+energy density depends on the vector potential of the nucleus, which is not
+implemented. GIMIC reads the file as before; nothing in the format depends on
+the method. `xdens4c_nuc.json` records the functional, the grid and the
+definition.
 
 The magnetic balance of that module is an approximation: the response is
 solved in the kinetically balanced basis, and the part of the magnetically
@@ -909,6 +924,17 @@ dyall.v2z; isotropic K(X,H) and K(H,H)):
 | RMB, moment on X against moment on H (the approximation) | 2e-6, 3e-6, 5e-5, 2e-4 |
 | RKB against RMB, isotropic / largest component | about 1e-3 / 2 to 3 % |
 
+Kohn–Sham (water, 6-31G, RMB, PySCF grid level 3):
+
+| check | result |
+|---|---|
+| `ssc.dks` with 100 % exact exchange against `ssc.dhf` | 1e-7 relative |
+| LDA response against a finite nuclear moment in the SCF (STO-3G) | 2e-5 relative; the two spin-density definitions differ by 1e-4 and are told apart |
+| non-relativistic limit (c × 2, 4, 8) against `pyscf.prop.ssc` RKS with all four terms; LDA, PBE, PBE0 | difference falls as 1/c² |
+| residual of the response equations in the exported solution | 1e-13 |
+| GIMIC's integral against the analytic O–H coupling, LDA | 29.638550 against 29.638733 (moment on O), 29.643989 against 29.643993 (moment on H) |
+| the same, PBE0 | 32.573955 against 32.574160, 32.579411 against 32.579418 |
+
 For H2Se and H2Te with the moment on H, GIMIC's integral converges to the
 mean of PySCF's two RMB values rather than to the one for that direction
 (8e-5 for H2Te); the reason is not known. The table of couplings is in
@@ -916,7 +942,8 @@ mean of PySCF's two RMB values rather than to the one for that direction
 
 ### Limits
 
-- Closed shells, Dirac–Coulomb Hartree–Fock. No Kohn–Sham reference yet.
+- Closed shells; Dirac–Coulomb Hartree–Fock, or Kohn–Sham without meta-GGAs.
+  The Kohn–Sham couplings have not yet been compared with another program.
 - Point magnetic dipoles. The current is singular at both nuclei and the
   integrand of (3) changes sign close to nucleus L. The default numgrid grid
   of `gimic-prepare` is sufficient up to Te (table above); the positive and
