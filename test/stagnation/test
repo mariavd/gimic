@@ -188,4 +188,84 @@ check(trop is not None and trop.count(1.0) > 50 and trop.count(-1.0) > 0 and max
       'thiophene: domains with both tropicities and a vortex line (%s diatropic, %s paratropic points)'
       % (trop.count(1.0) if trop else None, trop.count(-1.0) if trop else None))
 
+# weights of the edges from the induced field (tools/stagnation-edges.py), on the thiophene graph with
+# made-up induced fields in the format of mpshift: (1) a uniform field of -10 ppm along the external
+# field: every edge weighs 10 ppm times its extent along the field, a loop nothing; (2) the field of a
+# straight wire with 7 nA/T through a closed line: once around gives 7 nA/T
+tool = os.path.join(here, '..', '..', 'tools', 'stagnation-edges.py')
+r = subprocess.run([sys.executable, tool, 'points', '-o', 'stagnation.nics'], cwd=wd, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, universal_newlines=True)
+pts = [[float(x) for x in row.split()] for row in open(os.path.join(wd, 'stagnation.nics')) if not row.startswith('$')]
+check(r.returncode == 0 and len(pts) > 100, 'edges: points of the true lines written for mpshift (%d)' % len(pts))
+PPM_BOHR = 0.0421112
+field = [float(x) for x in re.search(r'^field (.*)$', open(os.path.join(wd, 'stagnation.txt')).read(), re.M).group(1).split()]
+
+
+def run_edges(bind):
+    """bind(point) = induced field in ppm for the external field of the run; returns the rows of the tool"""
+    with open(os.path.join(wd, 'nics_dft'), 'w') as f:
+        f.write('$nics dft\n# made up\n')
+        for q in pts:
+            f.write('%.8f %.8f %.8f 0.0 0.0\n' % tuple(q))
+        f.write('$end\n')
+    with open(os.path.join(wd, 'nicstensor_dft'), 'w') as f:
+        for n, q in enumerate(pts, 1):
+            v = bind(q)
+            # the column of the tensor along the field carries the induced field; the tool multiplies by b
+            f.write('nics tensor (m B convention) of ghost atom %d\n' % n)
+            for i in range(3):
+                f.write(' '.join('%.10f' % (v[i] * field[j]) for j in range(3)) + '\n')
+            f.write('\n')
+    r = subprocess.run([sys.executable, tool, 'integrate'], cwd=wd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    rows = [row.split() for row in r.stdout.splitlines() if row.startswith(('edge', 'loop'))]
+    return r.returncode, rows
+
+
+code, rows = run_edges(lambda q: [-10.0 * x for x in field])
+edges = [w for w in rows if w[0] == 'edge']
+loops = [w for w in rows if w[0] == 'loop']
+ok = code == 0 and len(edges) > 3 and len(loops) > 0
+for w in edges:
+    first, last = [float(x) for x in w[6:9]], [float(x) for x in w[9:12]]
+    extent = abs(sum((last[k] - first[k]) * field[k] for k in range(3)))
+    # an edge is cut half a step beyond its end points, where its type changes
+    ok = ok and float(w[12]) > -1e-6 and abs(float(w[12]) - 10.0 * PPM_BOHR * extent) < 10.0 * PPM_BOHR * 0.2
+ok = ok and all(abs(float(w[-1])) < 1e-3 for w in loops)
+check(ok, 'edges: a uniform induced field gives each edge its extent along the field, and loops nothing '
+          '(%d edges, %d loops)' % (len(edges), len(loops)))
+
+n = int(loops[0][1]) if loops else 0
+loop = []
+lv = open(os.path.join(wd, 'stagnation.vtp')).read()
+xyz = [float(x) for x in re.search(r'<Points>\s*<DataArray[^>]*>(.*?)</DataArray>', lv, re.S).group(1).split()]
+num = vtk_array(lv, 'line')
+if xyz and n:
+    loop = [xyz[3 * i:3 * i + 3] for i in range(len(num)) if int(num[i]) == n]
+if loop:
+    c = [sum(q[k] for q in loop) / len(loop) for k in range(3)]
+    # normal of the loop: sum of the cross products of the fan from the centroid
+    nrm = [0.0, 0.0, 0.0]
+    for i in range(len(loop)):
+        u = [loop[i][k] - c[k] for k in range(3)]
+        v = [loop[(i + 1) % len(loop)][k] - c[k] for k in range(3)]
+        nrm = [nrm[0] + u[1] * v[2] - u[2] * v[1], nrm[1] + u[2] * v[0] - u[0] * v[2], nrm[2] + u[0] * v[1] - u[1] * v[0]]
+    size = sum(x * x for x in nrm) ** 0.5
+    nrm = [x / size for x in nrm]
+
+    def wire(q):
+        d = [q[k] - c[k] for k in range(3)]
+        along = sum(d[k] * nrm[k] for k in range(3))
+        d = [d[k] - along * nrm[k] for k in range(3)]
+        rho2 = sum(x * x for x in d)
+        t = [nrm[1] * d[2] - nrm[2] * d[1], nrm[2] * d[0] - nrm[0] * d[2], nrm[0] * d[1] - nrm[1] * d[0]]
+        return [7.0 / PPM_BOHR / 6.283185307179586 * x / max(rho2, 1e-12) for x in t]
+    code, rows = run_edges(wire)
+    total = [float(w[-1]) for w in rows if w[0] == 'loop' and int(w[1]) == n]
+    parts = [float(w[12]) for w in rows if w[0] == 'edge' and int(w[1]) == n]
+    check(code == 0 and len(total) == 1 and abs(total[0] - 7.0) < 0.05 and abs(sum(abs(x) for x in parts) - 7.0) < 0.05,
+          'edges: a wire with 7 nA/T through closed line %d gives %s once around, in %d edges' % (n, total, len(parts)))
+else:
+    check(False, 'edges: no closed true line to test with')
+
 sys.exit(1 if failed else 0)

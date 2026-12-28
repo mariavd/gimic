@@ -46,6 +46,12 @@ def molecule(coords=GEOMETRY, symbols=('H', 'F'), basis=BASIS):
     return gto.M(atom=[[s, tuple(x)] for s, x in zip(symbols, coords)], basis=basis, verbose=0)
 
 
+def bare_scf(mol, xc=None, grid=5, **kwargs):
+    """without the screening of the spin-orbit coupling: the exact results
+    and PySCF's X2C that the checks compare with have none"""
+    return x2c.x2c_scf(mol, xc, grid, screening='none', **kwargs)
+
+
 def report(what, value, limit):
     print('%-66s %8.1e  (limit %.0e) %s' % (what, value, limit, 'ok' if value <= limit else 'FAILED'), flush=True)
     return value <= limit
@@ -141,7 +147,7 @@ def check_frame(mf, a, limit, basis=BASIS):
     shift = np.array([1.1, -0.7, 0.5])
     pts = x2c.x4c.reference_points(mf.mol)
     t = tensor(mf, pts)
-    moved = x2c.x2c_scf(molecule(GEOMETRY @ rot.T + shift, basis=basis), a.xc, a.grid)
+    moved = bare_scf(molecule(GEOMETRY @ rot.T + shift, basis=basis), a.xc, a.grid)
     t2 = tensor(moved, pts @ rot.T + shift / lib.param.BOHR)
     return report('current, shifted and rotated molecule%s (largest %.2f au)'
                   % ('' if basis == BASIS else ', ' + basis, abs(t).max()),
@@ -163,7 +169,7 @@ def check_time_reversal(a):
     from pyscf import gto, scf
     import scipy.linalg
     ok = []
-    good = x2c.x2c_scf(gto.M(atom='H 0 0 0; H 0 0 1.4', unit='B', basis=BASIS, verbose=0), a.xc, a.grid)
+    good = bare_scf(gto.M(atom='H 0 0 0; H 0 0 1.4', unit='B', basis=BASIS, verbose=0), a.xc, a.grid)
     ok.append(report('time-odd part of the density matrix, closed shell', x2c.time_reversal_defect(good), 1e-9))
     far = gto.M(atom='H 0 0 0; H 0 0 4', unit='B', basis=BASIS, verbose=0)
     n = far.nao
@@ -172,7 +178,7 @@ def check_time_reversal(a):
     uhf = scf.UHF(far)
     uhf.conv_tol = 1e-12
     uhf.kernel(np.array([da, db]))
-    broken = x2c.x2c_scf(far, a.xc, a.grid, dm0=scipy.linalg.block_diag(*uhf.make_rdm1()))
+    broken = bare_scf(far, a.xc, a.grid, dm0=scipy.linalg.block_diag(*uhf.make_rdm1()))
     defect = x2c.time_reversal_defect(broken)
     refused = []
     for call in (lambda d: x2c.x2c_giao_response(broken), lambda d: x2c.x2c_giao_response_spinors(broken),
@@ -218,7 +224,7 @@ def check_picture_change(mf):
 def check_contracted(a):
     from pyscf import scf
     basis = 'cc-pvdz'
-    mf = x2c.x2c_scf(molecule(basis=basis), a.xc, a.grid)
+    mf = bare_scf(molecule(basis=basis), a.xc, a.grid)
     ok = True
     if a.xc is None:
         ref = scf.GHF(mf.mol).x2c1e()
@@ -245,7 +251,7 @@ def check_limit(mol, a):
     try:
         for scale in (5, 10):
             lib.param.LIGHT_SPEED = scale * c0
-            err.append(abs(tensor(x2c.x2c_scf(mol, a.xc, a.grid), pts) - want).max())
+            err.append(abs(tensor(bare_scf(mol, a.xc, a.grid), pts) - want).max())
     finally:
         lib.param.LIGHT_SPEED = c0
     ok = report('current for 10 c against non-relativistic', err[1], 1e-3)
@@ -258,7 +264,7 @@ def main():
     ap.add_argument('--grid', type=int, default=3)
     a = ap.parse_args()
     ok = [check_core()]
-    mf = x2c.x2c_scf(molecule(), a.xc, a.grid)
+    mf = bare_scf(molecule(), a.xc, a.grid)
     ok.append(check_energy(mf) if a.xc is None else check_kernel(mf))
     # the grid does not rotate with the molecule
     ok.append(check_frame(mf, a, 1e-7 if a.xc is None else 1e-4))

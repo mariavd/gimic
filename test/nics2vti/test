@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""tools/nics2vti.py on a Turbomole 8.0.1 mpshift run of HOF (B3LYP/def2-SVP)
+with a 5 x 4 x 3 grid of NICS points: the grid writer reproduces the $nics
+block of the run, and the converter writes the induced field as the columns
+of the tensors of nicstensor_dft."""
+import argparse, os, re, shutil, subprocess, sys
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--source-dir', required=True)
+ap.add_argument('--work-dir', required=True)
+a = ap.parse_args()
+here = os.path.dirname(os.path.abspath(__file__))
+tool = os.path.join(os.path.abspath(a.source_dir), 'tools', 'nics2vti.py')
+a.work_dir = os.path.abspath(a.work_dir)
+shutil.rmtree(a.work_dir, ignore_errors=True)
+os.makedirs(a.work_dir)
+for n in ('coord', 'control', 'nics_dft', 'nicstensor_dft'):
+    shutil.copy(os.path.join(here, n), a.work_dir)
+
+
+def run(*args):
+    r = subprocess.run([sys.executable, tool] + list(args), cwd=a.work_dir, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True)
+    if r.returncode != 0:
+        sys.exit(r.stdout + 'nics2vti.py %s failed' % ' '.join(args))
+    return r.stdout
+
+
+def block(path):
+    pts, inside = [], False
+    for l in open(path):
+        if l.startswith('$nics'):
+            inside = True
+        elif l.startswith('$'):
+            inside = False
+        elif inside and len(l.split()) == 3:
+            pts.append(tuple(round(float(x), 8) for x in l.split()))
+    return pts
+
+
+# the grid writer: the same points, in the same order, as the block of the run
+before = block(os.path.join(a.work_dir, 'control'))
+run('grid', '--origin', '-3', '-3', '-2', '--spacing', '1.5', '1.5', '2.5', '--counts', '5', '4', '3',
+    '--control', 'control')
+after = block(os.path.join(a.work_dir, 'control'))
+if len(before) != 60 or before != after:
+    sys.exit('nics2vti.py grid does not reproduce the $nics block')
+text = open(os.path.join(a.work_dir, 'control')).read()
+if text.count('$nics') != 1 or not text.rstrip().endswith('$end') or not os.path.exists(
+        os.path.join(a.work_dir, 'control.before-nics')):
+    sys.exit('nics2vti.py grid --control: wrong control file')
+out = run('grid', '--margin', '4', '--spacing', '2')
+if '6 x 6 x 6 = 216 points' not in out or len(block(os.path.join(a.work_dir, 'nics.grid'))) != 216:
+    sys.exit('nics2vti.py grid --margin: expected 216 points\n' + out)
+
+# the converter
+run('vti', '--field', '0', '0', '2')
+vti = open(os.path.join(a.work_dir, 'b_ind.vti')).read()
+if 'WholeExtent="0 4 0 3 0 2"' not in vti or 'Spacing="1.50000000 1.50000000 2.50000000"' not in vti:
+    sys.exit('b_ind.vti: wrong grid')
+arr = {}
+for m in re.finditer(r'<DataArray type="Float32" Name="(\w+)" NumberOfComponents="(\d)"[^>]*>(.*?)</DataArray>', vti, re.S):
+    v = [float(x) for x in m.group(3).split()]
+    nc = int(m.group(2))
+    arr[m.group(1)] = [v[i:i + nc] for i in range(0, len(v), nc)]
+tens, rows = [], []
+for l in open(os.path.join(here, 'nicstensor_dft')):
+    w = l.split()
+    if len(w) == 3:
+        rows.append([float(x) for x in w])
+        if len(rows) == 3:
+            tens.append(rows)
+            rows = []
+diag = [[float(x) for x in l.split()[6:9]] + [float(l.split()[3])] for l in open(os.path.join(here, 'nics_dft'))
+        if not l.startswith(('$', '#')) and l.split()]
+if len(tens) != 60 or any(len(arr[k]) != 60 for k in arr):
+    sys.exit('b_ind.vti: expected 60 points')
+worst = 0.0
+for p in range(60):
+    for j, c in enumerate('xyz'):
+        for i in range(3):
+            # column j of the tensor: the field induced by an external field along j
+            worst = max(worst, abs(arr['Bind_' + c][p][i] - tens[p][i][j]))
+        worst = max(worst, abs(arr['Bind_along_' + c][p][0] - diag[p][j]))
+    for i in range(3):
+        worst = max(worst, abs(arr['Bind'][p][i] - tens[p][i][2]))
+    worst = max(worst, abs(arr['NICS'][p][0] - diag[p][3]))
+if worst > 2e-6:
+    sys.exit('b_ind.vti differs from nicstensor_dft / nics_dft by %.2e' % worst)
+if not os.path.exists(os.path.join(a.work_dir, 'mol-bohr.cml')):
+    sys.exit('mol-bohr.cml was not written')
+
+# scattered points: a .vtp file
+lines = open(os.path.join(a.work_dir, 'nics_dft')).readlines()
+keep = [l for l in lines if l.startswith(('$', '#'))] + [l for l in lines if not l.startswith(('$', '#'))][:7]
+open(os.path.join(a.work_dir, 'nics_dft'), 'w').writelines(keep)
+tl = open(os.path.join(a.work_dir, 'nicstensor_dft')).readlines()
+open(os.path.join(a.work_dir, 'nicstensor_dft'), 'w').writelines(tl[:35])
+out = run('vti', '--angstrom')
+if not os.path.exists(os.path.join(a.work_dir, 'b_ind.vtp')) or 'NumberOfPoints="7"' not in open(
+        os.path.join(a.work_dir, 'b_ind.vtp')).read():
+    sys.exit('nics2vti.py vti: scattered points were not written as b_ind.vtp\n' + out)
+print('nics2vti.py: grid reproduced, b_ind.vti equals the tensors within %.1e ppm' % worst)

@@ -73,6 +73,49 @@ the seven responses give its Fermi-contact and spin-dipole tensor
 (`make_fcsd`) to 1e-6, and the couplings from the two nuclei of a pair
 agree to 1e-9.
 
+## Orbital contributions
+
+    pyscf2gimic.py benzene.xyz --xc b3lyp --orbitals "pi=17,20-21;sigma=1-16,18,19"
+    pyscf2gimic.py benzene.xyz --xc b3lyp --orbitals all
+    pyscf2gimic.py benzene.xyz --xc b3lyp --orbitals "core=1-6;valence=7-21" --occ-block canonical
+
+writes, besides the total `MOL` and `XDENS`, the density matrices of each
+group of occupied orbitals to `XDENSes/<name>/` (the layout of GIMIC's
+`DensityDecomposition` section, so `calc=scangrid` and ordinary GIMIC runs
+work on them). The orbitals are numbered from 1 in order of energy. `all`
+makes one group per orbital and keeps degenerate orbitals together. Closed
+shell only. From Python: `pyscf2gimic.run(mf, orbitals={'pi': [16, 19, 20]})`
+(0-based) or `orbitals='pi=17,20-21'`.
+
+`--occ-block` chooses the occupied-occupied part of the first-order orbitals:
+
+- `symmetric` (default): U_ji = -S1_ji/2, the definition of Nasibullin et al.,
+  Chem. Sci. 16, 8040 (2025), and the only one available for TURBOMOLE files.
+- `canonical`: the perturbed canonical orbitals,
+  U_ji = (F1_ji - e_i S1_ji)/(e_i - e_j). They diverge for degenerate
+  orbitals and give huge cancelling currents for nearly degenerate ones
+  (benzene: -185 and +187 nA/T for two orbitals 0.013 hartree apart). The
+  script therefore checks the orbital energies first: if a group is
+  separated from an occupied orbital that is closer than `--energy-window`
+  (0.05 hartree by default) to one of its members and coupled to it by the
+  field, it prints the pairs and writes nothing. Put such orbitals into the
+  same group, where the choice of definition cancels, or use `symmetric`.
+  Benzene: `core=1-6;valence=7-21` and the sigma/pi split pass, `all` is
+  refused because of orbitals 13 and 14.
+
+Both give the same total. They differ in which groups have a current that is
+free of sources, and with that a strength that does not depend on the
+integration plane; the script prints this for every group and field
+direction. See "Orbital contributions: what each program provides" in
+`doc/input.rst`.
+
+`check_orbitals.py` (water; HF, PBE, B3LYP) confirms that the pieces add up
+to `XDENS` to 1e-10 with both definitions and that the canonical coefficients
+equal (F1 - e S1)/(e_i - e_j) recomputed from the first-order Fock matrix.
+Benzene B3LYP/def2-TZVP with the symmetric definition reproduces the
+orbital strengths from the TURBOMOLE files of `test/benzene/density-decomposition`
+to three decimals.
+
 ## Relativistic densities (experimental)
 
 `xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`
@@ -83,7 +126,7 @@ four-component exporter for molecules with unpaired electrons
 Curie part of the current,
 see "Version 3" in `doc/four-component-density-format.md`).
 `xdens2c_open.py` does the same at the two-component level: an X2C
-calculation with London orbitals (`--producer x2c`, optionally with screened
+calculation with London orbitals (`--producer x2c`, by default with screened
 spin-orbit coupling), or the two-component form of the four-component state
 (`--producer 4c`); see "Version 2" in `doc/two-component-density-format.md`.
 Both take `--xc` for LDA, GGA and global hybrids (GGA needs the `mcfun`

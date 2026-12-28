@@ -36,6 +36,7 @@ set_target_properties(gimic.bin PROPERTIES LINKER_LANGUAGE Fortran)
 configure_file(gimic.py.in gimic.py)
 
 install(FILES __init__.py ${CMAKE_CURRENT_BINARY_DIR}/gimic.py getkw.py
+    density_decomposition.py scan_grid.py
     DESTINATION ${PYTHON_SITE_INSTALL_DIR}/fgimic
     )
 

@@ -101,7 +101,7 @@ def main():
     for sym, z in (() if a.xc else (('H', 1), ('N', 7))):
         basis = {sym: [[0, [z * z * 0.02 * 2.2**k, 1.0]] for k in range(20)]}
         mol = gto.M(atom=sym + ' 0.3 -0.2 0.5', basis=basis, charge=z - 1, spin=1, verbose=0)
-        d = xo.x2c_driver(mol)
+        d = xo.x2c_driver(mol, 'none')
         d.axes = 'lab'
         d.zero_field()
         exact = 2 * (1 + 2 * np.sqrt(1 - (z * alpha)**2)) / 3

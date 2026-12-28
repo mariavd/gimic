@@ -22,9 +22,10 @@ x2c-giao
       orbitals. The X2C transformation is that of the one-electron Dirac
       equation and follows the field; the two-electron interaction is not
       transformed. So the electrons do not screen the spin-orbit coupling
-      of the nuclei. --screening snso reduces the spin-orbit coupling of
-      the nuclei by the screened-nuclear factors of Boettger, a simple
-      model of that screening. With a contracted basis set the Dirac
+      of the nuclei. By default (--screening snso) the spin-orbit coupling
+      of the nuclei is therefore reduced by the screened-nuclear factors of
+      Boettger, a simple model of that screening; --screening none switches
+      it off. With a contracted basis set the Dirac
       equation is solved in the primitive functions. --picture-change
       writes the densities in four-component form instead, U P U+ and its
       field derivative, as XDENS4C (version 2): with it GIMIC uses the
@@ -47,7 +48,7 @@ Command line:
     xdens2c.py molecule.xyz outdir --basis cc-pvdz-dk --producer x2c
                [--gauge X Y Z]      (common gauge origin in bohr, default 0 0 0)
     xdens2c.py molecule.xyz outdir --basis unc-cc-pvdz --producer x2c-giao
-               [--xc PBE0] [--grid LEVEL] [--spin-free] [--screening snso]
+               [--xc PBE0] [--grid LEVEL] [--spin-free] [--screening none]
                [--picture-change]
     xdens2c.py molecule.xyz outdir --basis unc-cc-pvdz --producer 4c
                [--balance RMB|RKB] [--gauge X Y Z] [--xc PBE] [--grid LEVEL]
@@ -320,6 +321,9 @@ def _dirac_one_electron(mol):
 
 
 SCREENINGS = ('none', 'snso')
+# of the X2C calculations (x2c_scf and the open-shell driver); x2c_core, the
+# Hamiltonian itself, has no screening unless asked
+DEFAULT_SCREENING = 'snso'
 
 
 def snso_factors(mol):
@@ -440,9 +444,11 @@ def _spin_free(h):
     return np.kron(np.eye(2), 0.5 * pauli_parts(h)[0])
 
 
-def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening='none', dm0=None):
+def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening=DEFAULT_SCREENING, dm0=None):
     """GHF or closed-shell GKS with that core, converged. The two-electron
-    interaction is the untransformed Coulomb interaction. dm0: starting
+    interaction is the untransformed Coulomb interaction; screening='snso'
+    (the default) models its spin-orbit part by reducing the spin-orbit
+    coupling of the nuclei, screening='none' leaves it out. dm0: starting
     density matrix, (alpha, beta) x AO; by default a spin-free one."""
     from pyscf import dft, scf
     if mol.spin != 0 or mol.nelectron % 2:
@@ -1038,13 +1044,14 @@ def main():
     ap.add_argument('--picture-change', action='store_true',
                     help='x2c-giao: write XDENS4C instead of XDENS_2C: the densities transformed back to '
                          'four-component form, for the four-component current operator')
-    ap.add_argument('--screening', choices=SCREENINGS, default='none',
+    ap.add_argument('--screening', choices=SCREENINGS, default=None,
                     help='x2c-giao: snso reduces the spin-orbit coupling of the nuclei by the '
-                         'screened-nuclear factors of Boettger (default: none)')
+                         'screened-nuclear factors of Boettger, none uses the bare nuclei '
+                         '(default: %s)' % DEFAULT_SCREENING)
     a = ap.parse_args()
     if a.spin_free and a.producer != 'x2c-giao':
         ap.error('--spin-free goes with --producer x2c-giao')
-    if a.screening != 'none' and a.producer != 'x2c-giao':
+    if a.screening is not None and a.producer != 'x2c-giao':
         ap.error('--screening goes with --producer x2c-giao')
     if a.picture_change and (a.producer != 'x2c-giao' or a.spin_free):
         ap.error('--picture-change goes with --producer x2c-giao, with spin-orbit coupling')
@@ -1060,7 +1067,7 @@ def main():
     elif a.producer == 'x2c-giao':
         if a.gauge is not None:
             ap.error('--producer x2c-giao uses London orbitals, --gauge is not possible')
-        info = export_x2c_giao(x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening), a.outdir, a.picture_change)
+        info = export_x2c_giao(x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening or DEFAULT_SCREENING), a.outdir, a.picture_change)
     else:
         if a.xc is None:
             mf = scf.dhf.DHF(mol)

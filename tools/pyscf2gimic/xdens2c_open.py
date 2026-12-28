@@ -27,9 +27,10 @@ x2c   Generalised Hartree-Fock, or Kohn-Sham with --xc, with the
       that exerts no torque on its magnetisation. The spin-orbit coupling
       is that of the bare nuclei, without the screening by the other
       electrons: the deviations of g from 2 that it causes come out too
-      large (60 to 80 % for NH2). --screening snso reduces it by the
-      screened-nuclear factors of Boettger (see xdens2c.py), which removes
-      most of that error. Needs an uncontracted basis.
+      large (60 to 80 % for NH2). By default it is therefore reduced by the
+      screened-nuclear factors of Boettger (--screening snso, see
+      xdens2c.py), which removes most of that error; --screening none
+      switches that off. Needs an uncontracted basis.
 
 4c    The exact two-component representation of the Kramers-unrestricted
       Dirac-Hartree-Fock (with --xc: Dirac-Kohn-Sham) determinants of
@@ -50,7 +51,7 @@ with kT; no orbital degeneracy.
 Command line:
     xdens2c_open.py molecule.xyz outdir --basis unc-cc-pvdz --producer x2c
                [--charge 0] [--spin 1]   (number of unpaired electrons)
-               [--screening snso] [--xc PBE0] [--grid 5]
+               [--screening none] [--xc PBE0] [--grid 5]
     xdens2c_open.py molecule.xyz outdir --basis unc-cc-pvdz --producer 4c
                [--xc PBE0] [--grid 5] [--spin-density betasigma|sigma]
                [--charge 0] [--spin 1]
@@ -520,7 +521,7 @@ def _x2c_classes():
             raise NotImplementedError
 
     class Driver(dhf_ku.PNMR):
-        def __init__(self, mol, screening='none', xc=None, grid=None, collinear=None):
+        def __init__(self, mol, screening=x2c.DEFAULT_SCREENING, xc=None, grid=None, collinear=None):
             dhf_ku.PNMR.__init__(self, mol)
             self.screening = screening
             self.xc, self.grid, self.collinear = xc, grid, collinear
@@ -564,7 +565,7 @@ def _x2c_classes():
     return Response, Driver
 
 
-def x2c_driver(mol, screening='none', xc=None, grid=None, collinear=None):
+def x2c_driver(mol, screening=x2c.DEFAULT_SCREENING, xc=None, grid=None, collinear=None):
     """Object with the three X2C determinants of mol; kernel() gives the g
     tensor and the response. Attributes as dhf_ku.PNMR, without hyperfine
     tensors and shieldings. screening: see xdens2c.x2c_core. xc, grid,
@@ -573,7 +574,7 @@ def x2c_driver(mol, screening='none', xc=None, grid=None, collinear=None):
     return _x2c_classes()[1](mol, screening, xc, grid, collinear)
 
 
-def export_x2c(mol, outdir='.', screening='none', driver=None, xc=None, grid=None):
+def export_x2c(mol, outdir='.', screening=x2c.DEFAULT_SCREENING, driver=None, xc=None, grid=None):
     """Files for generalised Hartree-Fock or Kohn-Sham (xc, grid)
     determinants with the one-electron spin-orbit X2C Hamiltonian and London
     orbitals (as the producer x2c-giao of xdens2c.py). driver: an
@@ -676,9 +677,10 @@ def main():
     ap.add_argument('outdir')
     ap.add_argument('--basis', required=True)
     ap.add_argument('--producer', required=True, choices=('x2c', '4c'))
-    ap.add_argument('--screening', choices=x2c.SCREENINGS, default='none',
+    ap.add_argument('--screening', choices=x2c.SCREENINGS, default=None,
                     help='x2c: snso reduces the spin-orbit coupling of the nuclei by the '
-                         'screened-nuclear factors of Boettger (default: none)')
+                         'screened-nuclear factors of Boettger, none uses the bare nuclei '
+                         '(default: %s)' % x2c.DEFAULT_SCREENING)
     ap.add_argument('--charge', type=int, default=0)
     ap.add_argument('--spin', type=int, default=1, help='number of unpaired electrons (default 1)')
     ap.add_argument('--balance', choices=('RMB', 'RKB'), default='RMB')
@@ -696,9 +698,9 @@ def main():
     if args.producer == 'x2c':
         if args.gauge is not None or args.balance != 'RMB' or args.spin_density != 'betasigma':
             ap.error('--gauge, --balance and --spin-density go with --producer 4c')
-        info = export_x2c(mol, args.outdir, args.screening, xc=args.xc, grid=args.grid)
+        info = export_x2c(mol, args.outdir, args.screening or x2c.DEFAULT_SCREENING, xc=args.xc, grid=args.grid)
     else:
-        if args.screening != 'none':
+        if args.screening is not None:
             ap.error('--screening goes with --producer x2c')
         info = export_4c(mol, args.outdir, args.gauge, args.balance, xc=args.xc,
                          grid=args.grid, spin_density=args.spin_density)

@@ -14,7 +14,8 @@ With --x2c the spin-orbit X2C calculation with London orbitals (producer
 x2c-giao of xdens2c.py) is done too, and its Pauli current is compared with
 both: x2c - 2c is the error of the X2C Hamiltonian; the picture-change error of the
 current operator largely cancels. --spin-free leaves the spin-orbit
-coupling out of the X2C calculation, --screening snso screens it.
+coupling out of the X2C calculation, --screening none leaves the screening
+of the spin-orbit coupling out (default: snso).
 --picture-change also transforms the X2C densities back to four-component
 form (xdens2c.py --picture-change) and compares that current, x2c_4c, with
 the four-component one. --densities reads
@@ -22,7 +23,7 @@ the four-component densities from the densities.npz of an earlier run.
 
     check_xdens2c.py hbr.xyz outdir --basis unc-cc-pvdz [--xc PBE] [--grid 5]
                      [--bond 1 2 ...] [--normal 0 0 1] [--export]
-                     [--x2c [--spin-free] [--screening snso] [--picture-change]]
+                     [--x2c [--spin-free] [--screening none] [--picture-change]]
                      [--densities FILE]
 
 The half plane starts on the bond and extends along +n x d and along
@@ -178,14 +179,15 @@ def main():
     ap.add_argument('--export', action='store_true', help='also write the files for GIMIC')
     ap.add_argument('--x2c', action='store_true', help='also compare an X2C calculation')
     ap.add_argument('--spin-free', action='store_true', help='--x2c without spin-orbit coupling')
-    ap.add_argument('--screening', choices=x2c.SCREENINGS, default='none', help='--x2c with this screening')
+    ap.add_argument('--screening', choices=x2c.SCREENINGS, default=None,
+                    help='--x2c with this screening (default: %s)' % x2c.DEFAULT_SCREENING)
     ap.add_argument('--picture-change', action='store_true',
                     help='--x2c: also the X2C densities in four-component form')
     ap.add_argument('--densities', default=None, help='densities.npz of an earlier run of the same calculation')
     a = ap.parse_args()
     if a.densities and a.export:
         ap.error('--export needs the four-component calculation, not --densities')
-    if (a.spin_free or a.picture_change or a.screening != 'none') and not a.x2c:
+    if (a.spin_free or a.picture_change or a.screening is not None) and not a.x2c:
         ap.error('--spin-free, --screening and --picture-change go with --x2c')
     if a.spin_free and a.picture_change:
         ap.error('--picture-change needs spin-orbit coupling')
@@ -203,7 +205,7 @@ def main():
         dm0, dm1, p, energy, checks = four_component(mol, a, outdir)
     px = fourc_x = None
     if a.x2c:
-        mx = x2c.x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening)
+        mx = x2c.x2c_scf(mol, a.xc, a.grid, a.spin_free, a.screening or x2c.DEFAULT_SCREENING)
         print('X2C energy %.8f' % mx.e_tot, flush=True)
         d0, d1, checks['x2c'] = x2c.x2c_giao_response(mx)
         checks['x2c']['scf_energy'] = float(mx.e_tot)

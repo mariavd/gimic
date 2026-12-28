@@ -50,9 +50,23 @@ def main():
     args = parse_cmdline()
     inkeys = parse_keywords(args)
 
-    from fgimic.gimic import GimicDriver
-    gimic = GimicDriver(args, inkeys)
-    sys.exit(gimic.run())
+    dd_sect = inkeys.sect.pop('DensityDecomposition', None)[0]
+    scan_sect = inkeys.sect.pop('ScanGrid', None)[0]
+
+    if dd_sect and dd_sect.is_set() and not (args.dryrun or inkeys.getkw('dryrun')[0] == 'True' ):
+        run_density_decomposition(dd_sect, args, inkeys)
+
+    if inkeys.getkw('calc')[0].lower() == 'scangrid':
+        if scan_sect and scan_sect.is_set():
+            run_scan(scan_sect, args, inkeys)
+        else:
+            sys.stderr.write("No ScanGrid section found in the input.\n")
+            sys.exit(1)
+    else:
+        from fgimic.gimic import GimicDriver
+        gimic = GimicDriver(args, inkeys)
+        sys.exit(gimic.run())
+
 
 def parse_cmdline():
     parser = ArgumentParser(description="GIMIC {0}".format(version))
@@ -264,6 +278,21 @@ def parse_keywords(args):
     # also seed in planes that contain the field (lines across the field)
     stag.add_kw('across_field', 'BOOL', (True,))
 
+    dd=getkw.Section('DensityDecomposition')
+    dd.add_kw('groups', 'STR', None)
+    dd.add_kw('cdens_calc', 'BOOL', None)
+    dd.add_kw("mofile", 'STR', None)
+
+    scan=getkw.Section('ScanGrid')
+    scan.set_arg('STR', ('std',))
+    scan.add_kw('add_total_to_scan', 'BOOL', None)
+    scan.add_kw('nsteps', 'INT', None)
+    scan.add_kw("max_angle", 'DBL', None)
+    scan.add_kw("step", 'DBL', None)
+    scan.add_kw('rotation_axis', 'STR', None)
+    scan.add_kw('rotation_origin', 'DBL_ARRAY', (0.0, 0.0, 0.0))
+    scan.add_kw('xdenses_path', 'STR', None)
+
     top.add_sect(adv)
     top.add_sect(vortex)
     top.add_sect(stag)
@@ -271,6 +300,8 @@ def parse_keywords(args):
     top.add_sect(props)
     top.add_sect(trop)
     top.add_sect(grid)
+    top.add_sect(dd)
+    top.add_sect(scan)
 
     input=getkw.GetkwParser(top)
     inkw=input.parseFile(args.infile)
@@ -436,7 +467,7 @@ def check_properties(props):
 def check_top(top):
     calc=top.getkw('calc')[0]
     allow={'cdens':1, 'integral':1, 'divj':1, 'edens':1, 'vortex':1, 'stagnation':1,
-           'lorentz':1}
+           'lorentz':1, 'scangrid':1}
     ortho = ['T', 'X']
     if calc not in allow:
         print('Error: unknown option calc = ', calc)
@@ -466,6 +497,28 @@ def check_top(top):
         b = top.getkw('magnet_axis')[0]
         if b in ortho:
             top['magnet_axis'][0].setkw('X')
+
+def run_density_decomposition(dd_sect, args, inkeys):
+    """Try to run density_decomposition.run();
+       if there is no section, just exit.
+    """
+    try:
+        from fgimic import density_decomposition as dd
+        dd.run(dd_sect, args, inkeys)
+
+    except ImportError as err:
+        sys.stderr.write(f"DensityDecomposition: failed to import module: {err}")
+        sys.exit(1)
+
+def run_scan(scan_sect, args, inkeys):
+
+    try:
+        from fgimic import scan_grid as sc
+        sc.run(scan_sect, args, inkeys)
+
+    except ImportError as err:
+        sys.stderr.write(f"ScanGrid: failed to import module: {err}")
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()
