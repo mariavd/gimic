@@ -80,6 +80,12 @@ normalised, and the matrices in the file are those of the state. See
 with linear response for a series of field strengths, which is meaningful
 for a closed shell that is not degenerate.
 
+`export_london()` writes only orbitals that are converged for the present
+field, geometry and functional: it recalculates the orbital gradient, whose
+norm must be below 1e-4 hartree, and asks PySCF whether anything was changed
+since the last `kernel()`. `check_london_export.py` tests this, and also
+that `pyscf2gimic.py` refuses real `pyscf.london` calculations.
+
 ## Scope
 
 - Closed-shell RHF and RKS, and unrestricted UHF and UKS (pure and hybrid

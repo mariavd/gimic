@@ -298,6 +298,11 @@ def read_spinors(control, part, wanted, n):
             k = int(m.group(1))
             if m.group(2) != 'a':
                 raise InputError('%s: irrep %s; only calculations without symmetry (c1) are read' % (path, m.group(2)))
+            if k in out:
+                raise InputError('%s: spinor %d appears twice' % (path, k))
+            if int(m.group(3)) != 2 * n:
+                raise InputError('%s: nsaos=%s for spinor %d, expected 2 x %d basis functions'
+                                 % (path, m.group(3), k, n))
             out[k] = []
         elif k in wanted:
             out[k] += [line[i:i + width] for i in range(0, len(line.rstrip()), width)]
