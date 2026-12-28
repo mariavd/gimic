@@ -156,6 +156,9 @@ def check_refusals(args):
             ('unfinished', 'did not converge', [('control', '$soghf\n', '$soghf\n$actual step ridft\n')]),
             ('one-component', 'no $soghf', [('control', '$soghf\n', '')]),
             ('occupied', 'spinor 10', [('control', '1-9 ', '1-10')]),
+            ('spinor-twice', 'spinor 1 appears twice',
+             [('spinor.i', '         2  a      eigenvalue', '         1  a      eigenvalue')]),
+            ('spinor-size', 'nsaos=50 for spinor 1, expected 2 x 24', [('spinor.r', 'nsaos=   48', 'nsaos=   50')]),
             ('short', 'expected 2 x 24', [])):
         if name == 'short':
             d = changed(args, 'nh2', name, [])

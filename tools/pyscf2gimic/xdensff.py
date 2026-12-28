@@ -394,6 +394,11 @@ def export(mf, outdir='.'):
 
 
 ELECTRON_TOL = 1e-8
+# largest norm of the orbital gradient (hartree) export_london() accepts. PySCF
+# calls a calculation converged below sqrt(conv_tol), 3e-5 with its default
+# conv_tol = 1e-9, or up to 3 times that in its last cycle; orbitals of
+# another field have a gradient of the order of the change of the field
+GRADIENT_TOL = 1e-4
 
 
 def _field_and_origin(field, gauge):
@@ -485,10 +490,16 @@ def export_london(mf, outdir='.'):
     """Files for a converged calculation of the pyscf.london module (RHF,
     RKS, UHF, UKS, GHF, GKS). Unrestricted calculations are written as
     spinors. Refused: other classes, occupation numbers that do not add up to
-    the electrons of the molecule (per spin channel for UHF and UKS), and
-    orbitals that are not orthonormal in the overlap of the present field, as
-    after mf.B was changed without a new kernel(). Returns the dict written
-    to xdensff.json."""
+    the electrons of the molecule (per spin channel for UHF and UKS),
+    orbitals that are not orthonormal in the overlap of the present field, and
+    orbitals that are not a stationary point in the present field: the norm of
+    the orbital gradient, recalculated here, must be below GRADIENT_TOL. The
+    last two happen when the field, the molecule or the functional is changed
+    without a new kernel(); mf.converged and mf.e_tot are then those of the
+    old calculation. Versions of pyscf.london with check_solution() report
+    every such change, however small, and also orbitals that were read from a
+    checkpoint file: run kernel() from them first. Returns the dict written to
+    xdensff.json."""
     try:
         kind = _london_kind(mf)
     except ImportError:
@@ -498,6 +509,14 @@ def export_london(mf, outdir='.'):
         raise RuntimeError('xdensff: the SCF did not converge')
     field, gauge = _field_and_origin(mf.B, mf.origin)
     _check_occupations(mf, kind)
+    if hasattr(mf, 'check_solution'):
+        mf.check_solution()
+    # no "except" here: orbitals whose gradient cannot be calculated are not checked
+    grad = float(np.linalg.norm(np.asarray(mf.get_grad(mf.mo_coeff, mf.mo_occ))))
+    if not grad < GRADIENT_TOL:
+        raise RuntimeError('xdensff: the orbitals are not converged in the present field: orbital gradient %.1e, '
+                           'limit %.0e. Was the field, the molecule or the functional changed after the SCF? '
+                           'Run kernel() again.' % (grad, GRADIENT_TOL))
     name = type(mf).__name__
     xc = getattr(mf, 'xc', None)
     tol = getattr(mf, 'conv_tol_grad', None)
@@ -506,7 +525,7 @@ def export_london(mf, outdir='.'):
             'checks': {'scf_energy': float(mf.e_tot), 'scf_conv_tol': float(mf.conv_tol),
                        # None: PySCF used its default, sqrt(conv_tol)
                        'scf_conv_tol_grad': None if tol is None else float(tol),
-                       'scf_gradient_norm': _gradient_norm(mf)}}
+                       'scf_gradient_norm': grad}}
     if xc is not None:
         info['xc_grid_level'] = mf.grids.level
     two = mf
