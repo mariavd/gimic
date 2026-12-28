@@ -329,9 +329,85 @@ mofile="aomix.in"
 
 groups=$groups
        pi=[17, 20-21] # Grouped density pi orbitals of benzene
-       sigma=[7-16, 18, 19]
-       core=[1-6]
+       sigma=[1-16, 18, 19] # sigma orbitals, core orbitals included
        $end
+
+This section uses the symmetric definition of the orbital contributions; see
+the next section for what that means for the choice of groups, and for the
+route through PySCF.
+
+Orbital contributions: what each program provides
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The contribution of an occupied orbital to the current density is the
+current of that orbital and of its first-order orbital. The part of the
+first-order orbital that lies in the virtual space is fixed by the response
+equations. The part that lies in the other occupied orbitals is a matter of
+definition, because it cancels in the total. Two definitions are available,
+and which of them can be used depends on the program that made the density.
+
++------------------------------+--------------------------------+--------------------------------------+
+|                              | TURBOMOLE                      | PySCF                                |
++==============================+================================+======================================+
+| How                          | ``DensityDecomposition``       | ``pyscf2gimic.py --orbitals``        |
+|                              | section of the GIMIC input     |                                      |
++------------------------------+--------------------------------+--------------------------------------+
+| Needs                        | ``XDENS``, ``MOL`` and the     | nothing besides the PySCF            |
+|                              | ``tm2aomix`` file              | calculation                          |
++------------------------------+--------------------------------+--------------------------------------+
+| Symmetric definition         | yes                            | yes (``--occ-block symmetric``,      |
+|                              |                                | the default)                         |
++------------------------------+--------------------------------+--------------------------------------+
+| Canonical definition         | no                             | yes (``--occ-block canonical``)      |
++------------------------------+--------------------------------+--------------------------------------+
+| Report of the orbitals a     | no                             | yes                                  |
+| group is tied to             |                                |                                      |
++------------------------------+--------------------------------+--------------------------------------+
+| Result                       | ``XDENSes/<group>/XDENS`` and ``MOL``, read by ``calc=scangrid``      |
+|                              | and by ordinary GIMIC runs                                            |
++------------------------------+--------------------------------+--------------------------------------+
+
+Both routes are for closed-shell Hartree--Fock and Kohn--Sham calculations.
+
+Symmetric definition
+    The occupied--occupied coefficients are :math:`U_{ji} = -\tfrac{1}{2} S^{B}_{ji}`,
+    with the first derivative of the overlap matrix of the gauge-including
+    orbitals. This is the definition of Nasibullin *et al.*, Chem. Sci. 16,
+    8040 (2025). It needs only the density matrices and the orbitals, so it
+    is the one that can be used with TURBOMOLE files.
+
+Canonical definition
+    The first-order orbitals are those of the perturbed canonical orbitals,
+    :math:`U_{ji} = (F^{B}_{ji} - \varepsilon_i S^{B}_{ji})/(\varepsilon_i - \varepsilon_j)`.
+    This needs the first-order Fock matrix, which PySCF provides and the
+    TURBOMOLE files do not contain. The expression diverges for degenerate
+    orbitals and gives very large, mutually cancelling currents for nearly
+    degenerate ones. Pairs of orbitals whose energies differ by less than
+    ``--energy-window`` (0.05 hartree by default) therefore keep the
+    symmetric coefficients.
+
+The definitions differ in which groups of orbitals have a meaningful
+current strength. The current of a single orbital, or of a group of
+orbitals, is in general not free of sources, so its strength depends on the
+position of the integration plane. It is free of the sources of the
+occupied--occupied part only when the group is *closed*: no orbital of the
+group is tied by the field to an occupied orbital outside the group. With
+the symmetric definition two occupied orbitals are tied when the field
+couples them by symmetry. In a planar molecule in a perpendicular field the
+sets of all sigma and of all pi orbitals are closed. Core and valence
+orbitals of the same symmetry are not, and neither is a single member of a
+degenerate set. With the canonical definition only orbitals inside the
+energy window are tied, so that core and valence orbitals can be separated.
+Benzene (B3LYP/def2-TZVP) in a perpendicular field shows the difference:
+the strength of the six core orbitals is between 7.5 and 0.1 nA/T, depending
+on the plane, with the symmetric definition, and 0.05 nA/T or less in every
+plane with the canonical one.
+
+``pyscf2gimic.py`` prints for every group and field direction whether the
+group is closed, and otherwise the orbitals it is tied to. For groups that
+are not closed, average the strength over the orientation of the plane with
+``calc=scangrid``, and keep in mind that the average depends on the rotation
+axis and on the range of angles.
 
 ScanGrid section
 ~~~~~~~~~~~~~~~~

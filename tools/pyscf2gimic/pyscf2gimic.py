@@ -20,6 +20,11 @@ From Python, after an SCF calculation `mf`:
     import pyscf2gimic
     pyscf2gimic.run(mf, outdir='.')   # solves the GIAO response and writes MOL, XDENS
 
+Orbital contributions (closed shell): --orbitals "pi=17,20-21;sigma=1-16,18,19"
+writes MOL and XDENS of each group of occupied orbitals to XDENSes/<name>/;
+--occ-block canonical uses perturbed canonical orbitals instead of the
+symmetric occupied-occupied coefficients (see orbital_coefficients).
+
 Validated on benzene B3LYP/def2-TZVP against the Turbomole data in
 test/benzene: the current density on two planes agrees to 1% and the
 ring-current strength is 12.04 nA/T (Turbomole: 11.80 nA/T).
@@ -172,11 +177,13 @@ def _set_tau_gauge(nmrobj, mf, tau_gauge):
     nmrobj.tau_gauge = tau_gauge
 
 
-def solve_giao_response(mf, tau_gauge='dobson'):
+def solve_giao_response(mf, tau_gauge='dobson', with_energies=False):
     """First-order GIAO MO coefficients mo10, shape (3, nmo, nocc); for
     UHF/UKS the pair (alpha, beta). tau_gauge: for meta-GGA functionals,
     'dobson' (tau - |j_p|^2/2n, the response couples to the induced current
-    density) or 'ms' (tau with the vector potential of the external field)."""
+    density) or 'ms' (tau with the vector potential of the external field).
+    with_energies: return (mo10, mo_e10), with the first-order orbital-energy
+    matrix of the occupied orbitals (see orbital_coefficients)."""
     from pyscf.prop import nmr
     check_field_free_reference(mf)
     if is_open_shell(mf):
@@ -188,7 +195,9 @@ def solve_giao_response(mf, tau_gauge='dobson'):
     nmrobj.cphf = True
     _set_tau_gauge(nmrobj, mf, tau_gauge)
     with _compat_patches():
-        mo10, _ = nmrobj.solve_mo1()
+        mo10, mo_e10 = nmrobj.solve_mo1()
+    if with_energies:
+        return mo10, mo_e10
     return mo10
 
 
@@ -302,9 +311,9 @@ def _to_gimic(mf):
     return mol, blocks, f
 
 
-def _check_closed_shell(mf):
+def _check_closed_shell(mf, what='the densities of nuclear moments'):
     if not isinstance(mf, scf.hf.RHF) or isinstance(mf, scf.rohf.ROHF):
-        raise NotImplementedError('the densities of nuclear moments are for closed-shell RHF/RKS only')
+        raise NotImplementedError(what + ' are for closed-shell RHF/RKS only')
     if not mf.converged:
         raise RuntimeError('SCF not converged')
     check_field_free_reference(mf)
@@ -408,11 +417,176 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
         os.replace(molfile, outdir / 'MOL')
 
 
-def run(mf, outdir='.', nuclei=None, tau_gauge='dobson'):
+# --- orbital contributions to the current density --------------------------
+
+OCC_BLOCKS = ('symmetric', 'canonical')
+DEFAULT_ENERGY_WINDOW = 0.05     # hartree
+DEGENERATE = 1.0e-6              # hartree
+
+
+def orbital_coefficients(mf, mo10, mo_e10, occ_block='symmetric',
+                         energy_window=DEFAULT_ENERGY_WINDOW):
+    """First-order coefficients U (3, nmo, nocc) that define the first-order
+    orbital of every occupied orbital i, psi_i^(1) = sum_p U_pi psi_p.
+
+    The occupied-virtual rows are fixed by the response equations. The
+    occupied-occupied rows are not: any choice with the same antisymmetric
+    part gives the same total density.
+
+    'symmetric': U_ji = -S1_ji/2, what PySCF returns and what the
+        DensityDecomposition section of GIMIC uses for TURBOMOLE files
+        (Nasibullin et al., Chem. Sci. 16, 8040 (2025)).
+    'canonical': U_ji = (F1_ji - e_i S1_ji)/(e_i - e_j), the perturbed
+        canonical orbitals, for pairs whose orbital energies differ by more
+        than energy_window (hartree); closer pairs keep the symmetric
+        coefficients, because the canonical ones diverge for degenerate
+        orbitals. In terms of what PySCF returns,
+        U_ji = -S1_ji/2 + mo_e10_ji/(e_i - e_j), where
+        mo_e10_ji = F1_ji - (e_i + e_j) S1_ji/2.
+    """
+    if occ_block not in OCC_BLOCKS:
+        raise ValueError('occ_block must be one of %s' % (OCC_BLOCKS,))
+    u = np.array(mo10, dtype=float)
+    if occ_block == 'symmetric':
+        return u
+    if energy_window < DEGENERATE:
+        raise ValueError('energy_window must be at least %g hartree' % DEGENERATE)
+    occ = np.where(mf.mo_occ > 0)[0]
+    e = mf.mo_energy[occ]
+    de = e[None, :] - e[:, None]                    # de[j, i] = e_i - e_j
+    far = abs(de) > energy_window
+    u[:, occ, :] += np.where(far, np.asarray(mo_e10) / np.where(far, de, 1.0), 0.0)
+    return u
+
+
+def open_couplings(mf, mo_e10, orbitals, occ_block='symmetric',
+                   energy_window=DEFAULT_ENERGY_WINDOW):
+    """The occupied orbitals outside the group (0-based positions among the
+    occupied orbitals) that a member is still tied to, for each direction of
+    the field: a list of three dicts {outside orbital: largest |mo_e10| with
+    a member} for B along x, y and z. The current of a group for a field
+    direction is free of the sources of the occupied-occupied block only
+    when the dict of that direction is empty: mo_e10 between a member and
+    an orbital outside is the source strength that the symmetric
+    coefficients leave."""
+    occ = np.where(mf.mo_occ > 0)[0]
+    e = mf.mo_energy[occ]
+    inside = np.zeros(len(occ), dtype=bool)
+    inside[list(orbitals)] = True
+    out = []
+    for b in abs(np.asarray(mo_e10)):                # (nocc, nocc) per direction
+        if occ_block == 'canonical':
+            b = np.where(abs(e[None, :] - e[:, None]) > energy_window, 0.0, b)
+        tied = {}
+        for j in np.where(~inside)[0]:
+            x = b[j, inside].max() if inside.any() else 0.0
+            if x > 1.0e-4:
+                tied[int(j)] = float(x)
+        out.append(tied)
+    return out
+
+
+def orbital_densities(mf, u, orbitals):
+    """[D, dD/dBx, dD/dBy, dD/dBz] of the listed occupied orbitals (0-based
+    positions among the occupied orbitals) in the AO basis of mf.mol, PySCF
+    convention, from the coefficients of orbital_coefficients."""
+    occ = np.where(mf.mo_occ > 0)[0]
+    c = mf.mo_coeff
+    co = c[:, occ[list(orbitals)]]
+    out = [2.0 * co @ co.T]
+    for x in u:
+        d = 2.0 * c @ x[:, list(orbitals)] @ co.T
+        out.append(d - d.T)
+    return out
+
+
+def parse_orbital_groups(text, mf):
+    """'pi=17,20-21;sigma=7-16,18,19' -> {'pi': [16, 19, 20], ...}; numbers
+    count the occupied orbitals from 1 in order of energy. 'all' gives one
+    group per orbital, with degenerate orbitals kept together (a single
+    member of a degenerate set is arbitrary)."""
+    occ = np.where(mf.mo_occ > 0)[0]
+    nocc = len(occ)
+    e = mf.mo_energy[occ]
+    groups = {}
+    if text.strip().lower() == 'all':
+        start = 0
+        for i in range(1, nocc + 1):
+            if i == nocc or e[i] - e[i - 1] > DEGENERATE:
+                name = 'mo_%d' % (start + 1) if i - start == 1 else 'mo_%d-%d' % (start + 1, i)
+                groups[name] = list(range(start, i))
+                start = i
+        return groups
+    for part in text.split(';'):
+        if not part.strip():
+            continue
+        if '=' not in part:
+            raise ValueError('orbital group %r: expected name=numbers' % part)
+        name, rhs = (x.strip() for x in part.split('=', 1))
+        if not name or name in groups or any(ch in name for ch in '/\\ '):
+            raise ValueError('orbital group name %r is empty, repeated or not a directory name' % name)
+        orbs = []
+        for tok in rhs.split(','):
+            a, _, b = tok.strip().partition('-')
+            orbs.extend(range(int(a), int(b or a) + 1))
+        if not orbs or min(orbs) < 1 or max(orbs) > nocc or len(set(orbs)) != len(orbs):
+            raise ValueError('orbital group %s: the numbers must be distinct and between 1 and %d '
+                             '(the occupied orbitals)' % (name, nocc))
+        groups[name] = [i - 1 for i in sorted(orbs)]
+    if not groups:
+        raise ValueError('no orbital groups given')
+    return groups
+
+
+def write_orbital_groups(mf, mo10, mo_e10, groups, outdir='.', occ_block='symmetric',
+                         energy_window=DEFAULT_ENERGY_WINDOW, verbose=True):
+    """Write MOL and XDENS of every orbital group to outdir/XDENSes/<name>/,
+    the layout of GIMIC's DensityDecomposition section, so that calc=scangrid
+    and ordinary GIMIC runs work on them. Closed-shell RHF/RKS only."""
+    _check_closed_shell(mf, 'orbital contributions')
+    u = orbital_coefficients(mf, mo10, mo_e10, occ_block, energy_window)
+    mol, blocks, f = _to_gimic(mf)
+    e = mf.mo_energy[mf.mo_occ > 0]
+    for name, orbs in groups.items():
+        split = [i for i in orbs for j in range(len(e))
+                 if j not in orbs and abs(e[i] - e[j]) < DEGENERATE]
+        if verbose and split:
+            print('Warning: group %s holds only part of a degenerate set (orbitals %s): '
+                  'its current is arbitrary' % (name, ', '.join(str(i + 1) for i in sorted(set(split)))))
+        tied = open_couplings(mf, mo_e10, orbs, occ_block, energy_window)
+        if verbose:
+            closed = ', '.join(x for x, t in zip('xyz', tied) if not t)
+            if closed:
+                print('Group %s is closed for a field along %s: the occupied-occupied block leaves '
+                      'no sources in its current' % (name, closed))
+            for x, t in zip('xyz', tied):
+                if t:
+                    worst = sorted(t, key=t.get, reverse=True)[:6]
+                    print('Group %s, field along %s: tied to occupied orbitals outside it (%s%s; largest '
+                          'coupling %.3f), so its current has sources and its strength depends on the '
+                          'integration plane' % (name, x, ', '.join(str(j + 1) for j in sorted(worst)),
+                                                 ', ...' if len(t) > 6 else '', max(t.values())))
+        d = orbital_densities(mf, u, orbs)
+        target = Path(outdir) / 'XDENSes' / name
+        target.mkdir(parents=True, exist_ok=True)
+        write_mol(mol, blocks, target / 'MOL')
+        write_xdens([f(d[0])] + [-2.0 * f(x) for x in d[1:]], target / 'XDENS')
+
+
+
+def run(mf, outdir='.', nuclei=None, tau_gauge='dobson', orbitals=None,
+        occ_block='symmetric', energy_window=DEFAULT_ENERGY_WINDOW):
     """Export a uniform response and optionally nuclear responses (0-based).
     Use a fresh directory for a uniform-only run after a nuclear export.
-    tau_gauge: see solve_giao_response (meta-GGA functionals only)."""
+    tau_gauge: see solve_giao_response (meta-GGA functionals only).
+    orbitals: orbital groups, as a dict {name: [0-based occupied orbitals]}
+    or the text of --orbitals; their densities go to outdir/XDENSes/<name>/
+    (see write_orbital_groups and orbital_coefficients)."""
     _check_reference(mf)
+    if orbitals:
+        _check_closed_shell(mf, 'orbital contributions')
+        if isinstance(orbitals, str):
+            orbitals = parse_orbital_groups(orbitals, mf)
     if nuclei:
         _check_closed_shell(mf)
         if isinstance(mf, dft.rks.KohnShamDFT) and mf._numint._xc_type(mf.xc) == 'MGGA':
@@ -424,7 +598,10 @@ def run(mf, outdir='.', nuclei=None, tau_gauge='dobson'):
     outdir.mkdir(parents=True, exist_ok=True)
     # Finish both solves and writes before replacing any previous results.
     with tempfile.TemporaryDirectory(dir=outdir) as tmp:
-        write_gimic(mf, solve_giao_response(mf, tau_gauge), tmp)
+        mo10, mo_e10 = solve_giao_response(mf, tau_gauge, with_energies=True)
+        write_gimic(mf, mo10, tmp)
+        if orbitals:
+            write_orbital_groups(mf, mo10, mo_e10, orbitals, outdir, occ_block, energy_window)
         if nuclei:
             write_gimic_nuclear(mf, nuclei, tmp)
             os.replace(Path(tmp) / 'XDENS_NUC', outdir / 'XDENS_NUC')
@@ -448,11 +625,22 @@ def main():
                    help='meta-GGA functionals: gauge-invariant kinetic energy density, '
                    'tau - |j_p|^2/2n (dobson, default) or tau with the vector potential '
                    'of the field (ms, Maximoff and Scuseria)')
+    p.add_argument('--orbitals', default='', help='orbital contributions: groups of occupied orbitals, '
+                   'e.g. "pi=17,20-21;sigma=1-16,18,19" (numbered from 1 by energy), or "all" for '
+                   'every orbital (degenerate ones together); written to XDENSes/<name>/')
+    p.add_argument('--occ-block', default='symmetric', choices=OCC_BLOCKS,
+                   help='occupied-occupied part of the first-order orbitals: symmetric (-S1/2, as for '
+                   'TURBOMOLE files) or canonical (perturbed canonical orbitals)')
+    p.add_argument('--energy-window', type=float, default=DEFAULT_ENERGY_WINDOW,
+                   help='canonical: orbital pairs closer in energy than this (hartree) keep the '
+                   'symmetric coefficients (default %(default)s)')
     p.add_argument('-o', '--outdir', default='.')
     a = p.parse_args()
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.spin, cart=a.cart, verbose=4)
     if mol.spin != 0 and a.nuclei:
         p.error('--nuclei is for closed-shell molecules only')
+    if mol.spin != 0 and a.orbitals:
+        p.error('--orbitals is for closed-shell molecules only')
     if a.hf:
         mf = scf.UHF(mol) if mol.spin else scf.RHF(mol)
     else:
@@ -464,7 +652,9 @@ def main():
         nuclei = list(range(mol.natm))
     else:
         nuclei = [int(x) - 1 for x in a.nuclei.split(',') if x]
-    run(mf, a.outdir, nuclei, a.tau_gauge)
+    run(mf, a.outdir, nuclei, a.tau_gauge, a.orbitals, a.occ_block, a.energy_window)
+    if a.orbitals:
+        print(f'Wrote the orbital groups to {os.path.join(a.outdir, "XDENSes")} ({a.occ_block})')
     if nuclei:
         print(f'Wrote {os.path.join(a.outdir, "XDENS_NUC")} for {len(nuclei)} nuclei')
     print(f'Wrote {os.path.join(a.outdir, "MOL")} and {os.path.join(a.outdir, "XDENS")}')
