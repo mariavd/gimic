@@ -219,6 +219,21 @@ write the file when that threshold is looser than 1e-7, when the relative
 response residual is above 1e-8 (the residual itself where the right-hand side
 is zero by symmetry), or when any number is not finite.
 
+A closed shell is a time-reversal symmetric reference, which is more than
+zero spin and an even number of electrons. `checks` therefore also records
+`time_reversal_defect`,
+
+    ‖S^½ (D⁰ − T D⁰ T⁻¹) S^½‖ / ‖S^½ D⁰ S^½‖        (Frobenius norms),
+
+with the time-reversal operator T; it does not depend on how the occupied
+spinors are mixed. Converged closed shells give 1e-11. A determinant with
+opposite spins on the two atoms of H2 at 4 bohr gives 1.4 (Hartree–Fock) or
+1.3 (LDA), passes every other check, and has a "shielding" of −4983 ppm.
+An exporter must refuse to write the file when the defect is above 1e-6
+(both versions of the format).
+`tools/pyscf2gimic/check_xdens4c_time_reversal.py` exports the two H2
+references with both versions, Hartree–Fock and LDA.
+
 `reference` holds a few off-axis points (bohr) with all nine components of T
 computed by the exporter directly from the spinors. A reader's test
 evaluates equation (1) or (2) at the same points. This catches any error in
