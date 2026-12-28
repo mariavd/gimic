@@ -894,20 +894,36 @@ Water, Dirac–Coulomb Hartree–Fock, 6-31G unless noted.
 | speed of light × 20: (3) against the non-relativistic DSO + PSO + FC + SD of `pyscf.prop.ssc.rhf` | 4e-4 of 14.47 a.u./α⁴, falling as 1/c² |
 | K(H,O) from the moment of O against K(O,H) from the moment of H, RMB | 51.3883 and 51.3935: the approximation above; equal with RKB |
 
-RKB and RMB differ by 4 % for the O–H coupling in this small basis set
-(49.40 and 51.39), so RMB is the default. Not yet compared with another
-four-component program.
+RKB and RMB differ by 4 % for the O–H coupling in this small contracted
+basis set (49.40 and 51.39), so RMB is the default.
+
+Against other programs (H2O, H2S, H2Se, H2Te; point nuclei, uncontracted
+dyall.v2z; isotropic K(X,H) and K(H,H)):
+
+| check | result |
+|---|---|
+| `pyscf.prop.ssc.dhf` with RKB against DIRAC 24 | 1e-5 relative or better (−20.7081 and −20.7083 for H2Te) |
+| the same with RMB against ReSpect | 2e-5 (H2O) to 2.8e-3 (H2Te, moment on Te); H–H 1e-4 |
+| GIMIC's integral against the analytic value, default grid (86 to 302 angular points) | below 1e-3 for all; 8e-4 for the moment on Te |
+| the same with 302 to 974 angular points, radial precision 1e-14 | 1.5e-4 for the moment on Te |
+| RMB, moment on X against moment on H (the approximation) | 2e-6, 3e-6, 5e-5, 2e-4 |
+| RKB against RMB, isotropic / largest component | about 1e-3 / 2 to 3 % |
+
+For H2Se and H2Te with the moment on H, GIMIC's integral converges to the
+mean of PySCF's two RMB values rather than to the one for that direction
+(8e-5 for H2Te); the reason is not known. The table of couplings is in
+`doc/nuclear-moment.rst`.
 
 ### Limits
 
 - Closed shells, Dirac–Coulomb Hartree–Fock. No Kohn–Sham reference yet.
 - Point magnetic dipoles. The current is singular at both nuclei and the
   integrand of (3) changes sign close to nucleus L. The default numgrid grid
-  of `gimic-prepare` (86 to 302 angular points) gives the isotropic couplings
-  of H2O, H2S and H2Se (uncontracted dyall.v2z) within 1e-3 relative of the
-  analytic ones, with the error growing with the nuclear charge (3e-4 for the
-  moment on Se); for heavier nuclei check with a larger `--angular`. The
-  positive and negative contributions that GIMIC prints converge more slowly
-  than their sum.
+  of `gimic-prepare` is sufficient up to Te (table above); the positive and
+  negative contributions that GIMIC prints converge more slowly than their
+  sum.
+- The Dirac equation has g_e = 2: compare with non-relativistic couplings
+  computed with g_e = 2, not with GIMIC's non-relativistic spin terms, which
+  use the full g_e (0.23 % larger).
 - The basis-set demands are those of the Fermi-contact term: tight s
   functions, uncontracted sets.
