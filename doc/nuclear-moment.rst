@@ -231,7 +231,8 @@ Two files show the result (grid of ``gimic-prepare --mode shielding``):
   contact operator, in atomic units per unit of :math:`\alpha^2 m_K`. The contact term has no
   integrand; this density is its picture, and its value at each other
   nucleus is that nucleus's contact coupling with *K*. It is large and
-  positive at *K*, so the colour range has to be set by hand.
+  negative at *K* itself (the contact interaction lowers the energy), so
+  the colour range has to be set by hand.
 * ``sscspin_<L>_<K>.vtu``, arrays ``sdfc_xx``, ``sdfc_yy``, ``sdfc_zz``:
   the integrand of the diagonal of the SD–FC tensor at *L*, in
   :math:`10^{19}\ \text{T}^2\text{J}^{-1}` per bohr\ :sup:`3`, and
