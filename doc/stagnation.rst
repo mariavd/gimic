@@ -113,6 +113,45 @@ aug-cc-pVTZ and 4.7 nA/T in uncontracted aug-cc-pVQZ, where the leak falls
 from 1.0 to 0.03 nA/T; the line at H gives 4.0 nA/T in both. The line
 integrals of the induced field give 4.6 and 3.8 nA/T [Berger2022]_.
 
+Strengths of single edges
+-------------------------
+
+The flux of the current density gives the strength of a whole vortex: one
+number for a closed line. The parts of the line, the edges of the stagnation
+graph, get their shares from the Ampère-Maxwell law: the flux through a
+surface equals the integral of the induced magnetic field around its rim,
+divided by :math:`\mu_0`, so the integral along one part of the rim is the
+share of that part [Berger2022]_. GIMIC does not compute the induced field at
+a point. Turbomole's ``mpshift`` does, as the shielding tensor at points
+without a nucleus, and ``stagnation-edges.py`` carries the points of the
+lines there and the tensors back::
+
+    gimic gimic.inp                                    # calc=stagnation
+    stagnation-edges.py points --control control       # $nics block into control
+    mpshift > mpshift.out
+    stagnation-edges.py integrate                      # stagnation_edges.txt
+
+``points`` takes the true stagnation lines (``--all``: every traced line,
+``--lines 3 7``: chosen ones). GIMIC and Turbomole must use the same
+coordinates. ``integrate`` finds the points of the lines in ``nics_dft``
+(``nics_rhf``, ...), reads the tensors from ``nicstensor_dft`` and writes one
+row per edge. An edge is a stretch of a line with one type; the short
+stretches where a line runs across the field and has no type are shared
+between their neighbours. The weight of an edge is minus the integral of the
+induced field along it, in the sense of the external field, over
+:math:`\mu_0`: positive where the induced field opposes the external one
+along the line, as on the axis of a diatropic vortex. One ppm of the
+external field over one bohr is 0.042111 nA/T.
+
+For a closed line the row ``loop`` is the integral once around, to compare
+with the strength from the flux. The two agree only as far as the current
+density is divergence-free: the induced field sees the divergence-free part
+alone. An edge of a line that leaves the region is cut there and marked
+``cut``; its weight lacks the part outside.
+
+.. [Berger2022] R. J. F. Berger and M. Dimitrova, Phys. Chem. Chem. Phys.
+   2022, 24, 23089, doi:10.1039/d2cp02262a.
+
 Separatrix surfaces
 -------------------
 
