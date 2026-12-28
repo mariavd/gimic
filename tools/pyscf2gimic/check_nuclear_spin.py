@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-Check of XDENS_NUC_SPIN as pyscf2gimic writes it (--coupling fc): the spin
-density that the magnetic moment of nucleus K induces through the
-Fermi-contact interaction. Its value at another nucleus L gives the
-Fermi-contact part of the reduced spin-spin coupling,
+Check of XDENS_NUC_SPIN as pyscf2gimic writes it (--coupling fc or full):
+the spin densities that the magnetic moment of nucleus K induces through
+the Fermi-contact and the spin-dipole interaction. The value of the contact
+response at another nucleus L gives the Fermi-contact part of the reduced
+spin-spin coupling,
 
     K_LK = alpha^4 (8 pi / 3) n_K(R_L),
 
-which pyscf.prop.ssc computes independently (make_fc; g_e = 2 in both).
+which pyscf.prop.ssc computes independently (make_fc; g_e = 2 in both), and
+the contact and dipole operators of L contracted with all seven responses
+give the whole spin part of the coupling tensor (make_fcsd).
 
-The value at L is taken from the file itself, in GIMIC's Cartesian basis,
-AO order and normalisation, so the check covers the whole conversion:
+Everything is taken from the file itself, in GIMIC's Cartesian basis, AO
+order and normalisation, so the check covers the whole conversion:
 
     n_K(R_L) = sum_ij XDENS_NUC_SPIN[K]_ji chi_i(R_L) chi_j(R_L)
 
@@ -39,7 +42,7 @@ from pyscf.prop.ssc import rhf as ssc_rhf  # noqa: E402
 
 mol = gto.M(atom='O 0 0 0.1; H 0 0.757 0.687; H 0.2 -0.757 0.587', basis='def2-svp', verbose=0)
 atoms = [0, 1, 2]
-worst = worst_sym = 0.0
+worst = worst_sym = worst_full = 0.0
 for xc in (None, 'b3lyp'):
     mf = scf.RHF(mol) if xc is None else dft.RKS(mol)
     if xc:
@@ -87,6 +90,37 @@ for xc in (None, 'b3lyp'):
             print('%-5s K(%d,%d)  Tr(D S) = %.8f  file %.8f  make_fc %.8f  deviation %.1e  K(L,K)-K(K,L) %.1e'
                   % (xc or 'hf', l + 1, k + 1, nelec, kfile[l, k], ref, err, sym))
 
+    # all seven responses: the Fermi-contact and spin-dipole tensor
+    with tempfile.TemporaryDirectory() as d:
+        p2g.write_gimic_nuclear_spin(mf, atoms, d, parts='full')
+        with open(os.path.join(d, 'XDENS_NUC_SPIN')) as f:
+            assert [f.readline().split() for _ in range(3)] == [['3'], ['1', '2', '3'], ['7']]
+            full = np.loadtxt(f).reshape(1 + 7 * nnuc, nao, nao).transpose(0, 2, 1)[1:].reshape(nnuc, 7, nao, nao)
+    assert abs(full[:, 0] - dms[1:]).max() < 1e-10
+    comp = {c: i + 1 for i, c in enumerate(p2g.SD_COMPONENTS)}
+    tens = {}
+    for k in range(3):
+        for l in range(3):
+            if l == k:
+                continue
+            # PySCF's integrals of L: T_ac + (8 pi / 3) delta(r_L) delta_ac
+            h = ssc_rhf._get_integrals_fcsd(cmol, l)
+            t = np.zeros((3, 3))
+            for a in range(3):
+                for b in range(3):
+                    for c in range(3):
+                        n = full[k, comp[(min(c, b), max(c, b))]] + (full[k, 0] if c == b else 0.0)
+                        t[a, b] += np.sum(n.T * op(h[a, c]))
+            tens[(l, k)] = t
+            ref = ssc_rhf.make_fcsd(sscobj, [(l, k)])[0] / nist.ALPHA**4
+            err = abs(t - ref).max() / abs(ref).max()
+            worst_full = max(worst_full, err)
+            print('%-5s FC+SD tensor (%d,%d): largest element %.6f, deviation from make_fcsd %.1e'
+                  % (xc or 'hf', l + 1, k + 1, abs(ref).max(), err))
+    for (l, k), t in tens.items():
+        sym = abs(t - tens[(k, l)].T).max() / abs(t).max()
+        worst_sym = max(worst_sym, sym)
+
 # run(): the spin file is written with the others, and an export without
 # --coupling does not leave the spin densities of an earlier calculation
 with tempfile.TemporaryDirectory() as d:
@@ -102,4 +136,4 @@ with tempfile.TemporaryDirectory() as d:
     else:
         raise AssertionError('coupling without nuclei was accepted')
 
-sys.exit('FAILED' if worst > 3e-5 or worst_sym > 1e-9 else 0)
+sys.exit('FAILED' if worst > 3e-5 or worst_full > 3e-5 or worst_sym > 1e-9 else 0)

@@ -408,25 +408,41 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
         os.replace(molfile, outdir / 'MOL')
 
 
+SD_COMPONENTS = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
+
+
 def nuclear_spin_densities(mf, atoms, parts='fc'):
     """Spin densities that the magnetic moments of the nuclei `atoms`
-    (0-based) induce in a closed-shell molecule: the triplet response to the
-    Fermi-contact operator (8 pi / 3) delta(r_K) s_z, without the factors
-    alpha^2 and g_e / 2 (PySCF's operator has g_e = 2). Returns an array
-    (len(atoms), 1, nao, nao) of real symmetric matrices D with
+    (0-based) induce in a closed-shell molecule: the triplet responses to
+    the operators O s_z of the nucleus, without the factors alpha^2 and
+    g_e / 2 (PySCF's operators have g_e = 2):
+
+        parts='fc'    O = (8 pi / 3) delta(r_K), the Fermi-contact operator
+        parts='full'  that one and the six components of the spin-dipole
+                      operator T_ab = (3 r_a r_b - r^2 delta_ab) / r^5,
+                      r from the nucleus, in the order xx, xy, xz, yy, yz, zz
+
+    Returns an array (len(atoms), 1 or 7, nao, nao) of real symmetric
+    matrices D with
 
         rho_alpha(r) - rho_beta(r) = sum_pq D_pq chi_p(r) chi_q(r)
 
-    Its value at another nucleus L gives the Fermi-contact part of the
-    reduced spin-spin coupling, K_LK = alpha^4 (8 pi / 3) n_K(R_L), which is
-    what pyscf.prop.ssc make_fc computes.
+    The same operators of another nucleus L, acting on these spin densities,
+    give the spin part of the reduced spin-spin coupling tensor: with
+    n_cb = n^FC delta_cb + n^T_cb for the moment component b of K,
 
-    The response is solved with the triplet kernel. Hartree-Fock is close to
-    or beyond a triplet instability for many molecules with multiple bonds;
-    the equations then converge slowly or to useless numbers, and DFT is the
-    better choice."""
-    if parts != 'fc':
-        raise NotImplementedError('only the Fermi-contact response (fc) is exported')
+        K_LK(a,b) = alpha^4 [ (8 pi / 3) n_ab(R_L)
+                              + sum_c int T_ac(r - R_L) n_cb(r) d^3r ]
+
+    which is what pyscf.prop.ssc make_fcsd computes (make_fc: the first
+    term with n^FC alone).
+
+    The responses are solved with the triplet kernel. Hartree-Fock is close
+    to or beyond a triplet instability for many molecules with multiple
+    bonds; the equations then converge slowly or to useless numbers, and
+    DFT is the better choice."""
+    if parts not in ('fc', 'full'):
+        raise ValueError("parts: 'fc' or 'full'")
     from pyscf.prop import ssc
     from pyscf.prop.ssc import rhf as ssc_rhf
     if isinstance(mf, dft.rks.KohnShamDFT):
@@ -440,30 +456,52 @@ def nuclear_spin_densities(mf, atoms, parts='fc'):
     co, cv = c[:, occ], c[:, ~occ]
     out = []
     for ia in atoms:
-        # one nucleus at a time: the solver takes one convergence threshold
-        # for all right-hand sides, and the contact operators of H and of a
-        # heavy nucleus differ by orders of magnitude
-        h1 = np.asarray(ssc_rhf.make_h1_fc(mf.mol, c, mf.mo_occ, [ia]))[0]
-        mo1 = np.zeros_like(h1)
-        rhs = h1
-        # PySCF's Krylov solver stops at a relative residual of about 1e-7
-        # whatever the threshold, and returns zero for a small right-hand
-        # side: solve again for what is left, scaled to the size of h1
-        scale = 1.0
-        for _ in range(8):
-            mo1 = mo1 + scale * np.asarray(ssc_rhf.solve_mo1_fc(sscobj, [rhs / scale])).reshape(h1.shape)
-            res, rhs = _fc_residual(sscobj, mo1, h1)
-            if res < 1e-11:
-                break
-            scale = np.linalg.norm(rhs) / np.linalg.norm(h1)
-        if not res < 1e-8:
-            raise RuntimeError('The triplet response to the Fermi-contact operator of atom %d did '
-                               'not converge (relative residual %.1e). With Hartree-Fock this '
-                               'usually means a triplet instability; use DFT.' % (ia + 1, res))
-        # rho_alpha - rho_beta = 2 sum_ai mo1_ai phi_a phi_i
-        d = cv @ mo1 @ co.T
-        out.append([d + d.T])
+        # one operator at a time: the solver takes one convergence threshold
+        # for all right-hand sides, and the operators of H and of a heavy
+        # nucleus, or the contact and the dipole operator, differ by orders
+        # of magnitude
+        ops = [('Fermi-contact', np.asarray(ssc_rhf.make_h1_fc(mf.mol, c, mf.mo_occ, [ia]))[0])]
+        if parts == 'full':
+            # PySCF's integrals are T_ab + (8 pi / 3) delta(r_K) delta_ab
+            fcsd = ssc_rhf._get_integrals_fcsd(mf.mol, ia)
+            ao = mf.mol.eval_gto('GTOval', mf.mol.atom_coord(ia).reshape(1, 3))[0]
+            contact = 8 * np.pi / 3 * np.outer(ao, ao)
+            for a, b in SD_COMPONENTS:
+                t = 0.5 * (fcsd[a, b] + fcsd[b, a])
+                if a == b:
+                    t = t - contact
+                # 1/2: s = sigma / 2, as in make_h1_fcsd
+                ops.append(('spin-dipole', 0.5 * cv.T @ t @ co))
+        dms = []
+        for name, h1 in ops:
+            mo1 = _solve_triplet(sscobj, ssc_rhf, h1, '%s operator of atom %d' % (name, ia + 1))
+            # rho_alpha - rho_beta = 2 sum_ai mo1_ai phi_a phi_i
+            d = cv @ mo1 @ co.T
+            dms.append(d + d.T)
+        out.append(dms)
     return np.asarray(out)
+
+
+def _solve_triplet(sscobj, ssc_rhf, h1, what):
+    """First-order orbitals (virtual x occupied) of the triplet response to
+    the operator h1 s_z, refined to a relative residual below 1e-11."""
+    mo1 = np.zeros_like(h1)
+    rhs = h1
+    # PySCF's Krylov solver stops at a relative residual of about 1e-7
+    # whatever the threshold, and returns zero for a small right-hand side:
+    # solve again for what is left, scaled to the size of h1
+    scale = 1.0
+    for _ in range(8):
+        mo1 = mo1 + scale * np.asarray(ssc_rhf.solve_mo1_fc(sscobj, [rhs / scale])).reshape(h1.shape)
+        res, rhs = _fc_residual(sscobj, mo1, h1)
+        if res < 1e-11:
+            break
+        scale = np.linalg.norm(rhs) / np.linalg.norm(h1)
+    if not res < 1e-8:
+        raise RuntimeError('The triplet response to the %s did not converge (relative residual '
+                           '%.1e). With Hartree-Fock this usually means a triplet instability; '
+                           'use DFT.' % (what, res))
+    return mo1
 
 
 def _fc_residual(sscobj, mo1, h1):
@@ -484,11 +522,11 @@ def _fc_residual(sscobj, mo1, h1):
 
 def write_gimic_nuclear_spin(mf, atoms, outdir='.', fname='XDENS_NUC_SPIN', parts='fc'):
     """Write the spin densities induced by nuclear magnetic moments for the
-    Fermi-contact part of the spin-spin coupling: a line with the number of
-    nuclei, a line with their indices (1-based, the order of MOL), a line
-    with the number of responses per nucleus (1: Fermi contact), then the
-    density matrix and the response matrices of each nucleus, each as in
-    XDENS. MOL must be the one of the same calculation (write_gimic_nuclear
+    spin part of the spin-spin coupling: a line with the number of nuclei,
+    a line with their indices (1-based, the order of MOL), a line with the
+    number of responses per nucleus (1: Fermi contact; 7: Fermi contact and
+    the spin-dipole components xx, xy, xz, yy, yz, zz), then the density
+    matrix and the response matrices of each nucleus, each as in XDENS. MOL must be the one of the same calculation (write_gimic_nuclear
     writes it)."""
     _check_closed_shell(mf)
     mol, blocks, f = _to_gimic(mf)
@@ -510,8 +548,9 @@ def run(mf, outdir='.', nuclei=None, tau_gauge='dobson', coupling=None):
     """Export a uniform response and optionally nuclear responses (0-based).
     Use a fresh directory for a uniform-only run after a nuclear export.
     tau_gauge: see solve_giao_response (meta-GGA functionals only).
-    coupling='fc' adds XDENS_NUC_SPIN, the spin densities that the moments
-    of the nuclei induce (Fermi-contact part of the spin-spin coupling)."""
+    coupling='fc' or 'full' adds XDENS_NUC_SPIN, the spin densities that the
+    moments of the nuclei induce (Fermi-contact part of the spin-spin
+    coupling, or Fermi-contact and spin-dipole parts)."""
     _check_reference(mf)
     if coupling and not nuclei:
         raise ValueError('coupling needs the nuclei')
@@ -552,9 +591,11 @@ def main():
     p.add_argument('--cart', action='store_true', help='Cartesian basis functions')
     p.add_argument('--nuclei', default='', help='atoms (numbers as in the xyz file, e.g. 1,4 or all) '
                    'for which to write the densities induced by the nuclear magnetic moment')
-    p.add_argument('--coupling', default=None, choices=['fc'],
+    p.add_argument('--coupling', default=None, choices=['fc', 'full'],
                    help='with --nuclei: also write XDENS_NUC_SPIN, the spin densities induced by '
-                   'the nuclear moments, for the Fermi-contact part (fc) of the spin-spin coupling')
+                   'the nuclear moments, for the Fermi-contact part (fc: one more response per '
+                   'nucleus) or the Fermi-contact and spin-dipole parts (full: seven) of the '
+                   'spin-spin coupling')
     p.add_argument('--tau-gauge', default='dobson', choices=TAU_GAUGES,
                    help='meta-GGA functionals: gauge-invariant kinetic energy density, '
                    'tau - |j_p|^2/2n (dobson, default) or tau with the vector potential '

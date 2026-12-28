@@ -19,13 +19,15 @@ from GIMIC:
     numbers below are DSO + PSO^T; with the corrected DSO (mariavd/
     pyscf-properties, claude/fix-ssc-tensor-order) they are DSO + PSO.
   * J in Hz: the isotropic K times the nuclear g factors, as PySCF does.
-  * With XDENS_NUC_SPIN (pyscf2gimic.py --nuclei all --coupling fc), the
-    spin density that the moment induces through the contact interaction:
-    its value at another nucleus is the Fermi-contact coupling
-    (pyscf.prop.ssc make_fc, times (g_e/2)^2 because PySCF has g_e = 2),
-    and its dipolar field there the cross term of the spin-dipole operator
-    with the contact operator (the integrals of ssc._get_integrals_fcsd
-    without their contact part, contracted with the same response).
+  * With XDENS_NUC_SPIN (pyscf2gimic.py --nuclei 1,2 --coupling full), the
+    spin densities that the moment induces through the contact and the
+    spin-dipole interaction, the four spin terms of the coupling: the
+    values of these densities at another nucleus (FC-FC, FC-SD) and their
+    dipolar fields there (SD-FC, SD-SD). References: the integrals of
+    pyscf.prop.ssc (_get_integrals_fcsd, split into contact and dipole
+    part) contracted with the same responses, times (g_e/2)^2 because
+    PySCF has g_e = 2; their sum is make_fcsd. A file with the contact
+    response alone gives FC-FC and SD-FC.
 
 and without a reference:
 
@@ -106,16 +108,25 @@ G = {1: -0.757516, 2: 5.585695, 3: 5.585695}           # 17O, 1H
 # J (Hz) per unit of K (10^19 T^2 J^-1) and of g_K g_L: mu_N^2 E_h/h over
 # the atomic unit of K
 HZ = (0.5/1836.15267343)**2*6.579683920502e15/1.26726063e9
-# Fermi-contact part, 10^19 T^2 J^-1, with g_e = 2.00231930436256: the
-# isotropic FC-FC term and the traceless SD-FC tensor, (L, K) with the
-# moment on K
+# Spin part, 10^19 T^2 J^-1, with g_e = 2.00231930436256, (L, K) with the
+# moment on K: the isotropic FC-FC term and the SD-FC, FC-SD and SD-SD
+# tensors
 FC = {(2, 1): 48.322656, (3, 1): 48.322656, (1, 2): 48.322656, (3, 2): -1.284549}
 SDFC = {(2, 1): [[10.071608, 0.0, 0.0], [0.0, -9.718665, 15.21901], [0.0, 15.21901, -0.352943]],
         (3, 1): [[10.071608, 0.0, 0.0], [0.0, -9.718665, -15.21901], [0.0, -15.21901, -0.352943]],
         (1, 2): [[-14.530693, 0.0, 0.0], [0.0, 11.088134, -20.833174], [0.0, -20.833174, 3.442558]],
         (3, 2): [[-0.82152, 0.0, 0.0], [0.0, 0.242883, 0.894217], [0.0, 0.894217, 0.578637]]}
-TOL_FC = 2.0e-4         # a point value: no grid error, only the precision of the files
+FCSD = {(2, 1): [[-14.530693, 0.0, 0.0], [0.0, 11.088134, -20.833174], [0.0, -20.833174, 3.442558]],
+        (3, 1): [[-14.530693, 0.0, 0.0], [0.0, 11.088134, 20.833174], [0.0, 20.833174, 3.442558]],
+        (1, 2): [[10.071608, 0.0, 0.0], [0.0, -9.718665, 15.21901], [0.0, 15.21901, -0.352943]],
+        (3, 2): [[-0.82152, 0.0, 0.0], [0.0, 0.242883, -0.894217], [0.0, -0.894217, 0.578637]]}
+SDSD = {(2, 1): [[0.365469, 0.0, 0.0], [0.0, -1.266099, 1.788689], [0.0, 0.563652, -0.359791]],
+        (3, 1): [[0.365469, 0.0, 0.0], [0.0, -1.266099, -1.788689], [0.0, -0.563652, -0.359791]],
+        (1, 2): [[0.365469, 0.0, 0.0], [0.0, -1.266099, 0.563652], [0.0, 1.788689, -0.359791]],
+        (3, 2): [[-0.174976, 0.0, 0.0], [0.0, 0.156648, 0.193379], [0.0, -0.193379, 0.290448]]}
+TOL_FC = 2.0e-4         # point values: no grid error, only the precision of the files
 TOL_SDFC = 2.0e-2       # the coarse grid of this test near the hydrogen nuclei (1e-3 relative)
+TOL_SDSD = 1.0e-2
 TOL_SIGMA = 3.0e-3      # ppm
 TOL_K = 5.0e-4
 
@@ -192,7 +203,7 @@ def spin_results(text):
         w = line.split()
         t = line.strip()
         if t.startswith('spin-spin coupling') and 'spin part' in t:
-            cur = out.setdefault(int(w[2]), {'SDFC': [], 'total': []})
+            cur = out.setdefault(int(w[2]), {'SDFC': [], 'FCSD': [], 'SDSD': [], 'total': []})
         elif cur is None:
             continue
         elif t.startswith('induced spin density at the nucleus'):
@@ -201,6 +212,16 @@ def spin_results(text):
             cur['fc'] = float(w[-1])
         elif t.startswith('SD-FC row'):
             cur['SDFC'].append([float(x) for x in w[3:]])
+        elif t.startswith('FC-SD row'):
+            cur['FCSD'].append([float(x) for x in w[3:]])
+        elif t.startswith('SD-SD row'):
+            cur['SDSD'].append([float(x) for x in w[3:]])
+        elif t.startswith('K spin dipole, isotr.'):
+            cur['sd'] = float(w[-1])
+        elif t.startswith('J spin dipole (Hz)'):
+            cur['Jsd'] = float(w[-1])
+        elif t.startswith('J total (Hz)'):
+            cur['J'] = float(w[4])
         elif t.startswith('total row'):
             cur['total'].append([float(x) for x in w[3:]])
         elif t.startswith('K orbital, isotropic'):
@@ -336,9 +357,9 @@ def main():
 
 
 def spin_part(args, orbital):
-    """the Fermi-contact part from XDENS_NUC_SPIN"""
+    """the spin part from XDENS_NUC_SPIN"""
     spin = os.path.join(HERE, 'h2o', 'XDENS_NUC_SPIN')
-    fc = {}
+    got_all = {}
     for k in (1, 2):
         work = os.path.join(args.work_dir, 'spin{0}'.format(k))
         setup(work, INPUT.format(k, 'XDENS_NUC'), spin=spin)
@@ -353,62 +374,107 @@ def spin_part(args, orbital):
         if sorted(got) != [l for l in (1, 2, 3) if l != k]:
             fail('nucleus={0}: the spin part is incomplete'.format(k))
         for l, c in got.items():
-            if len(c['SDFC']) != 3 or len(c['total']) != 3 or 'J' not in c:
+            if any(len(c[x]) != 3 for x in ('SDFC', 'FCSD', 'SDSD', 'total')) or 'J' not in c or 'Jsd' not in c:
                 fail('spin part {0}-{1}: the output is incomplete'.format(l, k))
             if abs(c['fc'] - FC[(l, k)]) > TOL_FC:
                 fail('Fermi contact {0}-{1}: {2}, expected {3}'.format(l, k, c['fc'], FC[(l, k)]))
-            d = compare('SD-FC tensor {0}-{1}'.format(l, k), c['SDFC'], SDFC[(l, k)], TOL_SDFC)
-            if abs(sum(c['SDFC'][i][i] for i in range(3))) > 2.0e-3:
-                fail('SD-FC tensor {0}-{1}: it has a trace'.format(l, k))
+            d1 = compare('SD-FC tensor {0}-{1}'.format(l, k), c['SDFC'], SDFC[(l, k)], TOL_SDFC)
+            compare('FC-SD tensor {0}-{1}'.format(l, k), c['FCSD'], FCSD[(l, k)], TOL_FC)
+            d2 = compare('SD-SD tensor {0}-{1}'.format(l, k), c['SDSD'], SDSD[(l, k)], TOL_SDSD)
+            for name in ('SDFC', 'FCSD'):
+                if abs(sum(c[name][i][i] for i in range(3))) > 2.0e-3:
+                    fail('{0} tensor {1}-{2}: it has a trace'.format(name, l, k))
             orb = orbital[(l, k)]
-            ref = [[orb[i][j] + c['SDFC'][i][j] + (c['fc'] if i == j else 0.0) for j in range(3)] for i in range(3)]
+            ref = [[orb[i][j] + c['SDFC'][i][j] + c['FCSD'][i][j] + c['SDSD'][i][j] + (c['fc'] if i == j else 0.0)
+                    for j in range(3)] for i in range(3)]
             compare('sum of the terms {0}-{1}'.format(l, k), c['total'], ref, 5.0e-6)
             iso = sum(orb[i][i] for i in range(3))/3.0
-            if abs(c['orbital'] - iso) > 2.0e-6 or abs(c['sum'] - iso - c['fc']) > 2.0e-6:
+            sd = sum(c['SDSD'][i][i] for i in range(3))/3.0
+            total = sum(c['total'][i][i] for i in range(3))/3.0
+            if abs(c['orbital'] - iso) > 2.0e-6 or abs(c['sd'] - sd) > 2.0e-6 or abs(c['sum'] - total) > 2.0e-6:
                 fail('spin part {0}-{1}: the isotropic values do not add up'.format(l, k))
-            if abs(c['Jfc'] - c['fc']*G[l]*G[k]*HZ) > 2.0e-5 or abs(c['J'] - c['sum']*G[l]*G[k]*HZ) > 2.0e-5:
+            if abs(c['sum'] - iso - c['fc'] - sd) > 2.0e-3:
+                fail('spin part {0}-{1}: the cross terms change the isotropic coupling'.format(l, k))
+            f = G[l]*G[k]*HZ
+            if abs(c['Jfc'] - c['fc']*f) > 2.0e-5 or abs(c['Jsd'] - c['sd']*f) > 2.0e-5 or abs(c['J'] - c['sum']*f) > 2.0e-5:
                 fail('spin part {0}-{1}: J = {2} Hz'.format(l, k, c['J']))
-            fc[(l, k)] = c['fc']
+            got_all[(l, k)] = c
             if args.verbose:
-                print('spin part {0}-{1}: FC {2:.6f}, SD-FC within {3:.1e}, J(FC) = {4:.3f} Hz, J = {5:.3f} Hz'.format(
-                    l, k, c['fc'], d, c['Jfc'], c['J']))
-        for name in ['sscspin_{0}.vtu'.format(k)]:
+                print('spin part {0}-{1}: FC {2:.6f}, SD-FC within {3:.1e}, SD-SD within {4:.1e}, J = {5:.3f} Hz '
+                      '(contact {6:.3f}, spin dipole {7:.3f})'.format(l, k, c['fc'], d1, d2, c['J'], c['Jfc'], c['Jsd']))
+        if os.path.exists(os.path.join(work, 'sscspin_{0}.vtu'.format(k))):
             # no mesh in this test: the files are written by gimic-prepare
-            if os.path.exists(os.path.join(work, name)):
-                fail('{0} written without a mesh'.format(name))
-    # the same contact coupling from the moment of either nucleus
-    if abs(fc[(2, 1)] - fc[(1, 2)]) > 1.0e-5:
-        fail('Fermi contact: K(2,1) = {0}, K(1,2) = {1}'.format(fc[(2, 1)], fc[(1, 2)]))
+            fail('sscspin_{0}.vtu written without a mesh'.format(k))
+    # the same coupling from the moment of either nucleus: FC-FC is the
+    # same number, SD-FC of one run is the transposed FC-SD of the other,
+    # SD-SD the transposed SD-SD
+    a, b = got_all[(2, 1)], got_all[(1, 2)]
+    if abs(a['fc'] - b['fc']) > 1.0e-5:
+        fail('Fermi contact: K(2,1) = {0}, K(1,2) = {1}'.format(a['fc'], b['fc']))
+    compare('SD-FC(2,1) against the transpose of FC-SD(1,2)', a['SDFC'], transpose(b['FCSD']), TOL_SDFC)
+    compare('FC-SD(2,1) against the transpose of SD-FC(1,2)', a['FCSD'], transpose(b['SDFC']), TOL_FC)
+    compare('SD-SD(2,1) against the transpose of SD-SD(1,2)', a['SDSD'], transpose(b['SDSD']), TOL_SDSD)
+    compare('K(2,1) against the transpose of K(1,2), all terms', a['total'], transpose(b['total']), 3.0e-2)
 
-    # a spin density of another calculation, and a nucleus that is not there
     with open(spin) as f:
         lines = [l for l in f.read().splitlines() if l.strip()]
-    work = os.path.join(args.work_dir, 'spin-mismatch')
+    n = 25*25
+    head, dens = lines[:3], lines[3:3 + n]
+    resp = {1: lines[3 + n:3 + 8*n], 2: lines[3 + 8*n:3 + 15*n]}
     other = os.path.join(args.work_dir, 'XDENS_NUC_SPIN.other')
-    with open(other, 'w') as f:
-        f.write('\n'.join(lines[:3] + ['%.14E' % (float(lines[3]) + 0.01)] + lines[4:]) + '\n')
+
+    def variant(header, body):
+        with open(other, 'w') as f:
+            f.write('\n'.join(header + body) + '\n')
+
+    # the contact response alone
+    work = os.path.join(args.work_dir, 'spin-fc')
+    variant(['2', '1 2', '1'], dens + resp[1][:n] + resp[2][:n])
+    setup(work, INPUT.format(2, 'XDENS_NUC'), spin=other)
+    rc, text = gimic(args.binary_dir, work)
+    got = spin_results(text)
+    if rc != 0 or sorted(got) != [1, 3]:
+        fail('XDENS_NUC_SPIN with the contact response alone: gimic returned {0}'.format(rc))
+    for l, c in got.items():
+        if abs(c['fc'] - FC[(l, 2)]) > TOL_FC or c['FCSD'] or c['SDSD'] or 'Jsd' in c:
+            fail('contact response alone, coupling {0}-2: {1}'.format(l, c))
+        compare('contact response alone: SD-FC tensor {0}-2'.format(l), c['SDFC'], SDFC[(l, 2)], TOL_SDFC)
+        orb = orbital[(l, 2)]
+        iso = sum(orb[i][i] for i in range(3))/3.0
+        if abs(c['J'] - (iso + c['fc'])*G[l]*G[2]*HZ) > 2.0e-5:
+            fail('contact response alone, coupling {0}-2: J = {1} Hz'.format(l, c['J']))
+    if 'J orbital + contact (Hz)' not in text or 'spin-dipole response is not in the file' not in text:
+        fail('contact response alone: the output does not say that the spin-dipole part is missing')
+
+    # a spin density of another calculation, a nucleus that is not there,
+    # and files that are not in the layout
+    work = os.path.join(args.work_dir, 'spin-mismatch')
+    variant(head, ['%.14E' % (float(dens[0]) + 0.01)] + dens[1:] + resp[1] + resp[2])
     setup(work, INPUT.format(1, 'XDENS_NUC'), spin=other)
     rc, text = gimic(args.binary_dir, work)
     if rc == 0 or 'not of the same calculation' not in text:
         fail('XDENS_NUC_SPIN of another density must stop the run')
-    n = 25*25
-    with open(other, 'w') as f:
-        f.write('1\n3\n1\n' + '\n'.join(lines[3:3 + n] + lines[3 + 3*n:3 + 4*n]) + '\n')
+    setup(work, INPUT.format(3, 'XDENS_NUC'), spin=spin)
+    rc, text = gimic(args.binary_dir, work)
+    if rc == 0 or 'has no densities for nucleus 3' not in text:
+        fail('a nucleus that XDENS_NUC_SPIN does not have must stop the run')
+    variant(['1', '2', '7'], dens + resp[2])
     setup(work, INPUT.format(2, 'XDENS_NUC'), spin=other)
     rc, text = gimic(args.binary_dir, work)
-    if rc == 0 or 'has no densities for nucleus 2' not in text:
-        fail('a nucleus that XDENS_NUC_SPIN does not have must stop the run')
-    setup(work, INPUT.format(3, 'XDENS_NUC'), spin=other)
-    rc, text = gimic(args.binary_dir, work)
     got = spin_results(text)
-    if rc != 0 or abs(got[2]['fc'] - FC[(3, 2)]) > TOL_FC:
-        fail('XDENS_NUC_SPIN with nucleus 3 only: the contact coupling 2-3 is wrong')
-    with open(other, 'w') as f:
-        f.write('\n'.join(lines[:2] + lines[3:]) + '\n')
+    if rc != 0 or abs(got[1]['fc'] - FC[(1, 2)]) > TOL_FC:
+        fail('XDENS_NUC_SPIN with nucleus 2 only: the contact coupling 1-2 is wrong')
+    compare('XDENS_NUC_SPIN with nucleus 2 only: SD-SD tensor 3-2', got[3]['SDSD'], SDSD[(3, 2)], TOL_SDSD)
+    variant(head[:2], dens + resp[1] + resp[2])
     setup(work, INPUT.format(1, 'XDENS_NUC'), spin=other)
     rc, text = gimic(args.binary_dir, work)
     if rc == 0:
         fail('XDENS_NUC_SPIN without the number of responses must stop the run')
+    variant(['2', '1 2', '3'], dens + resp[1][:3*n] + resp[2][:3*n])
+    setup(work, INPUT.format(1, 'XDENS_NUC'), spin=other)
+    rc, text = gimic(args.binary_dir, work)
+    if rc == 0 or '1 or 7 expected' not in text:
+        fail('XDENS_NUC_SPIN with three responses per nucleus must stop the run')
 
 
 def prepare(args):
@@ -490,8 +556,10 @@ def prepare(args):
     if sorted(got) != [2] or abs(got[2]['fc'] - FC[(2, 1)]) > TOL_FC:
         fail('couplings.txt: the Fermi-contact coupling 2-1 is missing or wrong')
     compare('gimic-prepare: SD-FC tensor 2-1', got[2]['SDFC'], SDFC[(2, 1)], TOL_SDFC)
+    compare('gimic-prepare: SD-SD tensor 2-1', got[2]['SDSD'], SDSD[(2, 1)], TOL_SDSD)
     for name, words in (('sscspin_1.vtu', (b'Name="spin_fc"',)),
-                        ('sscspin_2_1.vtu', (b'Name="spin_fc"', b'Name="sdfc_xx"', b'Name="sdfc_yy"', b'Name="sdfc_zz"'))):
+                        ('sscspin_2_1.vtu', (b'Name="spin_fc"', b'Name="sdfc_xx"', b'Name="sdfc_yy"', b'Name="sdfc_zz"',
+                                             b'Name="sd"', b'Name="sd_xx"', b'Name="sd_yy"', b'Name="sd_zz"'))):
         if not os.path.isfile(os.path.join(d, name)):
             fail('gimic-prepare --mode shielding --nucleus 1: {0} is missing'.format(name))
         with open(os.path.join(d, name), 'rb') as f:

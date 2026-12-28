@@ -63,9 +63,9 @@ xdens\_nuc=XDENS\_NUC
 
 xdens\_nuc\_spin=XDENS\_NUC\_SPIN
     Name of the file with the spin densities induced by the nuclear moments
-    (written by ``pyscf2gimic.py --nuclei ... --coupling fc``). Used with
+    (written by ``pyscf2gimic.py --nuclei ... --coupling full``). Used with
     ``nucleus`` and ``Essential.prop=on`` when the file exists: the
-    Fermi-contact part of the spin-spin couplings, see
+    Fermi-contact and spin-dipole parts of the spin-spin couplings, see
     :doc:`nuclear-moment`.
 
 xdens4c=XDENS4C

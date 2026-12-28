@@ -36,8 +36,8 @@ Hartree-Fock and DFT):
 
 This gives ``XDENS_NUC`` next to ``MOL`` and ``XDENS``. The atom numbers
 are those of the xyz file, which are also those of ``MOL``. With
-``--coupling fc`` the script also writes ``XDENS_NUC_SPIN`` for the
-Fermi-contact part of the couplings, see below.
+``--coupling full`` the script also writes ``XDENS_NUC_SPIN`` for the
+Fermi-contact and spin-dipole parts of the couplings, see below.
 
 Use a fresh output directory for each method. To replace a calculation
 that already has ``XDENS_NUC``, regenerate both responses with ``--nuclei``.
@@ -58,9 +58,9 @@ xdens_nuc=XDENS_NUC
 
 xdens_nuc_spin=XDENS_NUC_SPIN
     Name of the file with the spin densities that the nuclear moments
-    induce (``pyscf2gimic.py --coupling fc``). If the file exists and
-    ``Essential.prop=on``, the Fermi-contact part of the couplings is
-    computed as well; without the file the run is as before.
+    induce (``pyscf2gimic.py --coupling full``). If the file exists and
+    ``Essential.prop=on``, the Fermi-contact and spin-dipole parts of the
+    couplings are computed as well; without the file the run is as before.
 
 Everything else is used as before: ``magnet`` is now the direction of the
 nuclear moment, and ``calc=cdens``, ``calc=integral`` and ``calc=divj``, the
@@ -77,7 +77,7 @@ not supported.
 The first writes the current density in a box (``3D_nucleus4/jvec.vti``),
 the second the couplings described below (``coupling_4/``). If
 ``XDENS_NUC_SPIN`` is in the directory, the second also computes the
-Fermi-contact part.
+Fermi-contact and spin-dipole parts, which complete the coupling.
 
 Units
 -----
@@ -118,9 +118,8 @@ coupling tensor
 This is the sum of the diamagnetic and paramagnetic spin-orbit terms (DSO
 and PSO) of Ramsey's theory, the part of the coupling that can be traced to
 a current, and where in space it arises. The Fermi-contact and spin-dipole
-terms come from spin densities and not from currents; the Fermi-contact
-term, which usually dominates the coupling constant, is described in the
-next section, and the spin-dipole response is not included. GIMIC prints the tensor in :math:`10^{19}\ \text{T}^2\text{J}^{-1}`
+terms come from spin densities and not from currents; they are described
+in the next section. GIMIC prints the tensor in :math:`10^{19}\ \text{T}^2\text{J}^{-1}`
 (row: component at *L*, column: component of the moment of *K*), its
 isotropic value with the contributions of positive and negative regions and
 of the atomic grids, and the isotropic coupling constant in Hz,
@@ -140,8 +139,8 @@ The integrand is written to ``ssc_<L>_<K>.vtu`` with the arrays ``ssc_xx``,
 \text{T}^2\text{J}^{-1}` per bohr\ :sup:`3`. It diverges at both nuclei, so
 the colour range has to be set by hand in ParaView.
 
-The Fermi-contact part
-----------------------
+The Fermi-contact and spin-dipole parts
+---------------------------------------
 
 The moment of *K* also acts on the spins of the electrons, through the
 Fermi-contact and the spin-dipole interaction (atomic units,
@@ -162,37 +161,65 @@ spin density, exactly as it acts on the spin density of a radical in the
 hyperfine coupling (:doc:`hyperfine`). That is the spin part of the
 coupling.
 
-``pyscf2gimic.py --nuclei ... --coupling fc`` writes the spin density
-:math:`n^{K}(\mathbf{r}) = \rho_\alpha - \rho_\beta` that the contact
-operator of each nucleus induces (file ``XDENS_NUC_SPIN``, one more
-response calculation per nucleus, with the triplet kernel). With this file
-GIMIC prints, after the orbital part, for each partner nucleus *L*:
+``pyscf2gimic.py --nuclei ... --coupling full`` writes the spin densities
+:math:`\rho_\alpha - \rho_\beta` that these operators of each nucleus
+induce (file ``XDENS_NUC_SPIN``; seven more response calculations per
+nucleus, with the triplet kernel): :math:`n^{\mathrm{FC}}` for the contact
+operator and :math:`n^{T}_{\gamma\beta}` for the six components of the
+dipole operator :math:`T_{\gamma\beta}(\mathbf{r}_K) = (3\, r_{K\gamma}
+r_{K\beta} - r_K^2\, \delta_{\gamma\beta}) / r_K^5`. The component
+:math:`\beta` of the moment of *K* then polarises the spin along
+:math:`\gamma` with the density :math:`n_{\gamma\beta} = n^{\mathrm{FC}}
+\delta_{\gamma\beta} + n^{T}_{\gamma\beta}`, and the coupling with another
+nucleus *L* is
 
 .. math::
 
-   K^{\mathrm{FC}}_{LK} = \alpha^4 \left(\frac{g_e}{2}\right)^2
-   \frac{8\pi}{3}\, n^{K}(\mathbf{R}_L)
-   \qquad
-   K^{\mathrm{SD-FC}}_{LK,\alpha\beta} = \alpha^4
-   \left(\frac{g_e}{2}\right)^2 \int \frac{3\, r_{L\alpha} r_{L\beta} -
-   r_L^2\, \delta_{\alpha\beta}}{r_L^5}\; n^{K}(\mathbf{r})\, d^3r
+   K^{\mathrm{spin}}_{LK,\alpha\beta} = \alpha^4
+   \left(\frac{g_e}{2}\right)^2 \left[ \frac{8\pi}{3}\,
+   n_{\alpha\beta}(\mathbf{R}_L) + \sum_\gamma \int
+   T_{\alpha\gamma}(\mathbf{r}_L)\; n_{\gamma\beta}(\mathbf{r})\, d^3r
+   \right]
 
-- **FC–FC**, the Fermi-contact term: the induced spin density at the
-  nucleus *L*. It is isotropic, it is a point value and not an integral,
-  and it does not depend on the grid.
-- **SD–FC**, the spin-dipole operator of *L* acting on the contact response
-  of *K*: a tensor without trace, which adds to the anisotropy of the
-  coupling and not to the coupling constant. Its counterpart **FC–SD** is
-  the transpose of the SD–FC tensor of the run with the moment on *L*, so
-  two runs give both cross terms.
-- The sum of the orbital tensor, FC–FC and SD–FC, and the coupling constant
-  in Hz from the orbital and the contact part.
+With the file GIMIC prints, after the orbital part, for each partner
+nucleus *L* the four terms of this expression:
 
-**The spin-dipole response of K is not included**, so the SD–SD term is
-missing from the coupling constant and FC–SD from the tensor of a single
-run. SD–SD is usually small for couplings across single bonds (0.7 Hz of
-−90 Hz for O–H in the water example below) and larger for multiple bonds
-and for couplings that do not involve hydrogen.
+- **FC–FC**, the Fermi-contact term, :math:`\frac{8\pi}{3}
+  n^{\mathrm{FC}}(\mathbf{R}_L)`: the spin density of the contact response
+  at the nucleus *L*. It is isotropic, it is a point value and not an
+  integral, and it does not depend on the grid. It is usually the largest
+  part of the coupling constant.
+- **SD–FC**, :math:`\int T_{\alpha\beta}(\mathbf{r}_L)\,
+  n^{\mathrm{FC}}\, d^3r`: the dipole operator of *L* acting on the contact
+  response of *K*. A tensor without trace, which adds to the anisotropy of
+  the coupling and not to the coupling constant.
+- **FC–SD**, :math:`\frac{8\pi}{3} n^{T}_{\alpha\beta}(\mathbf{R}_L)`: the
+  spin densities of the dipole responses at the nucleus *L*; again point
+  values without trace. It is the transpose of the SD–FC tensor of the run
+  with the moment on *L*.
+- **SD–SD**, :math:`\sum_\gamma \int T_{\alpha\gamma}(\mathbf{r}_L)\,
+  n^{T}_{\gamma\beta}\, d^3r`: the spin-dipole term. It has a trace and
+  adds to the coupling constant; it is usually small for couplings across
+  single bonds (0.7 Hz of −90 Hz for O–H in the water example below) and
+  larger for multiple bonds and for couplings that do not involve hydrogen.
+- The total tensor, the sum of the orbital part and the four spin terms,
+  and the coupling constant in Hz with its contact, spin-dipole and orbital
+  parts. Together with DSO and PSO of the orbital part these are all terms
+  of Ramsey's non-relativistic theory.
+
+``--coupling fc`` writes the contact response alone, one response
+calculation per nucleus instead of seven. GIMIC then prints FC–FC and
+SD–FC, and says that the spin-dipole part is missing from the sums.
+
+*The grid for the dipolar integrals.* FC–FC and FC–SD are point values. SD–FC
+and SD–SD are integrals over :math:`1/r_L^3`, and at a hydrogen next to a
+heavy atom the angular grid of that atom limits them: on the default grid
+of ``gimic-prepare --mode shielding`` they are good to 4·10\ :sup:`-4`
+relative (water: 0.002 Hz in the spin-dipole part of J(O–H)), and with
+``--angular 86 1202 --radial-precision 1e-14`` to 4·10\ :sup:`-6`. The
+run with the moment on the hydrogen integrates at the heavy atom instead,
+where the default grid is good to 2·10\ :sup:`-6`, and gives the same
+coupling constant.
 
 The electron g factor is the full :math:`g_e = 2.00232`, as in the
 hyperfine coupling and as in Dalton; PySCF sets :math:`g_e = 2`, which makes
@@ -200,20 +227,23 @@ its Fermi-contact terms 0.23 % smaller.
 
 Two files show the result (grid of ``gimic-prepare --mode shielding``):
 
-* ``sscspin_<K>.vtu``, array ``spin_fc``: the induced spin density, in
-  atomic units per unit of :math:`\alpha^2 m_K`. The contact term has no
+* ``sscspin_<K>.vtu``, array ``spin_fc``: the spin density induced by the
+  contact operator, in atomic units per unit of :math:`\alpha^2 m_K`. The contact term has no
   integrand; this density is its picture, and its value at each other
   nucleus is that nucleus's contact coupling with *K*. It is large and
   positive at *K*, so the colour range has to be set by hand.
 * ``sscspin_<L>_<K>.vtu``, arrays ``sdfc_xx``, ``sdfc_yy``, ``sdfc_zz``:
   the integrand of the diagonal of the SD–FC tensor at *L*, in
   :math:`10^{19}\ \text{T}^2\text{J}^{-1}` per bohr\ :sup:`3`, and
-  ``spin_fc`` again.
+  ``spin_fc`` again. With the spin-dipole responses also ``sd_xx``,
+  ``sd_yy``, ``sd_zz`` and their mean ``sd``: the integrand of the diagonal
+  of the SD–SD tensor, whose integral ``sd`` is the spin-dipole part of the
+  coupling constant.
 
 *Hartree–Fock and the triplet instability.* The spin density is a triplet
 response. Hartree–Fock wave functions of molecules with multiple bonds
 (ethene, ethyne, N\ :sub:`2`, CO) are close to or beyond a triplet
-instability, and the contact term is then far too large or meaningless.
+instability, and the spin terms are then far too large or meaningless.
 ``pyscf2gimic.py`` stops if the response does not converge, but a converged
 Hartree–Fock number can still be useless. Use DFT for anything but tests.
 
@@ -255,7 +285,7 @@ used DSO plus the transposed PSO. With the corrected DSO (branch
 agrees with GIMIC directly. The diamagnetic tensor of GIMIC was also checked against a direct
 numerical integration of the DSO formula.
 
-The Fermi-contact part, same molecule, cc-pVDZ:
+The spin part, same molecule, cc-pVDZ:
 
 - The contact term from GIMIC equals the analytic one of PySCF
   (``pyscf.prop.ssc``, scaled to the same :math:`g_e`) to 7·10\ :sup:`-7`
@@ -264,6 +294,11 @@ The Fermi-contact part, same molecule, cc-pVDZ:
   2·10\ :sup:`-6` relative at oxygen and 4·10\ :sup:`-4` at hydrogen on the
   default grid, where the grid of the neighbouring heavy atom limits the
   dipolar integral.
+- FC–SD against the analytic integrals to 10\ :sup:`-6`, and SD–SD like
+  SD–FC: 2·10\ :sup:`-6` at oxygen, 3·10\ :sup:`-3` at hydrogen on the
+  default grid and 2·10\ :sup:`-5` with 1202 angular points (isotropic
+  part). The whole spin tensor built from the file agrees with
+  ``make_fcsd`` of PySCF to 10\ :sup:`-6`.
 - The contact coupling from the moment of either nucleus is the same to
   10\ :sup:`-9`. ``pyscf2gimic.py`` refines the response for this: PySCF's
   own solver stops at a relative residual of about 10\ :sup:`-7`, which
@@ -274,24 +309,26 @@ Against Dalton 2020.1, a program that shares no code with PySCF (water, O at
 variant with VWN3 correlation, ``B3LYPg`` in Dalton and ``b3lyp`` in PySCF).
 Coupling constants in Hz for :sup:`17`\ O and :sup:`1`\ H:
 
-=======  =====  ============  ===========  ==========  ==========  =========
-method   pair   orbital       orbital      contact     contact     SD–SD
-                GIMIC         Dalton       GIMIC       Dalton      Dalton
-=======  =====  ============  ===========  ==========  ==========  =========
-HF       O–H    −11.9510      −11.9510     −78.8007    −78.8008    0.6814
-HF       H–H    −0.2498       −0.2497      −15.3673    −15.3673    1.0854
-B3LYP    O–H    −12.3023      −12.3023     −57.2330    −57.2330    0.0141
-B3LYP    H–H    0.4408        0.4408       −4.0119     −4.0119     0.7744
-=======  =====  ============  ===========  ==========  ==========  =========
+=======  =====  ========  ========  ========  ========  ========  ========  =========  =========
+method   pair   orbital   orbital   contact   contact   SD        SD        total      total
+                GIMIC     Dalton    GIMIC     Dalton    GIMIC     Dalton    GIMIC      Dalton
+=======  =====  ========  ========  ========  ========  ========  ========  =========  =========
+HF       O–H    −11.9510  −11.9510  −78.8007  −78.8008  0.6814    0.6814    −90.0703   −90.0704
+HF       H–H    −0.2498   −0.2497   −15.3673  −15.3673  1.0854    1.0854    −14.5317   −14.5317
+B3LYP    O–H    −12.3023  −12.3023  −57.2330  −57.2330  0.0141    0.0141    −69.5212   −69.5212
+B3LYP    H–H    0.4408    0.4408    −4.0119   −4.0119   0.7745    0.7744    −2.7966    −2.7967
+=======  =====  ========  ========  ========  ========  ========  ========  =========  =========
 
-The last column is what GIMIC does not have yet. The sum of the two cross
-terms (SD–FC of the run with the moment on O plus the transposed SD–FC of
-the run with the moment on H) agrees with Dalton's SD–FC tensor within
-0.006 of elements up to 5.6 · 10\ :sup:`19` T\ :sup:`2` J\ :sup:`-1`, the
-grid error named above.
+The GIMIC numbers are from the run with the moment on a hydrogen, on the
+default grid. The run with the moment on oxygen gives 0.6795 Hz (HF) and
+0.0125 Hz (B3LYP) for the spin-dipole part of the O–H coupling on that
+grid, see the note on the grid above. The elements of the total O–H tensor
+(Hartree–Fock, moment on the hydrogen) agree with Dalton's within 0.001 of
+up to 58 · 10\ :sup:`19` T\ :sup:`2` J\ :sup:`-1`, including the two
+different off-diagonal elements.
 
 ``test/nuclear-moment`` repeats these checks for water in cc-pVDZ, the
-Fermi-contact part against PySCF. ``tools/pyscf2gimic/check_nuclear_spin.py``
+spin part against PySCF. ``tools/pyscf2gimic/check_nuclear_spin.py``
 checks the conversion of the file.
 
 What to keep in mind
@@ -336,8 +373,7 @@ nucleus converge slowly.
 along the third axis of the grid (see ``magnet``) applies to the moment in
 the same way.
 
-**Not included.** Open-shell molecules, the spin-dipole response (the SD–SD
-term of the coupling constant), and relativistic effects, which are large
-for the contact term of heavy nuclei. The tropicity analysis and the
+**Not included.** Open-shell molecules and relativistic effects, which are
+large for the contact term of heavy nuclei. The tropicity analysis and the
 profile plots of ``gimic-prepare`` were written for uniform fields and have
 not been tried with this current.
