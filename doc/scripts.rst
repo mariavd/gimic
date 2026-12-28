@@ -676,6 +676,65 @@ described in the Properties section of :doc:`input`. The script
 ``tools/NumGrid/mk_grid.py`` is the earlier way to make the same grid
 files by hand.
 
+The induced magnetic field: nics2vti
+------------------------------------
+
+The current density induces a magnetic field of its own, :math:`\mathbf{B}_\mathrm{ind}`,
+which is what a nucleus feels as shielding. GIMIC does not compute this field
+on a grid, but Turbomole's ``mpshift`` does: it evaluates the shielding tensor
+at any point without a nucleus (a "NICS point"). ``nics2vti.py`` writes a
+regular grid of such points and turns the result into a file for ParaView, as
+a companion to the current density of ``gimic-prepare --mode 3d``. The
+induced magnetic field as a probe of electron delocalisation was introduced
+by Merino, Heine and Seifert, *Chem. Eur. J.* **10**, 4367 (2004),
+doi:10.1002/chem.200400457; see also Islas, Heine and Merino, *Acc. Chem.
+Res.* **45**, 215 (2012), doi:10.1021/ar200117a. The program Aromagnetic
+(Orozco-Ic, Cabellos and Merino, Cinvestav-Mérida, 2016) computes it in the
+same way, from the shielding tensors at a grid of points. Usage::
+
+   nics2vti.py grid --margin 6 --spacing 1.0 --control control
+   mpshift > mpshift.out
+   nics2vti.py vti --field 0 0 1
+
+``grid`` puts a ``$nics`` block with the points into ``control`` (the old file
+is kept as ``control.before-nics``; without ``--control`` the block goes to
+the file ``nics.grid``). The box reaches ``--margin`` beyond the outermost
+nuclei of ``coord``, or is given with ``--origin X Y Z`` and
+``--counts NX NY NZ``; lengths are in bohr. Nothing else is needed on top of
+a well converged SCF calculation (``$scfconv 8`` or tighter and a tight
+``$denconv``). ``mpshift`` solves the response equations and then takes time
+in proportion to the number of points, so start with a coarse grid.
+
+``vti`` reads the points from ``nics_dft`` (``nics_rhf``, ...) and the tensors
+from ``nicstensor_dft`` and writes ``b_ind.vti`` with the arrays
+
+``Bind_x``, ``Bind_y``, ``Bind_z``
+    The induced field (a vector) for a unit external field along x, y and
+    z, in ppm of the external field.
+
+``Bind``
+    The same for the direction given with ``--field``.
+
+``Bind_along_x``, ``Bind_along_y``, ``Bind_along_z``, ``NICS``
+    The component of the induced field along the external field for the
+    three directions (minus the diagonal shielding elements, often called
+    NICS\ :sub:`zz` and so on), and a third of their sum, the isotropic
+    NICS value. Negative means that the induced field opposes the external
+    one (shielding).
+
+The lengths are in bohr, like the ``.vti`` files of GIMIC, so that the file
+can be laid over ``jvec.vti``; ``--angstrom`` writes Ångström. The molecule
+is written as ``mol-bohr.cml``. Points that do not form a regular box are
+written as ``b_ind.vtp`` (points). In ParaView, streamlines or glyphs of
+``Bind_z`` show the field lines of the induced field for a field along z.
+
+Conventions, checked for Turbomole 8.0.1 (closed-shell DFT) with the
+condition that the induced field has no divergence: both files hold minus
+the shielding tensor in ppm, and in ``nicstensor_dft`` the row is the
+component of the induced field and the column the direction of the external
+field. The blocks printed in ``mpshift.out`` have the opposite sign and are
+transposed.
+
 Some tips and advice
 -----------------------------
 
