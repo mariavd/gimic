@@ -116,15 +116,21 @@ contains
 
     ! nucleus: read the densities of that nucleus from a file written by
     ! pyscf2gimic --nuclei: the number of nuclei, their numbers, the density
-    ! matrix, then three perturbed densities (m_x, m_y, m_z) per nucleus
-    subroutine read_dens(this, xdens_file, nucleus)
+    ! matrix, then three perturbed densities (m_x, m_y, m_z) per nucleus.
+    ! resp (with nucleus): the file is one of pyscf2gimic --coupling, which
+    ! has a third header line with the number of response matrices per
+    ! nucleus. The density matrix goes to da(:,:,0) and response number
+    ! resp of the nucleus to da(:,:,1); nresp returns their number
+    subroutine read_dens(this, xdens_file, nucleus, resp, nresp)
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: xdens_file
         integer(I4), intent(in), optional :: nucleus
+        integer(I4), intent(in), optional :: resp
+        integer(I4), intent(out), optional :: nresp
         ! the density matrices of one spin
         real(DP), dimension(:,:,:), pointer :: dens
 
-        integer(I4) :: b, ispin, s, nnuc, pos, i
+        integer(I4) :: b, ispin, s, nnuc, pos, i, nres
         integer(I4), allocatable :: nuclei(:)
         type(reorder_t) :: order
         real(DP), dimension(:,:), allocatable :: array
@@ -171,15 +177,29 @@ contains
                     call msg_error(str_g)
                     stop 1
                 end if
-                call read_array(XDFD,s*s,array)
-                dens(:,:,0)=array
-                do i=1,3*(pos-1)
+                if (present(resp)) then
+                    read(XDFD, *, err=44, end=44) nres
+                    if (nres < 1 .or. resp < 1 .or. resp > nres) goto 44
+                    if (present(nresp)) nresp=nres
                     call read_array(XDFD,s*s,array)
-                end do
-                do b=1,3
+                    dens(:,:,0)=array
+                    do i=1,nres*(pos-1)+resp-1
+                        call read_array(XDFD,s*s,array)
+                    end do
                     call read_array(XDFD,s*s,array)
-                    dens(:,:,b)=array
-                end do
+                    dens(:,:,1)=array
+                    dens(:,:,2:3)=0.d0
+                else
+                    call read_array(XDFD,s*s,array)
+                    dens(:,:,0)=array
+                    do i=1,3*(pos-1)
+                        call read_array(XDFD,s*s,array)
+                    end do
+                    do b=1,3
+                        call read_array(XDFD,s*s,array)
+                        dens(:,:,b)=array
+                    end do
+                end if
             else
                 do ispin=1,this%spin
                     if (ispin == 2) dens=>this%db
@@ -242,6 +262,11 @@ contains
 
 43      call msg_error('read_dens(): ' // trim(xdens_file) // ' does not &
             &start with the number of nuclei and their numbers')
+        stop 1
+
+44      call msg_error('read_dens(): ' // trim(xdens_file) // ' does not &
+            &have the number of responses per nucleus in its third line, &
+            &or not the response that is asked for')
         stop 1
 
 42      your_results_are_questionable = .true.

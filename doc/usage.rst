@@ -480,7 +480,10 @@ not available for meta-GGA functionals.
 
 With ``--nuclei 1,4`` (or ``--nuclei all``) the script also writes
 ``XDENS_NUC``, the densities for the currents induced by the magnetic
-moments of those nuclei; see :doc:`nuclear-moment`.
+moments of those nuclei; see :doc:`nuclear-moment`. ``--coupling full`` adds
+``XDENS_NUC_SPIN``, the spin densities that these moments induce, for the
+Fermi-contact and spin-dipole parts of the spin-spin couplings
+(``--coupling fc``: the contact part alone).
 
 The atom lines of the MOL file
 ###############################
