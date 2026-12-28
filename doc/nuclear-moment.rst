@@ -332,6 +332,65 @@ different off-diagonal elements.
 spin part against PySCF. ``tools/pyscf2gimic/check_nuclear_spin.py``
 checks the conversion of the file.
 
+Comparison with experiment
+--------------------------
+
+Seven small molecules, B3LYP/pcJ-2 at B3LYP/def2-TZVP geometries, coupling
+constants in Hz for :sup:`1`\ H, :sup:`13`\ C, :sup:`15`\ N, :sup:`17`\ O
+and :sup:`19`\ F. GIMIC uses :sup:`14`\ N by default; the N–H coupling was
+converted with the ratio of the g factors (``Properties.nuclear_g`` does
+the same). The spin-dipole and orbital parts are shown because they are what
+decides whether the contact term alone is enough:
+
+=========  ==============  ========  ========  =======  ========  ==========
+molecule   coupling        orbital   contact   SD       total     experiment
+=========  ==============  ========  ========  =======  ========  ==========
+HF         1J(FH)          206.58    199.71    −3.66    402.63    530
+H2O        1J(OH)          −12.91    −61.17    −0.52    −74.59    −78
+H2O        2J(HH)          2.34      −9.74     0.89     −6.52     −7.2
+NH3        1J(NH)          −3.31     −60.98    −0.26    −64.56    −61
+NH3        2J(HH)          1.07      −11.03    0.59     −9.37     −10.5
+CH4        1J(CH)          1.98      130.25    0.19     132.43    125.3
+CH4        2J(HH)          0.29      −13.78    0.36     −13.13    −12.6
+C2H6       1J(CC)          0.13      32.99     1.21     34.33     34.6
+C2H6       1J(CH)          1.91      129.05    0.14     131.09    124.9
+C2H6       2J(CH)          0.05      −3.51     0.07     −3.38     −4.5
+C2H6       3J(HH) average  −0.03     8.93      0.05     8.95      8.0
+C2H4       1J(CC)          −10.11    80.29     4.08     74.26     67.6
+C2H4       1J(CH)          1.00      163.52    0.31     164.84    156.4
+C2H4       2J(CH)          −1.83     0.54      0.11     −1.18     −2.4
+C2H4       2J(HH)          0.38      2.25      0.39     3.02      2.5
+C2H4       3J(HH) cis      −0.33     13.92     −0.05    13.53     11.7
+C2H4       3J(HH) trans    −0.43     21.01     0.26     20.84     19.1
+C2H2       1J(CC)          8.33      183.26    12.64    204.22    171.5
+C2H2       1J(CH)          −0.57     270.69    0.54     270.66    248.7
+C2H2       2J(CH)          4.84      50.22     1.25     56.31     49.3
+C2H2       3J(HH)          1.27      8.90      0.65     10.82     9.6
+=========  ==============  ========  ========  =======  ========  ==========
+
+The experimental values are those collected by Sychrovský, Gräfenstein and
+Cremer, *J. Chem. Phys.* **113**, 3530 (2000), mostly from Kowalewski,
+*Annu. Rep. NMR Spectrosc.* **12**, 81 (1982), and HF from Muenter and
+Klemperer, *J. Chem. Phys.* **52**, 6033 (1970); those of HF, H2O and NH3
+are given there as reduced couplings and were converted to Hz here. The
+average for ethane is over the two gauche and the one anti coupling.
+
+For HF, H2O, NH3, CH4 and C2H2 every term agrees with Dalton 2020.1
+(B3LYP/pcJ-2, same geometries) within 0.002 Hz, so the differences from
+experiment are those of the method and not of the program:
+
+- The calculation is for the molecule at rest at its equilibrium geometry,
+  the measurement for the vibrating molecule. The difference is several Hz
+  for one-bond couplings: for ethyne the measured values corrected to
+  equilibrium are 185.0, 242.7, 53.8 and 10.9 Hz (Jackowski, *Int. J. Mol.
+  Sci.* **4**, 135 (2003)) instead of 171.5 to 174.8, 248, 50 and 9.6 Hz.
+- B3LYP overestimates the contact term of C–H and C–C couplings and
+  underestimates the coupling in HF by a quarter, as is known for this
+  functional.
+- The spin-dipole and orbital parts are small for couplings to hydrogen
+  across single bonds, but not in general: 12.6 Hz of spin-dipole coupling
+  between the carbons of ethyne, and half of the coupling in HF is orbital.
+
 What to keep in mind
 --------------------
 
