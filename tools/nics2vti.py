@@ -11,7 +11,7 @@ mpshift and turns the result into a file for ParaView.
     nics2vti.py grid ... --control control               # put the $nics block into control
     (run dscf or ridft, then mpshift)
     nics2vti.py vti                                      # reads nics_* and nicstensor_*
-    nics2vti.py vti --field 1 0 1 --angstrom -o bind.vti
+    nics2vti.py vti --field 1 0 1 --angstrom -o b_ind.vti
 
 "grid" writes the points (bohr; x runs fastest, then y, then z) to the file
 nics.grid as a $nics block, or into a control file (--control; the old file
@@ -20,7 +20,7 @@ of a well converged SCF ($scfconv 8 or tighter, tight $denconv).
 
 "vti" reads the coordinates of the points from nics_dft (nics_rhf, ...) and
 the full tensors from nicstensor_dft (...) in the directory --dir, and writes
-bind.vti (VTK ImageData; lengths in bohr like the files of GIMIC, or in
+b_ind.vti (VTK ImageData; lengths in bohr like the files of GIMIC, or in
 Angstrom with --angstrom) with the point arrays
 
     Bind_x, Bind_y, Bind_z   induced field (vector) for a unit external field
@@ -32,7 +32,7 @@ Angstrom with --angstrom) with the point arrays
 
 together with the molecule as mol-bohr.cml (mol.cml with --angstrom) when a
 coord file is there. Points that do not form a regular box are written as
-bind.vtp (points) instead.
+b_ind.vtp (points) instead.
 
 Conventions (Turbomole 8.0.1, checked with div B_ind = 0): the files hold
 minus the shielding tensor in ppm; in nicstensor_* the row is the component
@@ -254,7 +254,7 @@ def main_vti(a):
 
     out = a.output
     if regular:
-        out = out or 'bind.vti'
+        out = out or 'b_ind.vti'
         with open(out, 'w') as f:
             f.write('<?xml version="1.0"?>\n<VTKFile type="ImageData" version="0.1" byte_order="LittleEndian">\n')
             f.write('<ImageData WholeExtent="0 %d 0 %d 0 %d" Origin="%.8f %.8f %.8f" Spacing="%.8f %.8f %.8f">\n'
@@ -271,7 +271,7 @@ def main_vti(a):
         print('%d x %d x %d points, spacing %s %s' % (n[0], n[1], n[2], ' '.join(
             '%.4f' % (ax[k][1] * scale) for k in range(3) if n[k] > 1), 'Angstrom' if a.angstrom else 'bohr'))
     else:
-        out = out or 'bind.vtp'
+        out = out or 'b_ind.vtp'
         if out.endswith('.vti'):
             sys.exit('the points do not form a regular box: choose an output name ending in .vtp')
         npts = len(pts)
@@ -323,7 +323,7 @@ def main():
     v.add_argument('--field', nargs=3, type=float, metavar='B',
                    help='also write the induced field for an external field along this direction (array Bind)')
     v.add_argument('--angstrom', action='store_true', help='lengths in Angstrom instead of bohr')
-    v.add_argument('-o', '--output', help='output file [bind.vti, or bind.vtp for scattered points]')
+    v.add_argument('-o', '--output', help='output file [b_ind.vti, or b_ind.vtp for scattered points]')
     a = ap.parse_args()
     if a.command == 'grid':
         main_grid(a)

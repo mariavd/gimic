@@ -694,7 +694,7 @@ a well converged SCF calculation (``$scfconv 8`` or tighter and a tight
 in proportion to the number of points, so start with a coarse grid.
 
 ``vti`` reads the points from ``nics_dft`` (``nics_rhf``, ...) and the tensors
-from ``nicstensor_dft`` and writes ``bind.vti`` with the arrays
+from ``nicstensor_dft`` and writes ``b_ind.vti`` with the arrays
 
 ``Bind_x``, ``Bind_y``, ``Bind_z``
     The induced field (a vector) for a unit external field along x, y and
@@ -713,7 +713,7 @@ from ``nicstensor_dft`` and writes ``bind.vti`` with the arrays
 The lengths are in bohr, like the ``.vti`` files of GIMIC, so that the file
 can be laid over ``jvec.vti``; ``--angstrom`` writes Ångström. The molecule
 is written as ``mol-bohr.cml``. Points that do not form a regular box are
-written as ``bind.vtp`` (points). In ParaView, streamlines or glyphs of
+written as ``b_ind.vtp`` (points). In ParaView, streamlines or glyphs of
 ``Bind_z`` show the field lines of the induced field for a field along z.
 
 Conventions, checked for Turbomole 8.0.1 (closed-shell DFT) with the

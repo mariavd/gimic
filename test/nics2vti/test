@@ -55,9 +55,9 @@ if '6 x 6 x 6 = 216 points' not in out or len(block(os.path.join(a.work_dir, 'ni
 
 # the converter
 run('vti', '--field', '0', '0', '2')
-vti = open(os.path.join(a.work_dir, 'bind.vti')).read()
+vti = open(os.path.join(a.work_dir, 'b_ind.vti')).read()
 if 'WholeExtent="0 4 0 3 0 2"' not in vti or 'Spacing="1.50000000 1.50000000 2.50000000"' not in vti:
-    sys.exit('bind.vti: wrong grid')
+    sys.exit('b_ind.vti: wrong grid')
 arr = {}
 for m in re.finditer(r'<DataArray type="Float32" Name="(\w+)" NumberOfComponents="(\d)"[^>]*>(.*?)</DataArray>', vti, re.S):
     v = [float(x) for x in m.group(3).split()]
@@ -74,7 +74,7 @@ for l in open(os.path.join(here, 'nicstensor_dft')):
 diag = [[float(x) for x in l.split()[6:9]] + [float(l.split()[3])] for l in open(os.path.join(here, 'nics_dft'))
         if not l.startswith(('$', '#')) and l.split()]
 if len(tens) != 60 or any(len(arr[k]) != 60 for k in arr):
-    sys.exit('bind.vti: expected 60 points')
+    sys.exit('b_ind.vti: expected 60 points')
 worst = 0.0
 for p in range(60):
     for j, c in enumerate('xyz'):
@@ -86,7 +86,7 @@ for p in range(60):
         worst = max(worst, abs(arr['Bind'][p][i] - tens[p][i][2]))
     worst = max(worst, abs(arr['NICS'][p][0] - diag[p][3]))
 if worst > 2e-6:
-    sys.exit('bind.vti differs from nicstensor_dft / nics_dft by %.2e' % worst)
+    sys.exit('b_ind.vti differs from nicstensor_dft / nics_dft by %.2e' % worst)
 if not os.path.exists(os.path.join(a.work_dir, 'mol-bohr.cml')):
     sys.exit('mol-bohr.cml was not written')
 
@@ -97,7 +97,7 @@ open(os.path.join(a.work_dir, 'nics_dft'), 'w').writelines(keep)
 tl = open(os.path.join(a.work_dir, 'nicstensor_dft')).readlines()
 open(os.path.join(a.work_dir, 'nicstensor_dft'), 'w').writelines(tl[:35])
 out = run('vti', '--angstrom')
-if not os.path.exists(os.path.join(a.work_dir, 'bind.vtp')) or 'NumberOfPoints="7"' not in open(
-        os.path.join(a.work_dir, 'bind.vtp')).read():
-    sys.exit('nics2vti.py vti: scattered points were not written as bind.vtp\n' + out)
-print('nics2vti.py: grid reproduced, bind.vti equals the tensors within %.1e ppm' % worst)
+if not os.path.exists(os.path.join(a.work_dir, 'b_ind.vtp')) or 'NumberOfPoints="7"' not in open(
+        os.path.join(a.work_dir, 'b_ind.vtp')).read():
+    sys.exit('nics2vti.py vti: scattered points were not written as b_ind.vtp\n' + out)
+print('nics2vti.py: grid reproduced, b_ind.vti equals the tensors within %.1e ppm' % worst)
