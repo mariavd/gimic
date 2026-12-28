@@ -128,3 +128,15 @@ The 2% difference in the strength does not come from the VWN flavour of B3LYP
 (B3LYP and B3LYP5 give the same strength) or from spherical versus Cartesian
 functions; it is likely from settings of the Turbomole run that the test data
 do not record. Hartree-Fock/def2-TZVP gives 12.93 nA/T.
+
+## What `pyscf2gimic.py` refuses, and what it leaves behind
+
+`XDENS` is the linear response of a real, field-free reference. A finite-field
+calculation (an SCF object of `pyscf.london`, or complex orbitals from an SCF
+in an explicit field) is refused before any file is written; its file is
+`XDENS_FF`, written by `xdensff.py`.
+
+The replacements that pyscf-properties 0.1.0 needs in `pyscf.prop.nmr` are
+active only while the response is solved and are removed afterwards, so other
+properties computed in the same interpreter are not changed by an export.
+`check_reference.py` tests both points.
