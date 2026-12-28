@@ -257,6 +257,15 @@ add_test(
            --verbose
   )
 set_tests_properties(turbomole-finite-field PROPERTIES SKIP_RETURN_CODE 77)
+# tools/nics2vti.py: the induced magnetic field from mpshift NICS points
+add_test(
+  NAME
+    nics2vti
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/nics2vti/test
+           --source-dir=${PROJECT_SOURCE_DIR}
+           --work-dir=${PROJECT_BINARY_DIR}/test/nics2vti
+  )
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)
