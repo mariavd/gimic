@@ -336,57 +336,63 @@ Comparison with experiment
 --------------------------
 
 Seven small molecules, B3LYP/pcJ-2 at B3LYP/def2-TZVP geometries, coupling
-constants in Hz for :sup:`1`\ H, :sup:`13`\ C, :sup:`15`\ N, :sup:`17`\ O
-and :sup:`19`\ F. GIMIC uses :sup:`14`\ N by default; the N–H coupling was
-converted with the ratio of the g factors (``Properties.nuclear_g`` does
-the same). The spin-dipole and orbital parts are shown because they are what
-decides whether the contact term alone is enough:
+constants in Hz for :sup:`1`\ H, :sup:`13`\ C, :sup:`14`\ N, :sup:`17`\ O
+and :sup:`19`\ F, the default isotopes of GIMIC (``Properties.nuclear_g``
+sets others; for :sup:`15`\ N multiply the N–H coupling by −1.4028). The
+spin-dipole and orbital parts are shown because they are what decides
+whether the contact term alone is enough. "Experiment" is the measured
+coupling constant and "equilibrium" the same after subtraction of a
+calculated vibrational correction, which is what a calculation at the
+equilibrium geometry should be compared with:
 
-=========  ==============  ========  ========  =======  ========  ==========
-molecule   coupling        orbital   contact   SD       total     experiment
-=========  ==============  ========  ========  =======  ========  ==========
-HF         1J(FH)          206.58    199.71    −3.66    402.63    530
-H2O        1J(OH)          −12.91    −61.17    −0.52    −74.59    −78
-H2O        2J(HH)          2.34      −9.74     0.89     −6.52     −7.2
-NH3        1J(NH)          −3.31     −60.98    −0.26    −64.56    −61
-NH3        2J(HH)          1.07      −11.03    0.59     −9.37     −10.5
-CH4        1J(CH)          1.98      130.25    0.19     132.43    125.3
-CH4        2J(HH)          0.29      −13.78    0.36     −13.13    −12.6
+=========  ==============  ========  ========  =======  ========  ==========  ===========
+molecule   coupling        orbital   contact   SD       total     experiment  equilibrium
+=========  ==============  ========  ========  =======  ========  ==========  ===========
+HF         1J(FH)          206.58    199.71    −3.66    402.63    500         538
+H2O        1J(OH)          −12.91    −61.17    −0.52    −74.59    −80.6       −86.0
+H2O        2J(HH)          2.34      −9.74     0.89     −6.52     −7.3        −8.2
+NH3        1J(NH)          2.36      43.47     0.19     46.02     43.8        44.1
+NH3        2J(HH)          1.07      −11.03    0.59     −9.37     −9.6        −10.3
+CH4        1J(CH)          1.98      130.25    0.19     132.43    125.3       120.0
+CH4        2J(HH)          0.29      −13.78    0.36     −13.13    −12.8       −12.1
 C2H6       1J(CC)          0.13      32.99     1.21     34.33     34.6
 C2H6       1J(CH)          1.91      129.05    0.14     131.09    124.9
 C2H6       2J(CH)          0.05      −3.51     0.07     −3.38     −4.5
 C2H6       3J(HH) average  −0.03     8.93      0.05     8.95      8.0
-C2H4       1J(CC)          −10.11    80.29     4.08     74.26     67.6
-C2H4       1J(CH)          1.00      163.52    0.31     164.84    156.4
-C2H4       2J(CH)          −1.83     0.54      0.11     −1.18     −2.4
-C2H4       2J(HH)          0.38      2.25      0.39     3.02      2.5
-C2H4       3J(HH) cis      −0.33     13.92     −0.05    13.53     11.7
-C2H4       3J(HH) trans    −0.43     21.01     0.26     20.84     19.1
-C2H2       1J(CC)          8.33      183.26    12.64    204.22    171.5
-C2H2       1J(CH)          −0.57     270.69    0.54     270.66    248.7
-C2H2       2J(CH)          4.84      50.22     1.25     56.31     49.3
-C2H2       3J(HH)          1.27      8.90      0.65     10.82     9.6
-=========  ==============  ========  ========  =======  ========  ==========
+C2H4       1J(CC)          −10.11    80.29     4.08     74.26     67.6        66.7
+C2H4       1J(CH)          1.00      163.52    0.31     164.84    156.3       151.2
+C2H4       2J(CH)          −1.83     0.54      0.11     −1.18     −2.4        −1.2
+C2H4       2J(HH)          0.38      2.25      0.39     3.02      2.3         2.0
+C2H4       3J(HH) cis      −0.33     13.92     −0.05    13.53     11.7        10.5
+C2H4       3J(HH) trans    −0.43     21.01     0.26     20.84     19.0        16.7
+C2H2       1J(CC)          8.33      183.26    12.64    204.22    174.8       184.8
+C2H2       1J(CH)          −0.57     270.69    0.54     270.66    247.6       243.0
+C2H2       2J(CH)          4.84      50.22     1.25     56.31     50.1        53.1
+C2H2       3J(HH)          1.27      8.90      0.65     10.82     9.6         9.7
+=========  ==============  ========  ========  =======  ========  ==========  ===========
 
-The experimental values are those collected by Sychrovský, Gräfenstein and
-Cremer, *J. Chem. Phys.* **113**, 3530 (2000), mostly from Kowalewski,
-*Annu. Rep. NMR Spectrosc.* **12**, 81 (1982), and HF from Muenter and
-Klemperer, *J. Chem. Phys.* **52**, 6033 (1970); those of HF, H2O and NH3
-are given there as reduced couplings and were converted to Hz here. The
-average for ethane is over the two gauche and the one anti coupling.
+The experimental and the empirical equilibrium values are those of Table
+VIII of Ruden, Lutnæs, Helgaker and Ruud, *J. Chem. Phys.* **118**, 9572
+(2003), where the original measurements are cited and the vibrational
+corrections were calculated with B3LYP. Those of ethane are from the
+compilation of Sychrovský, Gräfenstein and Cremer, *J. Chem. Phys.*
+**113**, 3530 (2000); its H–H value is the average over the rotating methyl
+groups, compared here with the average of the two gauche and the one anti
+coupling, and no equilibrium values are given for it.
 
-For HF, H2O, NH3, CH4 and C2H2 every term agrees with Dalton 2020.1
-(B3LYP/pcJ-2, same geometries) within 0.002 Hz, so the differences from
-experiment are those of the method and not of the program:
+For all seven molecules every term agrees with Dalton 2020.1 (B3LYP/pcJ-2,
+same geometries) within 0.003 Hz, so the differences from experiment are
+those of the method and not of the program. The B3LYP equilibrium values
+of Ruden *et al.*, in another basis set and at other geometries, are also
+within 1.3 Hz of the totals above for all couplings but that of HF (416.6
+Hz there):
 
 - The calculation is for the molecule at rest at its equilibrium geometry,
-  the measurement for the vibrating molecule. The difference is several Hz
-  for one-bond couplings: for ethyne the measured values corrected to
-  equilibrium are 185.0, 242.7, 53.8 and 10.9 Hz (Jackowski, *Int. J. Mol.
-  Sci.* **4**, 135 (2003)) instead of 171.5 to 174.8, 248, 50 and 9.6 Hz.
-- B3LYP overestimates the contact term of C–H and C–C couplings and
-  underestimates the coupling in HF by a quarter, as is known for this
-  functional.
+  the measurement for the vibrating molecule. The difference is up to 10 Hz
+  for the one-bond couplings here and 38 Hz for HF.
+- B3LYP overestimates the contact term of C–H and C–C couplings (by 10 % for
+  the one-bond C–H couplings against the equilibrium values) and gives
+  three quarters of the coupling in HF, as is known for this functional.
 - The spin-dipole and orbital parts are small for couplings to hydrogen
   across single bonds, but not in general: 12.6 Hz of spin-dipole coupling
   between the carbons of ethyne, and half of the coupling in HF is orbital.
