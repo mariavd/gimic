@@ -150,6 +150,16 @@ Producers:
 
 - The producers `x2c-giao` and `4c` take LDA, GGA and global hybrid
   functionals; meta-GGA and range-separated ones are refused.
+- Closed shell means a time-reversal symmetric reference, not only zero spin
+  and an even number of electrons. A broken-symmetry determinant (opposite
+  spins on the two atoms of a stretched bond) has both, and the closed-shell
+  response equations do not hold for it. The exporter measures the time-odd
+  part of the reference density matrix relative to the whole (10⁻¹⁵ for a
+  closed shell, 0.7 for H2 at 4 bohr with opposite spins), refuses above
+  10⁻⁶ before the response is solved, and writes the value to the JSON file
+  as `time_reversal_defect`. Before 28 December 2026 such a reference was
+  refused only when the files were written, and a direct call of the
+  response functions returned meaningless matrices.
 - Version 1 is for closed shells; for molecules with unpaired electrons see
   "Version 2: open shells". `openshell` (which is for non-relativistic alpha
   and beta densities), `calc=edens`, `diamag=off` and `paramag=off` are

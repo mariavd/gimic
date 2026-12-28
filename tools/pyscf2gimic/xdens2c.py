@@ -73,6 +73,10 @@ FORMAT = 'GIMIC-XDENS2C'
 VERSION = 1
 DENSITY_TYPE = '2c_pauli'
 MAX_SYMMETRY_ERROR = 1e-6   # as in GIMIC
+# relative norm of the time-odd part of the reference density matrix: below
+# 1e-9 for converged closed shells, about 1 for broken-symmetry determinants
+# (as in xdens4c.py)
+MAX_TIME_REVERSAL_DEFECT = 1e-6
 MAX_FORMAT_ERROR = 1e-9
 MAX_RESIDUAL = 1e-8
 
@@ -97,6 +101,38 @@ def pauli_parts(d):
 
 # ---------------------------------------------------------------- x2c
 
+def time_reversal_defect(mf):
+    """||S^1/2 (D - T D T^-1) S^1/2|| / ||S^1/2 D S^1/2|| (Frobenius norms)
+    for the two-component density matrix D of the reference in the basis
+    (alpha, beta) x AO and the time-reversal operator T = -i sigma_y K. The
+    time-odd part of D is the imaginary part of its scalar Pauli part and
+    the real parts of its spin parts. Zero for a closed shell."""
+    dm = mf.make_rdm1()
+    part = pauli_parts(dm)
+    odd = 0.5 * from_pauli(np.array([1j * part[0].imag, part[1].real, part[2].real, part[3].real]))
+    s = np.kron(np.eye(2), mf.mol.intor('int1e_ovlp'))
+    num = np.einsum('ij,ji->', s @ odd, s @ dagger(odd)).real
+    den = np.einsum('ij,ji->', s @ dm, s @ dagger(dm)).real
+    return float(np.sqrt(max(num, 0.) / den))
+
+
+def check_closed_shell(mf):
+    """The response equations of this module are those of a closed shell,
+    which means a time-reversal symmetric reference and not only spin = 0
+    and an even number of electrons: a broken-symmetry determinant (opposite
+    spins on the two atoms of a stretched bond) has both. Returns the
+    defect."""
+    if not mf.converged:
+        raise RuntimeError('xdens2c: the SCF did not converge')
+    defect = time_reversal_defect(mf)
+    if not defect <= MAX_TIME_REVERSAL_DEFECT:      # written so that a NaN fails
+        raise RuntimeError('xdens2c: the reference is not time-reversal symmetric (relative time-odd part '
+                           'of the density matrix %.1e, limit %.0e): not a closed shell. Open-shell and '
+                           'broken-symmetry references go through xdens2c_open.py'
+                           % (defect, MAX_TIME_REVERSAL_DEFECT))
+    return defect
+
+
 def check_x2c(mf):
     from pyscf import scf
     if not isinstance(mf, scf.ghf.GHF) or hasattr(mf, 'xc'):
@@ -105,13 +141,13 @@ def check_x2c(mf):
         raise NotImplementedError('xdens2c: a GHF reference without the X2C core, use scf.GHF(mol).x2c1e()')
     if mf.mol.spin != 0 or mf.mol.nelectron % 2:
         raise NotImplementedError('xdens2c: closed-shell molecules only')
-    if not mf.converged:
-        raise RuntimeError('xdens2c: the SCF did not converge')
+    check_closed_shell(mf)
 
 
 def x2c_response(mf, gauge=(0, 0, 0), tol=1e-11):
     """D and dD/dB_x,y,z of the GHF reference for the perturbation
     1/2 B.(L + sigma), fixed core, basis (alpha, beta) x AO."""
+    defect = check_closed_shell(mf)
     from scipy.sparse.linalg import LinearOperator, gmres
     mol = mf.mol
     s = mol.intor('int1e_ovlp')
@@ -151,7 +187,7 @@ def x2c_response(mf, gauge=(0, 0, 0), tol=1e-11):
         dm1.append(density(unpack(x)))
     if not all(x <= MAX_RESIDUAL for x in res):
         raise RuntimeError('xdens2c: response equations not converged (%s)' % res)
-    return mf.make_rdm1(), np.array(dm1), {'response_relative_residual': res}
+    return mf.make_rdm1(), np.array(dm1), {'time_reversal_defect': defect, 'response_relative_residual': res}
 
 
 # ----------------------------------------------------------------- 4c
@@ -404,9 +440,10 @@ def _spin_free(h):
     return np.kron(np.eye(2), 0.5 * pauli_parts(h)[0])
 
 
-def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening='none'):
+def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening='none', dm0=None):
     """GHF or closed-shell GKS with that core, converged. The two-electron
-    interaction is the untransformed Coulomb interaction."""
+    interaction is the untransformed Coulomb interaction. dm0: starting
+    density matrix, (alpha, beta) x AO; by default a spin-free one."""
     from pyscf import dft, scf
     if mol.spin != 0 or mol.nelectron % 2:
         raise NotImplementedError('xdens2c: closed-shell molecules only')
@@ -423,7 +460,7 @@ def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening='none'):
     mf.x2c_giao_core1, mf.x2c_giao_spin_free, mf.x2c_giao_screening = core1, spin_free, screening
     mf.x2c_giao_decoupling = decoupling
     mf.conv_tol, mf.conv_tol_grad, mf.max_cycle = 1e-11, 1e-8, 200
-    mf.kernel(dm0=np.kron(np.eye(2), 0.5 * scf.RHF(mol).get_init_guess()))
+    mf.kernel(dm0=np.kron(np.eye(2), 0.5 * scf.RHF(mol).get_init_guess()) if dm0 is None else dm0)
     return mf
 
 
@@ -526,8 +563,7 @@ def x2c_giao_response(mf, tol=1e-10):
     from pyscf import lib, scf
     from pyscf.prop.nmr import dhf
     mol = mf.mol
-    if not mf.converged:
-        raise RuntimeError('xdens2c: the SCF did not converge')
+    defect = check_closed_shell(mf)
     nao = mol.nao
     d0 = mf.make_rdm1()
     p0 = pauli_parts(d0)
@@ -589,6 +625,7 @@ def x2c_giao_response(mf, tol=1e-10):
         raise RuntimeError('xdens2c: response equations not converged (%s)' % rel)
     s = np.kron(np.eye(2), mol.intor('int1e_ovlp'))
     return d0, d1, {
+        'time_reversal_defect': defect,
         'response_relative_residual': rel,
         'idempotency_error': [float(abs(x @ s @ d0 + d0 @ s @ x + d0 @ y @ d0 - x).max())
                               for x, y in zip(d1, s1)]}
@@ -602,8 +639,7 @@ def x2c_giao_response_spinors(mf, tol=1e-10):
     from pyscf.prop.nmr import dhf, dks
     from pyscf.scf import _vhf
     mol = mf.mol
-    if not mf.converged:
-        raise RuntimeError('xdens2c: the SCF did not converge')
+    defect = check_closed_shell(mf)
     n = mol.nao_2c()
     sph = np.vstack(mol.sph2spinor_coeff())
     d0 = mf.make_rdm1()
@@ -672,6 +708,7 @@ def x2c_giao_response_spinors(mf, tol=1e-10):
         raise RuntimeError('xdens2c: response equations not converged (%s)' % rel)
     s = np.kron(np.eye(2), mol.intor('int1e_ovlp'))
     return d0, d1, {
+        'time_reversal_defect': defect,
         'response_relative_residual': rel,
         'idempotency_error': [float(abs(x @ s @ d0 + d0 @ s @ x + d0 @ y @ d0 - x).max())
                               for x, y in zip(d1, s1)]}
