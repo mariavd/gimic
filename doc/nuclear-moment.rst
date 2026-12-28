@@ -397,6 +397,61 @@ Hz there):
   across single bonds, but not in general: 12.6 Hz of spin-dipole coupling
   between the carbons of ethyne, and half of the coupling in HF is orbital.
 
+Four-component couplings
+------------------------
+
+Experimental. In the four-component (Dirac) theory the magnetic moment of a
+nucleus enters through one operator, :math:`c\,\boldsymbol\alpha\cdot
+\mathbf{A}_K`, and the current that it induces carries everything: the
+magnetic field of that current at another nucleus is the whole coupling,
+orbital, Fermi-contact and spin-dipole terms together and with the
+relativistic effects on each. There is no separate spin density to add.
+
+``xdens4c.py`` writes the response (closed-shell Dirac-Hartree-Fock in
+PySCF; restricted magnetic balance unless ``--balance RKB``):
+
+::
+
+    $ xdens4c.py molecule.xyz outdir --basis unc-pcJ-2 --nuclei 1 2
+
+This gives ``MOL``, ``XDENS4C_NUC`` and ``xdens4c_nuc.json`` in ``outdir``.
+The JSON file holds the analytic couplings of PySCF for comparison. In
+that directory
+
+::
+
+    $ gimic-prepare --mode shielding --nucleus 1
+
+runs GIMIC with ``nucleus=1`` and ``xdens4c="../XDENS4C_NUC"`` and prints,
+for every other nucleus, the coupling tensor, its isotropic value and J in
+Hz under the heading "four-component (all terms)", with the contributions
+of the atoms and the files ``ssc_<L>_<K>.vtu`` as above. ``--mode 3d
+--nucleus K`` gives the current itself. The shielding by reciprocity is
+not printed for a four-component current.
+
+Water, Dirac-Hartree-Fock/6-31G: the isotropic reduced O–H coupling from
+GIMIC's integration is 51.389 × 10\ :sup:`19` T\ :sup:`2` J\ :sup:`-1`
+on the coarse grid of the test suite, and 51.388 analytically. With the
+speed of light scaled up by 20 the integral goes over into the sum of the
+four non-relativistic terms; the relativistic effect on this coupling is
+about −1 %.
+
+Three things to know:
+
+- The magnetic balance of the PySCF module is an approximation and not
+  exactly symmetric in the two nuclei: the coupling from the moment of O
+  and from the moment of H differ by 1e-4 relative for water.
+- The current of a point dipole is singular at both nuclei, more strongly
+  than in the non-relativistic case, because the contact interaction is
+  now part of it. Use a finer grid near the nuclei than for shieldings
+  (``--radial-precision``, ``--angular``) and check the convergence.
+- Hartree-Fock only so far, with its triplet instabilities (see above), and
+  the couplings have not yet been compared with another four-component
+  program.
+
+The file format and the checks are in
+``doc/four-component-density-format.md``, "Version 4".
+
 What to keep in mind
 --------------------
 

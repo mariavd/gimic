@@ -120,7 +120,10 @@ to three decimals.
 
 `xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`
 two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
-`doc/two-component-density-format.md`. `xdens4c_open.py` is the
+`doc/two-component-density-format.md`. `xdens4c.py --nuclei 1 2` writes the
+four-component response to the magnetic moments of those nuclei
+(`XDENS4C_NUC`, Dirac–Hartree–Fock), from which GIMIC with `nucleus=K`
+integrates the whole spin–spin coupling. `xdens4c_open.py` is the
 four-component exporter for molecules with unpaired electrons
 (Kramers-unrestricted Hartree–Fock, or Kohn–Sham with `--xc`; orbital and
 Curie part of the current,

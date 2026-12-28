@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""
+Four-component spin-spin couplings: the current induced by the magnetic
+moment of a nucleus from an XDENS4C_NUC file (experimental; nucleus=K with
+xdens4c, format version 4 of doc/four-component-density-format.md).
+
+Water, Dirac-Coulomb HF, point nuclei, at the geometry of test/rotational/
+h2o, whose grid (gimic-prepare --mode shielding --angular 50 194
+--radial-precision 1e-10) is used here too. Written by
+tools/pyscf2gimic/xdens4c.py from PySCF 2.15.1 with pyscf-properties
+(mariavd fork, 63e7ec8):
+
+    xdens4c.py h2o.xyz h2o --basis 6-31g --nuclei 1 2
+    xdens4c.py h2o.xyz h2o-rkb-sto3g --basis sto-3g --balance RKB --nuclei 2 3
+
+References, both in xdens4c_nuc.json:
+
+  * The current density tensor at points, which the exporter computed from
+    the four-component spinors with explicit Dirac matrices (no code
+    shared with GIMIC or with the matrices of the file), for the moment
+    along x, y and z, with and without screening; restricted magnetic
+    balance and restricted kinetic balance, and a nucleus that is not the
+    first one of its file.
+  * The reduced coupling tensors of pyscf.prop.ssc.dhf. The field of the
+    current at another nucleus is the whole coupling, so GIMIC's integral
+    differs from them only by the grid.
+
+and without a reference:
+
+  * The contributions of the atoms and of the signs add up, and J in Hz
+    is K times the nuclear g factors.
+  * Inputs and files that do not fit stop the run.
+  * gimic-prepare --nucleus takes XDENS4C_NUC when there is no XDENS_NUC:
+    --mode 3d writes the box, --mode shielding (where numgrid and SciPy
+    are installed) the couplings on a grid it makes itself.
+
+The magnetic balance of pyscf.prop.ssc.dhf is an approximation that is not
+symmetric in the two nuclei: K(H,O) from the moment of O and K(O,H) from
+the moment of H differ by 1e-4 relative, in PySCF and here alike.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TESTS = os.path.dirname(HERE)
+GRID = os.path.join(TESTS, 'rotational', 'h2o')
+GRID_FILES = ('coord.au', 'grid_w.grd', 'nelpts.info', 'gridfile.grd')
+CASES = {'h2o': ('RMB', (1, 2)), 'h2o-rkb-sto3g': ('RKB', (2, 3))}
+G = {1: -0.757516, 2: 5.585695, 3: 5.585695}           # 17O, 1H
+# J (Hz) per unit of K (10^19 T^2 J^-1) and of g_K g_L
+HZ = (0.5/1836.15267343)**2*6.579683920502e15/1.26726063e9
+TOL_POINT = 2e-8     # au; the vtu file has 10 significant digits
+TOL_K = 5e-3         # 10^19 T^2 J^-1 of about 50: the coarse grid of this test
+
+POINTS = """calc=cdens
+title="four-component current of a nuclear moment at points"
+basis="MOL"
+nucleus={nucleus}
+xdens4c="XDENS4C_NUC"
+magnet={magnet}
+Grid(file) {{
+    file=points.grd
+}}
+Advanced {{
+    vtu_format=ascii
+    screening={screening}
+}}
+"""
+
+COUPLING = """calc=cdens
+title="four-component spin-spin couplings"
+basis="MOL"
+nucleus={nucleus}
+xdens4c="XDENS4C_NUC"
+{more}magnet=[0.0, 0.0, 1.0]
+Grid(file) {{
+    file=gridfile.grd
+}}
+Advanced {{
+    screening=on
+    screening_thrs=1.d-8
+}}
+Essential {{
+    prop=on
+}}
+"""
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def setup(work, text, case='h2o', grid=False, source=None):
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    source = source or os.path.join(HERE, case)
+    shutil.copy(os.path.join(source, 'MOL'), work)
+    for name in ('XDENS4C_NUC', 'XDENS4C'):
+        if os.path.exists(os.path.join(source, name)):
+            shutil.copy(os.path.join(source, name), os.path.join(work, 'XDENS4C_NUC'))
+            break
+    if grid:
+        for name in GRID_FILES:
+            shutil.copy(os.path.join(GRID, name), work)
+    else:
+        with open(os.path.join(work, 'points.grd'), 'w') as f:
+            f.write('0.1 0.2 0.3\n')
+    with open(os.path.join(work, 'gimic.inp'), 'w') as f:
+        f.write(text)
+
+
+def gimic(binary_dir, work):
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with open(os.path.join(work, 'stdout'), 'w') as out, open(os.path.join(work, 'stderr'), 'w') as err:
+        rc = subprocess.call([os.path.join(binary_dir, 'gimic'), 'gimic.inp'], cwd=work, env=env,
+                             stdout=out, stderr=err)
+    text = ''
+    for name in ('stdout', 'stderr'):
+        with open(os.path.join(work, name), errors='replace') as f:
+            text += f.read()
+    return rc, text
+
+
+def vtu_vectors(path):
+    with open(path) as f:
+        s = f.read()
+    block = s.split('Name="vectors"')[1].split('>', 1)[1].split('</DataArray>')[0]
+    v = [float(x) for x in block.split()]
+    return [v[i:i + 3] for i in range(0, len(v), 3)]
+
+
+def reference(case):
+    with open(os.path.join(HERE, case, 'xdens4c_nuc.json')) as f:
+        return json.load(f)
+
+
+def check_points(args, case):
+    balance, nuclei = CASES[case]
+    info = reference(case)
+    if info['balance'] != balance or tuple(info['nuclei']) != nuclei:
+        fail('{0}: xdens4c_nuc.json is not for {1}, nuclei {2}'.format(case, balance, nuclei))
+    pts = info['reference']['points_bohr']
+    worst = 0.0
+    for i, k in enumerate(nuclei):
+        t = info['reference']['T'][i]
+        for screening in ('off', 'on'):
+            for b, axis in enumerate('xyz'):
+                work = os.path.join(args.work_dir, '{0}-points-{1}-{2}-screening-{3}'.format(case, k, axis, screening))
+                magnet = [0.0, 0.0, 0.0]
+                magnet[b] = 1.0
+                setup(work, POINTS.format(nucleus=k, magnet=magnet, screening=screening), case)
+                with open(os.path.join(work, 'points.grd'), 'w') as f:
+                    f.writelines('{0:.12f} {1:.12f} {2:.12f}\n'.format(*p) for p in pts)
+                # one dummy cell, so that jvec.vtu is written
+                with open(os.path.join(work, 'grid.1.ele'), 'w') as f:
+                    f.write('1 4 0\n1 1 2 3 4\n')
+                rc, text = gimic(args.binary_dir, work)
+                if rc != 0:
+                    fail('points, moment of {0} along {1}: gimic returned {2}\n{3}'.format(k, axis, rc, text[-2000:]))
+                if 'EXPERIMENTAL: four-component' not in text:
+                    fail('points: the note that xdens4c is experimental is missing')
+                if 'xdens4c: {0}, response to the magnetic moment of a nucleus'.format(balance) not in text:
+                    fail('{0}: the model is not reported'.format(case))
+                got = vtu_vectors(os.path.join(work, 'jvec.vtu'))
+                if len(got) != len(pts):
+                    fail('points: {0} vectors for {1} points'.format(len(got), len(pts)))
+                for p in range(len(pts)):
+                    for a in range(3):
+                        d = abs(got[p][a] - t[p][a][b])
+                        worst = max(worst, d)
+                        if not d <= TOL_POINT:      # a NaN fails
+                            fail('{0}: moment of {1} along {2}, point {3}, current {4}, screening={5}: GIMIC {6!r}, '
+                                 'four-component trace {7!r}'.format(case, k, axis, p + 1, 'xyz'[a], screening,
+                                                                     got[p][a], t[p][a][b]))
+    if args.verbose:
+        print('{0} ({1}): current at {2} points, moments of the nuclei {3}, with and without screening: within '
+              '{4:.1e} au'.format(case, balance, len(pts), ' and '.join(str(k) for k in nuclei), worst))
+
+
+def couplings(text):
+    out, cur = {}, None
+    for line in text.splitlines():
+        w = line.split()
+        t = line.strip()
+        if t.startswith('spin-spin coupling'):
+            cur = None
+            if 'four-component (all terms)' in t:
+                cur = out.setdefault(int(w[2]), {'K': [], 'atoms': []})
+        elif cur is None:
+            continue
+        elif t.startswith('K row'):
+            cur['K'].append([float(x) for x in w[3:]])
+        elif t.startswith('isotropic K'):
+            cur['iso'] = float(w[-1])
+        elif t.startswith('positive contribution'):
+            cur['positive'] = float(w[-1])
+        elif t.startswith('negative contribution'):
+            cur['negative'] = float(w[-1])
+        elif t.startswith('isotropic J (Hz)'):
+            cur['J'] = float(w[4])
+        elif len(w) == 5 and w[0] == 'atom' and line.startswith('atom'):
+            cur['atoms'].append([float(x) for x in w[2:]])
+        elif len(w) == 4 and w[0] == 'sum':
+            cur['sum'] = [float(x) for x in w[1:]]
+    return out
+
+
+def check_couplings(args):
+    info = reference('h2o')
+    ref = {(x['at'], x['moment_of']): x['K_1e19_T2_per_J'] for x in info['couplings']['pairs']}
+    worst = 0.0
+    for k in info['nuclei']:
+        work = os.path.join(args.work_dir, 'h2o-coupling-{0}'.format(k))
+        setup(work, COUPLING.format(nucleus=k, more=''), grid=True)
+        rc, text = gimic(args.binary_dir, work)
+        if rc != 0:
+            fail('couplings with nucleus {0}: gimic returned {1}\n{2}'.format(k, rc, text[-2000:]))
+        if 'shielding constant' in text or 'orbital part' in text or 'Fermi' in text:
+            fail('couplings with nucleus {0}: output of the non-relativistic route'.format(k))
+        got = couplings(text)
+        partners = [l for l in (1, 2, 3) if l != k]
+        if sorted(got) != partners:
+            fail('couplings with nucleus {0}: printed for {1}'.format(k, sorted(got)))
+        for l in partners:
+            c = got[l]
+            if len(c['K']) != 3 or len(c['atoms']) != 3 or 'sum' not in c or 'J' not in c:
+                fail('coupling {0}-{1}: the output is incomplete'.format(l, k))
+            for a in range(3):
+                for b in range(3):
+                    d = abs(c['K'][a][b] - ref[(l, k)][a][b])
+                    worst = max(worst, d)
+                    if not d <= TOL_K:      # a NaN fails
+                        fail('coupling {0}-{1}, element {2}{3}: GIMIC {4}, PySCF {5} (allowed {6})'
+                             .format(l, k, 'xyz'[a], 'xyz'[b], c['K'][a][b], ref[(l, k)][a][b], TOL_K))
+            iso = sum(c['K'][a][a] for a in range(3))/3
+            if abs(iso - c['iso']) > 2e-6:
+                fail('coupling {0}-{1}: the isotropic value is not the mean of the diagonal'.format(l, k))
+            if abs(c['positive'] + c['negative'] - c['iso']) > 2e-6 or abs(c['sum'][0] - c['iso']) > 2e-6:
+                fail('coupling {0}-{1}: the contributions do not add up'.format(l, k))
+            for col in range(3):
+                if abs(sum(row[col] for row in c['atoms']) - c['sum'][col]) > 4e-6:
+                    fail('coupling {0}-{1}: the atom contributions do not add up'.format(l, k))
+            if abs(c['J'] - c['iso']*G[l]*G[k]*HZ) > 2e-5:
+                fail('coupling {0}-{1}: J = {2} Hz, expected {3}'.format(l, k, c['J'], c['iso']*G[l]*G[k]*HZ))
+    if args.verbose:
+        print('h2o: coupling tensors by integration, moments of O and H: within {0:.1e} x 10^19 T^2/J of '
+              'pyscf.prop.ssc.dhf'.format(worst))
+
+
+def check_refusals(args):
+    with open(os.path.join(HERE, 'h2o-rkb-sto3g', 'XDENS4C_NUC')) as f:
+        good = f.read().splitlines()
+    field = os.path.join(TESTS, 'four-component', 'hof-rmb-origin-sto3g')
+
+    def point(k):
+        return POINTS.format(nucleus=k, magnet=[0.0, 0.0, 1.0], screening='off')
+
+    cases = [
+        # (name, input, case, source directory, replacement of the file, message)
+        ('other-nucleus', point(1), 'h2o-rkb-sto3g', None, None, 'has no response to the moment of nucleus 1'),
+        ('no-nucleus', point(1).replace('nucleus=1\n', ''), 'h2o-rkb-sto3g', None, None,
+         'it needs nucleus=K'),
+        ('field-file', point(1), None, field, None, 'is for a magnetic field'),
+        ('spin-file', COUPLING.format(nucleus=2, more='xdens_nuc_spin="XDENS_NUC_SPIN"\n'), 'h2o-rkb-sto3g', None,
+         None, 'xdens4c cannot be used with xdens_nuc_spin'),
+        ('openshell', point(2) + 'openshell=true\n', 'h2o-rkb-sto3g', None, None, 'closed-shell'),
+        ('part', point(2) + 'xdens4c_part=orbital\n', 'h2o-rkb-sto3g', None, None,
+         'xdens4c_part=orbital does not go with nucleus'),
+        ('balance', point(2), 'h2o-rkb-sto3g', None, good[:2] + ['2'] + good[3:], 'has no valid mu'),
+        ('count', point(2), 'h2o-rkb-sto3g', None, good[:3] + ['4'] + good[4:], 'has no valid mu'),
+        ('list', point(2), 'h2o-rkb-sto3g', None, good[:4] + ['2 7'] + good[5:], 'has no valid list of nuclei'),
+        ('short-list', point(2), 'h2o-rkb-sto3g', None, good[:4] + ['2 /'] + good[5:],
+         'has no valid list of nuclei'),
+        ('extra', point(2), 'h2o-rkb-sto3g', None, good + ['  0.10000000000000E+01'],
+         'has more data than the 24 matrices'),
+        ('nan', point(2), 'h2o-rkb-sto3g', None, good[:40] + ['NaN'] + good[41:],
+         'missing or non-finite numbers in matrix 1 of 24'),
+        ('truncated', point(2), 'h2o-rkb-sto3g', None, good[:-60], 'of 24'),
+    ]
+    for name, text, case, source, lines, message in cases:
+        work = os.path.join(args.work_dir, 'refuse-' + name)
+        setup(work, text, case or 'h2o', source=source)
+        if lines is not None:
+            with open(os.path.join(work, 'XDENS4C_NUC'), 'w') as f:
+                f.write('\n'.join(lines) + '\n')
+        rc, out = gimic(args.binary_dir, work)
+        if rc == 0 or message not in out:
+            fail('{0}: not refused with {1!r}\n{2}'.format(name, message, out[-1500:]))
+    if args.verbose:
+        print('unsupported inputs and bad files are refused')
+
+
+def check_prepare(args):
+    """gimic-prepare --nucleus with MOL, XDENS4C_NUC and xdens4c_nuc.json:
+    the box of --mode 3d and, where numgrid and SciPy are there, the
+    couplings of --mode shielding"""
+    work = os.path.join(args.work_dir, 'prepare')
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    shutil.copytree(os.path.join(HERE, 'h2o'), work)
+    env = dict(os.environ, PATH=args.binary_dir + os.pathsep + os.environ.get('PATH', ''),
+               OPENBLAS_NUM_THREADS='1', MPLBACKEND='Agg')
+
+    def run(*options):
+        cmd = [sys.executable, os.path.join(args.binary_dir, 'gimic-prepare')] + list(options) + ['--threads', '2', '--yes']
+        r = subprocess.run(cmd, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        if args.verbose:
+            print(r.stdout)
+        return r
+
+    r = run('--mode', '3d', '--nucleus', '2', '--field', '0', '0', '-1', '--margin', '3', '--spacing', '0.5')
+    d = os.path.join(work, '3D_nucleus2')
+    if r.returncode != 0 or not os.path.isfile(os.path.join(d, 'jvec.vti')):
+        fail('gimic-prepare --mode 3d --nucleus 2\n' + r.stdout[-2000:])
+    with open(os.path.join(d, 'gimic.inp')) as f:
+        inp = f.read()
+    if 'nucleus=2\n' not in inp or 'xdens4c="../XDENS4C_NUC"' not in inp or 'xdens=' in inp or 'GIAO' in inp:
+        fail('gimic-prepare --nucleus: the input is not the four-component one\n' + inp)
+    r = run('--mode', '3d', '--nucleus', '3')
+    if r.returncode == 0 or 'the nuclei 1 2 only' not in r.stdout:
+        fail('gimic-prepare --nucleus 3 must be refused: the file has the nuclei 1 and 2')
+    with open(os.path.join(work, 'MOL'), 'a') as f:
+        f.write('\n')
+    r = run('--mode', '3d', '--nucleus', '2')
+    if r.returncode == 0 or 'must come from one export' not in r.stdout:
+        fail('gimic-prepare must refuse a MOL that xdens4c_nuc.json was not written with')
+    shutil.copy(os.path.join(HERE, 'h2o', 'MOL'), work)
+
+    try:
+        import numgrid, scipy.spatial   # noqa: F401
+    except ImportError as e:
+        print('gimic-prepare --mode shielding --nucleus: SKIPPED ({0}); pip install numgrid scipy'.format(e))
+        return
+    r = run('--mode', 'shielding', '--nucleus', '1', '--nuclei', '2', '--angular', '50', '194',
+            '--radial-precision', '1e-10')
+    d = os.path.join(work, 'coupling_1')
+    if r.returncode != 0:
+        fail('gimic-prepare --mode shielding --nucleus 1\n' + r.stdout[-2000:])
+    for name in ('couplings.txt', 'settings.json', 'ssc_2_1.vtu', 'mol-bohr.cml'):
+        if not os.path.isfile(os.path.join(d, name)):
+            fail('gimic-prepare --mode shielding --nucleus 1: {0} is missing'.format(name))
+    with open(os.path.join(d, 'couplings.txt')) as f:
+        got = couplings(f.read())
+    ref = [x for x in reference('h2o')['couplings']['pairs'] if (x['at'], x['moment_of']) == (2, 1)][0]
+    if sorted(got) != [2] or abs(got[2]['iso'] - ref['K_iso_1e19_T2_per_J']) > TOL_K:
+        fail('gimic-prepare: coupling 2-1 is missing or wrong: {0}'.format(got))
+    if args.verbose:
+        print('gimic-prepare --nucleus with XDENS4C_NUC: --mode 3d and --mode shielding')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    args = ap.parse_args()
+
+    for case in CASES:
+        check_points(args, case)
+    check_couplings(args)
+    check_refusals(args)
+    check_prepare(args)
+    print('passed')
+
+
+if __name__ == '__main__':
+    main()

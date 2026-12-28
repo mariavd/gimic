@@ -200,6 +200,18 @@ add_test(
            --work-dir=${PROJECT_BINARY_DIR}/test/four-component
            --verbose
   )
+# four-component spin-spin couplings (nucleus with xdens4c, format version
+# 4, experimental): the current of a nuclear moment against the
+# four-component trace at points and the couplings of pyscf.prop.ssc.dhf
+add_test(
+  NAME
+    four-component-nucleus
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/four-component-nucleus/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/four-component-nucleus
+           --verbose
+  )
 # four-component current density of open shells (xdens4c, format version
 # 3, experimental): orbital and Curie parts against the four-component
 # trace at points and the analytic shieldings of PySCF

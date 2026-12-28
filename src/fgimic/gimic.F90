@@ -316,7 +316,11 @@ contains
     ! the electron density or open shells is refused or switched off.
     subroutine check_four_c()
         if (settings%is_uhf) call four_c_error('openshell=on')
-        if (settings%nucleus /= 0) call four_c_error('nucleus')
+        if (settings%nucleus /= 0 .and. &
+            keyword_is_set(input, 'xdens_nuc_spin')) then
+            ! the four-component current holds the spin terms already
+            call four_c_error('xdens_nuc_spin')
+        end if
         if (settings%calc(1:5) == 'edens') call four_c_error('calc=edens')
         if (settings%prop .and. &
             (settings%rotational_g .or. settings%spin_rotation)) then
@@ -371,7 +375,10 @@ contains
                     call msg_info(str_g)
             end select
         end if
-        if (xdens%london4c) then
+        if (xdens%nuc4c) then
+            call msg_info('xdens4c: ' // balance // ', response to the &
+                &magnetic moment of a nucleus')
+        else if (xdens%london4c) then
             call msg_info('xdens4c: ' // balance // ', London orbitals')
         else if (xdens%four_c_v2 .or. xdens%four_c_v3) then
             write(str_g, '(3a,3f12.6)') 'xdens4c: ', balance, &
@@ -688,7 +695,12 @@ contains
     end function
 
     subroutine read_run_dens()
-        if (settings%four_c) then
+        if (settings%four_c .and. settings%nucleus /= 0) then
+            ! the response to the moment of a nucleus, format version 4
+            call set_nucleus()
+            call read_dens4c(xdens, settings%xdens4c, settings%xdens4c_part, &
+                settings%temperature, settings%nucleus, settings%nucleus_pos)
+        else if (settings%four_c) then
             call read_dens4c(xdens, settings%xdens4c, settings%xdens4c_part, &
                 settings%temperature)
         else if (settings%two_c) then
@@ -868,7 +880,9 @@ contains
 
         call calc_jvectors(jf, mol, xdens)
         call jvector_plots(jf)
-        if (settings%prop .and. settings%nucleus /= 0) then
+        if (settings%prop .and. settings%nucleus /= 0 .and. &
+            .not.settings%four_c) then
+            ! the four-component current holds the spin terms already
             call nuclear_spin_property(jf, mol, xdens)
         end if
         if (settings%tropicity) call tropicity_plots(jf, mol, xdens)
