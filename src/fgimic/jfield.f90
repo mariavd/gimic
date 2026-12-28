@@ -2550,26 +2550,31 @@ contains
         write(*,*) "tensors: row = component at the other nucleus (of the"
         write(*,*) "field for the shielding), column = component of the moment"
 
-        ! shielding of nucleus K by reciprocity
-        sig = 0.d0
-        do i=1, npts
-            t = reshape(jtens(:,i), (/3,3/))
-            r = grd(i,:)
-            do a=1, 3
-                c = cross3(r, t(:,a))
-                sig(:,a) = sig(:,a) + wg(i)*c
+        ! shielding of nucleus K by reciprocity. Not with a four-component
+        ! current: the field would enter with kinetic balance and a common
+        ! gauge origin, which is not what the shielding runs use.
+        if (.not.settings%four_c) then
+            sig = 0.d0
+            do i=1, npts
+                t = reshape(jtens(:,i), (/3,3/))
+                r = grd(i,:)
+                do a=1, 3
+                    c = cross3(r, t(:,a))
+                    sig(:,a) = sig(:,a) + wg(i)*c
+                end do
             end do
-        end do
-        sig = 0.5d0*af2*1.d6*sig
-        write(*,*) ""
-        write(*,"(X,A,I0,A)") "shielding of nucleus ", k, " (ppm), common &
-            &gauge origin at the coordinate origin"
-        do a=1, 3
-            write(*,"(X,A10,I1,3F16.6)") "sigma row ", a, sig(a,:)
-        end do
-        write(*,"(X,A36,F16.6)") "shielding constant (reciprocity) = ", &
-            (sig(1,1) + sig(2,2) + sig(3,3))/3.d0
-        write(*,*) "****************************************************"
+            sig = 0.5d0*af2*1.d6*sig
+            write(*,*) ""
+            write(*,"(X,A,I0,A)") "shielding of nucleus ", k, " (ppm), common &
+                &gauge origin at the coordinate origin"
+            do a=1, 3
+                write(*,"(X,A10,I1,3F16.6)") "sigma row ", a, sig(a,:)
+            end do
+            write(*,"(X,A36,F16.6)") "shielding constant (reciprocity) = ", &
+                (sig(1,1) + sig(2,2) + sig(3,3))/3.d0
+            write(*,*) "****************************************************"
+
+        end if
 
         ! coupling with the other nuclei
         allocate(vdata(npts,4), acont(natoms,3))
@@ -2619,9 +2624,15 @@ contains
             jfac = gk*gl*(0.5d0/PROTON_MASS_AU)**2*HARTREE_KHZ*1.d3/fac_au2si
 
             write(*,*) ""
-            write(*,"(X,A,I0,3A,I0,3A)") "spin-spin coupling ", l, " (", &
-                trim(this%symbols(l)), ") - ", k, " (", &
-                trim(this%symbols(k)), "), orbital part (DSO + PSO)"
+            if (settings%four_c) then
+                write(*,"(X,A,I0,3A,I0,3A)") "spin-spin coupling ", l, " (", &
+                    trim(this%symbols(l)), ") - ", k, " (", &
+                    trim(this%symbols(k)), "), four-component (all terms)"
+            else
+                write(*,"(X,A,I0,3A,I0,3A)") "spin-spin coupling ", l, &
+                    " (", trim(this%symbols(l)), ") - ", k, " (", &
+                    trim(this%symbols(k)), "), orbital part (DSO + PSO)"
+            end if
             write(*,*) "reduced coupling tensor K in 10^19 T^2 J^-1"
             do a=1, 3
                 write(*,"(X,A6,I1,3F16.6)") "K row ", a, s(a,:)

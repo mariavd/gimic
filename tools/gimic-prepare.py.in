@@ -156,15 +156,77 @@ def write_xyz(atoms, fname='coord.xyz'):
             f.write('%s %14.8f %14.8f %14.8f\n' % (sym, x * BOHR, y * BOHR, z * BOHR))
 
 
+# set by nucleus_setting when the response to the nuclear moment is the
+# four-component one of XDENS4C_NUC
+NUC_4C = {}
+
+
+def four_c_nucleus_wanted(args, rec):
+    """--nucleus with four-component densities: --four-component, or
+    XDENS4C_NUC without XDENS_NUC"""
+    if args.nucleus is None and not (rec and rec.get('nucleus')):
+        return False
+    if getattr(args, 'four_component', False) or bool(rec and rec.get('nucleus_four_component')):
+        return True
+    return os.path.isfile('XDENS4C_NUC') and not os.path.exists('XDENS_NUC')
+
+
+def four_c_nucleus(k):
+    """The checks of GIMIC's reader for XDENS4C_NUC (xdens4c.py --nuclei,
+    format version 4) and, with the exporter's xdens4c_nuc.json, that MOL
+    and XDENS4C_NUC come from one export. Returns the balance."""
+    if not os.path.isfile('XDENS4C_NUC'):
+        sys.exit('--nucleus with four-component densities needs XDENS4C_NUC (tools/pyscf2gimic/xdens4c.py --nuclei)')
+    with open('XDENS4C_NUC') as f:
+        head, size, mu, nnuc, have = [f.readline().split() for _ in range(5)]
+    try:
+        ok = head == ['GIMIC-XDENS4C', '4'] and len(size) == 1 and int(size[0]) > 0 and mu in (['0'], ['1']) \
+            and len(nnuc) == 1 and int(nnuc[0]) == len(have)
+        have = [int(x) for x in have]
+    except ValueError:
+        ok = False
+    if not ok:
+        sys.exit('XDENS4C_NUC does not start with "GIMIC-XDENS4C 4", the number of basis functions, the switch of '
+                 'the magnetic balance, the number of nuclei and their atom numbers')
+    if k not in have:
+        sys.exit('--nucleus %d: XDENS4C_NUC has the response to the moments of the nuclei %s only'
+                 % (k, ' '.join(str(i) for i in have)))
+    balance = 'RMB' if mu == ['1'] else 'RKB'
+    if not os.path.isfile('xdens4c_nuc.json'):
+        print('XDENS4C_NUC: no xdens4c_nuc.json here, so it is not verified that MOL and XDENS4C_NUC belong together')
+        return balance
+    try:
+        with open('xdens4c_nuc.json') as f:
+            info = json.load(f)
+        found = (info['version'], int(info['nbas_cart']), info['balance'], list(info['nuclei']))
+        files = info['files']
+    except (ValueError, KeyError, TypeError) as e:
+        sys.exit('xdens4c_nuc.json cannot be read: %r' % e)
+    if found != (4, int(size[0]), balance, have):
+        sys.exit('xdens4c_nuc.json describes another calculation than XDENS4C_NUC (version, basis size, balance or '
+                 'nuclei)')
+    for name in ('MOL', 'XDENS4C_NUC'):
+        with open(name, 'rb') as f:
+            if hashlib.sha256(f.read()).hexdigest() != files.get(name, {}).get('sha256'):
+                sys.exit('%s is not the file that xdens4c_nuc.json was written with: MOL, XDENS4C_NUC and '
+                         'xdens4c_nuc.json must come from one export' % name)
+    return balance
+
+
 def nucleus_setting(args, rec, natoms):
     """--nucleus K: the current induced by the magnetic moment of nucleus K
     instead of by a uniform field, from the densities in XDENS_NUC
-    (pyscf2gimic.py --nuclei). None without the option."""
+    (pyscf2gimic.py --nuclei) or, four-component, in XDENS4C_NUC
+    (xdens4c.py --nuclei). None without the option."""
+    NUC_4C.clear()
     k = args.nucleus if args.nucleus is not None else (rec and rec.get('nucleus'))
     if not k:
         return None
     if not 1 <= k <= natoms:
         sys.exit('--nucleus: atom numbers between 1 and %d' % natoms)
+    if four_c_nucleus_wanted(args, rec):
+        NUC_4C.update(nucleus_four_component=True, balance=four_c_nucleus(k))
+        return k
     if not os.path.exists('XDENS_NUC'):
         sys.exit('--nucleus needs XDENS_NUC, the densities induced by nuclear magnetic moments '
                  '(pyscf2gimic.py --nuclei)')
@@ -201,6 +263,10 @@ def nucleus_setting(args, rec, natoms):
 
 def nucleus_input(text, k):
     """the input with the keywords for the moment of nucleus k"""
+    if NUC_4C:
+        text = text.replace('xdens="../XDENS"\n', 'nucleus=%d\nxdens4c="../XDENS4C_NUC"   # experimental, '
+                            'four-component\n' % k, 1)
+        return text.replace('    GIAO=on\n', '', 1)
     spin = 'xdens_nuc_spin="../XDENS_NUC_SPIN"\n' if os.path.exists('XDENS_NUC_SPIN') else ''
     return text.replace('xdens="../XDENS"\n', 'xdens="../XDENS"\nnucleus=%d\nxdens_nuc="../XDENS_NUC"\n%s' % (k, spin), 1)
 
@@ -218,6 +284,11 @@ def four_c_setting(args, rec, quiet=False):
     True for either."""
     FOUR_C_OPEN.clear()
     TWO_C.clear()
+    if four_c_nucleus_wanted(args, rec):
+        # the response to a nuclear moment (XDENS4C_NUC): nucleus_setting
+        if getattr(args, 'two_component', False):
+            sys.exit('--nucleus does not go with two-component densities (XDENS_2C)')
+        return False
     wanted = args.four_component or bool(rec and rec.get('four_component') and not rec.get('two_component'))
     wanted2 = getattr(args, 'two_component', False) or bool(rec and rec.get('two_component'))
     if args.four_component and getattr(args, 'two_component', False):
@@ -1411,10 +1482,13 @@ def main_3d(args, ask, atoms, rec):
     if p['tropicity'] and p['openshell']:
         sys.exit('--tropicity is not available for open-shell molecules')
     p['nucleus'] = nucleus_setting(args, rec, natoms)
+    p['nucleus_four_component'] = bool(NUC_4C)
     p['four_component'] = four_c_setting(args, rec)
     if p['nucleus']:
         if p['openshell']:
             sys.exit('--nucleus is not available for open-shell molecules')
+        if NUC_4C:
+            print('Four-component response to the nuclear moment from XDENS4C_NUC (experimental): %s' % NUC_4C['balance'])
         print('Current induced by the magnetic moment of nucleus %d (%s): the "field" is the direction of the moment'
               % (p['nucleus'], atoms[p['nucleus'] - 1][0]))
 
@@ -2434,9 +2508,17 @@ def main_shielding(args, ask, rec):
                            ('--no-shielding', args.no_shielding), ('--no-magnetizability', args.no_magnetizability)):
             if given:
                 sys.exit('%s does not go with --nucleus' % opt)
-        print('Current induced by the magnetic moment of nucleus %d (%s): orbital part of its spin-spin couplings'
-              % (p['nucleus'], batoms[p['nucleus'] - 1]['element']))
-        if os.path.exists('XDENS_NUC_SPIN'):
+        p['nucleus_four_component'] = bool(NUC_4C)
+        if NUC_4C:
+            print('Current induced by the magnetic moment of nucleus %d (%s), four-component (experimental, %s, from '
+                  'XDENS4C_NUC):\nits field at the other nuclei is the whole spin-spin coupling'
+                  % (p['nucleus'], batoms[p['nucleus'] - 1]['element'], NUC_4C['balance']))
+        else:
+            print('Current induced by the magnetic moment of nucleus %d (%s): orbital part of its spin-spin couplings'
+                  % (p['nucleus'], batoms[p['nucleus'] - 1]['element']))
+        if NUC_4C:
+            pass
+        elif os.path.exists('XDENS_NUC_SPIN'):
             try:
                 with open('XDENS_NUC_SPIN') as f:
                     nresp = int([f.readline() for _ in range(3)][2].split()[0])
@@ -2688,8 +2770,9 @@ def main_shielding(args, ask, rec):
             return
         table = read_couplings(os.path.join(dirname, 'gimic.out'))
         partners = [k for k in chosen if k != p['nucleus']]
-        if sum(1 for l in table if l.startswith('spin-spin coupling') and 'orbital part' in l) != len(partners) or \
-                not any(l.startswith('shielding constant') for l in table):
+        part = 'four-component' if p.get('nucleus_four_component') else 'orbital part'
+        if sum(1 for l in table if l.startswith('spin-spin coupling') and part in l) != len(partners) or \
+                not (p.get('nucleus_four_component') or any(l.startswith('shielding constant') for l in table)):
             with open(os.path.join(dirname, 'gimic.out')) as f:
                 sys.stdout.write(''.join(f.readlines()[-15:]))
             sys.exit('GIMIC did not print the couplings: see %s/gimic.out' % dirname)
@@ -2857,7 +2940,9 @@ def parse_args():
                     help='3d, shielding: the current induced by the magnetic moment of nucleus K instead of by a field '
                          '(needs XDENS_NUC from pyscf2gimic.py --nuclei); with --mode shielding the integrals are the '
                          'orbital part (DSO + PSO) of the spin-spin couplings of K with the --nuclei, and with '
-                         'XDENS_NUC_SPIN (pyscf2gimic.py --coupling full) also the Fermi-contact and spin-dipole parts')
+                         'XDENS_NUC_SPIN (pyscf2gimic.py --coupling full) also the Fermi-contact and spin-dipole parts. '
+                         'With XDENS4C_NUC (xdens4c.py --nuclei) and no XDENS_NUC, or with --four-component: the '
+                         'four-component response, whose integrals are the whole couplings (experimental)')
     ap.add_argument('--rho-min', type=str, metavar='X',
                     help='lorentz: no critical points where the electron density is below this [0.001 a.u.]')
     ap.add_argument('--lorentz', action='store_true',

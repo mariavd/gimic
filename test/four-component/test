@@ -223,7 +223,6 @@ def check_refusals(args):
         ('giao', 'GIAO=on\n', '', 'GIAO=on'),
         ('spherical', 'spherical=on\n', '', 'spherical=on'),
         ('openshell', '', 'openshell=true\n', 'openshell=on'),
-        ('nucleus', '', 'nucleus=1\n', 'nucleus'),
     ]
     for name, extra, more, what in cases:
         work = os.path.join(args.work_dir, 'refuse-' + name)
@@ -238,7 +237,7 @@ def check_refusals(args):
     # a file that is not XDENS4C, and one for another basis
     for name, content, message in (
             ('header', 'GIMIC-XDENS 1\n32\n', 'does not start with GIMIC-XDENS4C'),
-            ('version', 'GIMIC-XDENS4C 4\n32\n', 'format version 4'),
+            ('version', 'GIMIC-XDENS4C 5\n32\n', 'format version 5'),
             ('model', 'GIMIC-XDENS4C 2\n32\n1 2\n0 0 0\n', 'has no valid lambda, mu'),
             ('length', 'GIMIC-XDENS4C 2\n32\n1 1\n0 0 0\n0.0\n', 'in matrix 1 of 16'),
             ('size', 'GIMIC-XDENS4C 1\n31\n', 'the file is for 31 basis functions')):

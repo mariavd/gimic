@@ -77,8 +77,12 @@ xdens4c=XDENS4C
     ``doc/four-component-density-format.md``. ``GIAO=on`` and
     ``spherical=on`` are errors (London orbitals are used when the file is
     for them), and
-    ``openshell``, ``nucleus``, ``calc=edens`` and the rotational
-    properties are refused. Default: empty, not used.
+    ``openshell``, ``calc=edens`` and the rotational
+    properties are refused. With ``nucleus=K`` the file must hold the
+    four-component response to nuclear magnetic moments (``XDENS4C_NUC``,
+    written by ``xdens4c.py --nuclei``): the field of the induced current
+    at the other nuclei is then the whole spin-spin coupling, see
+    :doc:`nuclear-moment`. Default: empty, not used.
 
 xdens4c\_part=total
     For ``XDENS4C`` files of open-shell molecules (format version 3, written

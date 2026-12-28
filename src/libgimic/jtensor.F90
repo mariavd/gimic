@@ -955,7 +955,8 @@ contains
                 end do
             end do
         end do
-        if (this%xdens%four_c_v2) then
+        if (this%xdens%four_c_v2 .or. &
+            (this%xdens%nuc4c .and. this%xdens%rmb4c)) then
             call add_4c_v2(this, n, r, this%xdens%s4c0, UNIT3, ct)
         else if (this%xdens%four_c_v3 .and. &
             .not.this%xdens%curie_only4c) then
@@ -979,6 +980,10 @@ contains
 ! where rho_k = r - R_k with London orbitals and r - G without. N adds w_a
 ! to T_ab and S^n subtracts eps_amn w_m.
 !
+! For the moment of a nucleus at R_K (format version 4) the vector
+! potential 1/2 e_b x rho_k of the field becomes e_b x r_K / r_K^3 with
+! r_K = r - R_K, the same for all basis functions, and lambda = 0.
+!
 ! s0(:,:,1:4) holds N, S^x, S^y, S^z. The terms for the field direction c
 ! enter column b of the tensor with the weight wt(b,c): the unit matrix for
 ! closed shells, one determinant's share for open shells (format version 3).
@@ -992,8 +997,8 @@ contains
         real(DP), dimension(:,:), intent(inout) :: ct
 
         integer(I4) :: b, q, m, k, ip, nv
-        logical :: screened, london, rmb
-        real(DP) :: yf
+        logical :: screened, london, rmb, nuc
+        real(DP) :: yf, rk2
         real(DP), dimension(3) :: rr, v, wb
         ! w(m,b) at each point; f(k,b) = (r x R_k)_b
         real(DP), dimension(3,3,JT_BLOCK) :: w
@@ -1004,6 +1009,7 @@ contains
         screened = (this%na < this%nv)
         london=this%xdens%london4c
         rmb=this%xdens%rmb4c
+        nuc=this%xdens%nuc4c
         if (.not.london .and. .not.rmb) return
 
         if (london) then
@@ -1059,6 +1065,11 @@ contains
                     ! v = sum_k y_k phi_k rho_k
                     v=D0
                     rr=r(:,ip)-this%xdens%gauge4c
+                    if (nuc) then
+                        ! 2 r_K / r_K^3; the factor 1/2 follows below
+                        rk2=max(sum(rr**2), tiny(D1))
+                        rr=D2*rr/(rk2*sqrt(rk2))
+                    end if
                     do k=1,nv
                         yf=this%pdbfm(k,ip)*this%bfm(k,ip)
                         if (london) rr=r(:,ip)-this%centre(:,this%act(k))

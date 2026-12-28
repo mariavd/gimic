@@ -28,6 +28,9 @@ module dens_class
         ! (lambda=1) and restricted magnetic balance (mu=1). The common
         ! gauge origin is used without London orbitals only
         logical :: four_c_v2=.false.
+        ! format version 4: the response to a nuclear magnetic moment at
+        ! gauge4c
+        logical :: nuc4c=.false.
         logical :: london4c=.false., rmb4c=.false.
         real(DP), dimension(3) :: gauge4c=D0
         real(DP), dimension(:,:,:), pointer :: s4c0 => null()
@@ -341,11 +344,27 @@ contains
     ! for part='total', and one of the two terms for 'orbital' and 'curie'.
     ! temperature is in K. Versions 1 and 2 are closed shells and accept
     ! part='total' only.
-    subroutine read_dens4c(this, fname, part, temperature)
+    !
+    ! Version 4 holds the response to nuclear magnetic moments instead of
+    ! a uniform field (closed shells): after the number of basis functions
+    ! come mu (magnetic balance; 0 or 1), the number of nuclei and their
+    ! atom numbers; then N, S^x, S^y, S^z if mu = 1, and for each nucleus
+    ! the twelve matrices A^b, B^{b,x}, B^{b,y}, B^{b,z} for the moment
+    ! along b = x, y, z. The matrices of nucleus (an atom number, at
+    ! nucleus_pos in bohr) are kept. The other versions are for a field
+    ! and are refused with a nucleus.
+    subroutine read_dens4c(this, fname, part, temperature, nucleus, &
+            nucleus_pos)
         type(dens_t), intent(inout) :: this
         character(*), intent(in) :: fname
         character(*), intent(in), optional :: part
         real(DP), intent(in), optional :: temperature
+        integer(I4), intent(in), optional :: nucleus
+        real(DP), dimension(3), intent(in), optional :: nucleus_pos
+
+        integer(I4) :: knuc, nnuc, inuc, mine
+        integer(I4), dimension(:), allocatable :: nuclei
+        real(DP), dimension(:,:), allocatable :: skip
 
         real(DP), parameter :: KBOLTZ_AU = 3.166811563d-6
         character(64) :: tag
@@ -373,10 +392,25 @@ contains
                 &with GIMIC-XDENS4C')
             stop 1
         end if
-        if (version < 1 .or. version > 3) then
+        if (version < 1 .or. version > 4) then
             write(str_g, '(a,i0,a)') 'xdens4c: format version ', version, &
-                ' is not supported (only 1, 2 and 3)'
+                ' is not supported (only 1 to 4)'
             call msg_error(str_g)
+            stop 1
+        end if
+        knuc=0
+        if (present(nucleus)) knuc=nucleus
+        if (version == 4 .and. (knuc == 0 .or. &
+            .not.present(nucleus_pos))) then
+            call msg_error('xdens4c: ' // trim(fname) // ' holds the &
+                &response to nuclear magnetic moments (format version 4): &
+                &it needs nucleus=K')
+            stop 1
+        end if
+        if (version /= 4 .and. knuc /= 0) then
+            call msg_error('xdens4c: nucleus needs the response to nuclear &
+                &magnetic moments (format version 4); ' // trim(fname) // &
+                ' is for a magnetic field')
             stop 1
         end if
         read(XDFD, *, iostat=ios) n
@@ -394,6 +428,11 @@ contains
                 &not ' // trim(what))
             stop 1
         end if
+        if (version == 4 .and. what /= 'total') then
+            call msg_error('xdens4c_part=' // trim(what) // ' does not go &
+                &with nucleus')
+            stop 1
+        end if
         if (version /= 3 .and. what /= 'total') then
             call msg_error('xdens4c_part=' // trim(what) // ' needs an &
                 &open-shell file (format version 3); ' // trim(fname) // &
@@ -402,11 +441,12 @@ contains
         end if
         this%four_c_v2=(version == 2)
         this%four_c_v3=(version == 3)
+        this%nuc4c=(version == 4)
         this%curie_only4c=(version == 3 .and. what == 'curie')
         this%london4c=.false.
         this%rmb4c=.false.
         this%gauge4c=D0
-        if (version >= 2) then
+        if (version == 2 .or. version == 3) then
             lambda=-1
             mu=-1
             this%gauge4c=huge(D1)
@@ -423,6 +463,42 @@ contains
             end if
             this%london4c=(lambda == 1)
             this%rmb4c=(mu == 1)
+        end if
+        nnuc=1
+        mine=1
+        if (this%nuc4c) then
+            mu=-1
+            nnuc=-1
+            read(XDFD, *, iostat=ios) mu
+            if (ios == 0) read(XDFD, *, iostat=ios) nnuc
+            if (ios /= 0 .or. mu < 0 .or. mu > 1 .or. nnuc < 1 .or. &
+                nnuc > get_natoms(this%mol)) then
+                call msg_error('xdens4c: the header of ' // trim(fname) // &
+                    ' has no valid mu (0 or 1) and number of nuclei')
+                stop 1
+            end if
+            allocate(nuclei(nnuc))
+            nuclei=-1
+            read(XDFD, *, iostat=ios) nuclei
+            if (ios /= 0 .or. any(nuclei < 1) .or. &
+                any(nuclei > get_natoms(this%mol))) then
+                call msg_error('xdens4c: the header of ' // trim(fname) // &
+                    ' has no valid list of nuclei')
+                stop 1
+            end if
+            mine=0
+            do inuc=1,nnuc
+                if (nuclei(inuc) == knuc) mine=inuc
+            end do
+            if (mine == 0) then
+                write(str_g, '(a,i0)') 'xdens4c: ' // trim(fname) // &
+                    ' has no response to the moment of nucleus ', knuc
+                call msg_error(str_g)
+                stop 1
+            end if
+            deallocate(nuclei)
+            this%rmb4c=(mu == 1)
+            this%gauge4c=nucleus_pos
         end if
         if (this%four_c_v3) then
             this%spin4c=huge(D1)
@@ -470,8 +546,12 @@ contains
         allocate(this%s4c(n,n,0:3,3))
         nmat=12
         imat=0
-        if (this%four_c_v2) then
-            nmat=16
+        if (this%nuc4c) then
+            nmat=12*nnuc
+            if (this%rmb4c) nmat=nmat+4
+        end if
+        if (this%four_c_v2 .or. (this%nuc4c .and. this%rmb4c)) then
+            if (this%four_c_v2) nmat=16
             allocate(this%s4c0(n,n,0:3))
             do q=0,3
                 call read_matrix(this%s4c0(:,:,q))
@@ -486,11 +566,24 @@ contains
                 end do
             end do
         end if
+        if (mine > 1) then
+            allocate(skip(n,n))
+            do i=1,12*(mine-1)
+                call read_matrix(skip)
+            end do
+        end if
         do b=1,3
             do q=0,3
                 call read_matrix(this%s4c(:,:,q,b))
             end do
         end do
+        if (mine < nnuc) then
+            if (.not.allocated(skip)) allocate(skip(n,n))
+            do i=1,12*(nnuc-mine)
+                call read_matrix(skip)
+            end do
+        end if
+        if (allocated(skip)) deallocate(skip)
         if (this%four_c_v3) then
             allocate(zf(n,n,0:3,3))
             do u=1,3
@@ -531,7 +624,9 @@ contains
             call msg_info('Reordering densities [TURBOMOLE]')
             call turbo_reorder(order)
             do q=0,3
-                if (this%four_c_v2) call reorder_matrix(order, this%s4c0(:,:,q))
+                if (associated(this%s4c0)) then
+                    call reorder_matrix(order, this%s4c0(:,:,q))
+                end if
                 do b=1,3
                     if (this%four_c_v3) then
                         call reorder_matrix(order, this%s4c0r(:,:,q,b))

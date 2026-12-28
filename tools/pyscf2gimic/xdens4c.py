@@ -42,6 +42,12 @@ Command line:
                                     (spin density of the kernel, default
                                      betasigma as in PySCF's ground state;
                                      sigma as in DIRAC and ReSpect)
+               [--nuclei K L ...]   (the response to the magnetic moments of
+                                     these nuclei instead of to a field:
+                                     MOL, XDENS4C_NUC and xdens4c_nuc.json
+                                     for the spin-spin couplings, format
+                                     version 4, read with nucleus=K;
+                                     Hartree-Fock only)
 
 From Python, after mf = scf.dhf.DHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-7):
     import xdens4c
@@ -49,6 +55,7 @@ From Python, after mf = scf.dhf.DHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-7)
     xdens4c.export(mf, 'outdir', gauge=(0, 0, 0), balance='RKB')  # version 1
 mf can also be a dft.dks.DKS object (not the Kramers-restricted or
 collinear-only variants that pyscf.prop.nmr.dks refuses).
+    xdens4c.export_nuclear(mf, 'outdir', [1, 2])                  # version 4
 """
 import argparse
 import hashlib
@@ -253,7 +260,7 @@ def unperturbed_matrices(mol, dm0):
     return np.concatenate([n.real[None], s.imag]), float(max(abs(n.imag).max(), abs(s.real).max()))
 
 
-def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB'):
+def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB', nucleus=None):
     """T_ab = c Tr4[alpha_a rho^(b)] at the points xyz (bohr), from the
     four-component spinors with explicit Dirac matrices: shares no code with
     the scalar-spin matrices.
@@ -261,7 +268,12 @@ def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB'):
         rho^(b) = Phi D^(b) Phi^+ + Phi^(b) D0 Phi^+ + Phi D0 Phi^(b)+
 
     gauge None: London orbitals. RKB with a common origin has a
-    field-independent basis and needs no dm0."""
+    field-independent basis and needs no dm0.
+
+    nucleus: position (bohr) of a nucleus whose magnetic moment is the
+    perturbation instead of a field; dm1 is then the response to the moment
+    and the vector potential of the magnetic balance is e_b x r_K / r_K^3.
+    There is no London phase."""
     from pyscf import lib
     c = lib.param.LIGHT_SPEED
     n2c, npt = mol.nao_2c(), len(xyz)
@@ -273,11 +285,17 @@ def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB'):
     alpha = np.zeros((3, 4, 4), complex)
     alpha[:, :2, 2:] = PAULI
     alpha[:, 2:, :2] = PAULI
-    london, rmb = gauge is None, balance == 'RMB'
+    london, rmb = gauge is None and nucleus is None, balance == 'RMB'
     centre = np.zeros((n2c, 3))
     for ia, (_, _, p0, p1) in enumerate(mol.aoslice_2c_by_atom()):
         centre[p0:p1] = mol.atom_coord(ia)
-    r_mu = xyz[:, None, :] - (centre[None] if london else np.reshape(gauge, (1, 1, 3)))
+    if nucleus is not None:
+        r_k = xyz - np.reshape(nucleus, (1, 3))
+        pot = [np.broadcast_to((np.cross(e, r_k) / (np.linalg.norm(r_k, axis=1)**3)[:, None])[:, None, :],
+                               (npt, n2c, 3)) for e in np.eye(3)]
+    else:
+        r_mu = xyz[:, None, :] - (centre[None] if london else np.reshape(gauge, (1, 1, 3)))
+        pot = [0.5 * np.cross(e, r_mu) for e in np.eye(3)]
     t = np.zeros((npt, 3, 3))
     for b in range(3):
         rho = np.einsum('xpn,ypn->pxy', phi @ dm1[b], phi.conj())
@@ -285,9 +303,8 @@ def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB'):
             phi1 = np.zeros_like(phi)
             if london:           # phase: -(i/2) (R x r)_b
                 phi1 += phi * np.tile(-0.5j * np.cross(centre[None], xyz[:, None, :])[:, :, b], 2)
-            if rmb:              # (1/2c) sigma.(1/2 e_b x rho) chi
-                a = 0.5 * np.cross(np.eye(3)[b], r_mu)
-                phi1[2:, :, n2c:] += np.einsum('mst,tpn,pnm->spn', PAULI, large, a) / (2 * c)
+            if rmb:              # (1/2c) sigma.a chi, a = 1/2 e_b x rho for a field
+                phi1[2:, :, n2c:] += np.einsum('mst,tpn,pnm->spn', PAULI, large, pot[b]) / (2 * c)
             x = np.einsum('xpn,ypn->pxy', phi1 @ dm0, phi.conj())
             rho += x + x.conj().transpose(0, 2, 1)
         for i in range(3):
@@ -295,18 +312,27 @@ def tensor_from_spinors(mol, dm1, xyz, dm0=None, gauge=None, balance='RKB'):
     return t
 
 
-def tensor_from_matrices(phi, dphi, xyz, a, b, m0=None, centre=None, gauge=None, balance='RKB'):
-    """Equations (1) and (2) from the matrices of the file; phi (point,
+def tensor_from_matrices(phi, dphi, xyz, a, b, m0=None, centre=None, gauge=None, balance='RKB',
+                         nucleus=None):
+    """Equations (1), (2) and (4) from the matrices of the file; phi (point,
     function) and dphi (xyz, point, function), centre: atom of each
-    function."""
+    function. nucleus: position of the nucleus whose moment is the
+    perturbation (equation (4))."""
     t = np.zeros((len(xyz), 3, 3))
-    london, rmb = gauge is None, balance == 'RMB'
+    london, rmb = gauge is None and nucleus is None, balance == 'RMB'
     for f in range(3):
         w = [np.einsum('kl,pl,mpk->mp', m, phi, dphi, optimize=True) for m in (a[f], *b[f])]
         if london or rmb:
-            rho = xyz[:, None, :] - (centre[None] if london else np.reshape(gauge, (1, 1, 3)))
+            if nucleus is not None:
+                # 2 r_K / r_K^3 in place of rho_k: the factor 1/2 follows
+                r_k = xyz - np.reshape(nucleus, (1, 3))
+                rho = np.broadcast_to((2 * r_k / (np.linalg.norm(r_k, axis=1)**3)[:, None])[:, None, :],
+                                      (len(xyz), phi.shape[1], 3))
+            else:
+                rho = xyz[:, None, :] - (centre[None] if london else np.reshape(gauge, (1, 1, 3)))
             ebr = np.cross(np.eye(3)[f], rho)                                  # (p, k, 3)
-            phase = np.cross(centre[None], xyz[:, None, :])[:, :, f]           # (R x r)_f
+            if london:
+                phase = np.cross(centre[None], xyz[:, None, :])[:, :, f]       # (R x r)_f
             for q, m in enumerate(m0):
                 y = phi @ m.T                                                  # y_k = M_kl phi_l
                 v = np.zeros((3, len(xyz)))
@@ -366,6 +392,233 @@ def write_xdens4c(path, a, b, m0=None, gauge=None, balance='RKB'):
         for m in mats:
             np.savetxt(f, m.T.reshape(-1), fmt='%22.14E')
             f.write('\n')
+
+
+def solve_nuclear_response(mf, atoms, balance='RMB', tol=1e-10):
+    """dD/dm_x,y,z for the magnetic moments of the nuclei atoms (0-based,
+    sorted) in the four-component AO basis, shape (nucleus, 3, n4c, n4c),
+    the vir-occ amplitudes and the quality checks. The perturbation is
+    c alpha.(m x r_K)/r_K^3 without the factor alpha^2 of the vector
+    potential, as in pyscf.prop.ssc.dhf.
+
+    RMB is the approximation of that module: the response is solved in the
+    kinetically balanced basis and the projection of the magnetically
+    balanced small-component functions on it is taken out afterwards."""
+    from pyscf.prop.ssc import dhf as ssc
+    mol = mf.mol
+    c = mf.mo_coeff
+    occ = mf.mo_occ > 0
+    co, cv = c[:, occ], c[:, ~occ]
+    obj = ssc.SpinSpinCoupling(mf)
+    obj.verbose = mf.verbose
+    obj.cphf = True
+    obj.conv_tol = tol
+    obj.max_cycle_cphf = 200
+    obj.nuc_pair = [(k, k) for k in atoms]      # the second index is the perturbing nucleus
+    obj.mb = 'RKB'
+    h1 = np.asarray(ssc.make_h1(mol, c, mf.mo_occ, atoms))
+    mo1 = np.asarray(obj.solve_mo1(h1=h1)[0]).reshape(h1.shape)
+
+    # unpreconditioned residual of (e_a - e_i) x + v[x] = -h1, all virtuals
+    # including the negative-energy ones, relative to the right-hand side
+    v1 = ssc.gen_vind(mf, c, mf.mo_occ)(mo1).reshape(h1.shape)
+    gaps = mf.mo_energy[~occ, None] - mf.mo_energy[occ]
+    res = h1 + v1 + gaps * mo1
+    rel = []
+    for x, y in zip(res, h1):
+        norm = float(np.linalg.norm(y))
+        rel.append(float(np.linalg.norm(x)) / (norm if norm > ZERO_RHS else 1.0))
+    if not all(x <= MAX_RESIDUAL for x in rel):
+        raise RuntimeError('xdens4c: response equations not converged '
+                           '(relative residuals %s)' % ' '.join('%.1e' % x for x in rel))
+    if balance == 'RMB':
+        # the module's own correction, alone: no right-hand side, no solver
+        obj.mb = 'RMB'
+        mo1 = mo1 + np.asarray(obj.solve_mo1(h1=np.zeros_like(h1), with_cphf=False)[0]).reshape(h1.shape)
+    tmp = (cv @ mo1) @ co.conj().T
+    dm1 = (tmp + tmp.conj().transpose(0, 2, 1)).reshape(len(atoms), 3, *tmp.shape[1:])
+    if not np.all(np.isfinite(dm1)):
+        raise RuntimeError('xdens4c: the first-order density is not finite')
+    s = mf.get_ovlp()
+    dm0 = mf.make_rdm1()
+    flat = dm1.reshape(-1, *dm1.shape[2:])
+    checks = {
+        'response_relative_residual': rel,
+        'trace_S_dD': float(max(abs(np.trace(s @ d)) for d in flat)),
+        'idempotency_error': float(max(abs(d @ s @ dm0 + dm0 @ s @ d - d).max() for d in flat)),
+        'hermiticity_error': float(abs(flat - flat.conj().transpose(0, 2, 1)).max()),
+    }
+    return dm1, mo1, checks
+
+
+def coupling_tensors(mf, atoms, mo1, balance='RMB'):
+    """The reduced coupling tensors of pyscf.prop.ssc.dhf in au for the
+    response mo1 of solve_nuclear_response: {(L, K): 3 x 3} for the
+    perturbing nuclei K in atoms and all other atoms L, 0-based. Row:
+    component at L, column: component of the moment of K."""
+    from pyscf.prop.ssc import dhf as ssc
+    mol = mf.mol
+    pairs = [(l, k) for k in atoms for l in range(mol.natm) if l != k]
+    obj = ssc.SpinSpinCoupling(mf)
+    obj.mb = balance
+    obj.nuc_pair = pairs
+    e11 = ssc.make_para(obj, mol, mo1, mf.mo_coeff, mf.mo_occ, pairs)
+    if balance == 'RMB':
+        e11 = e11 + ssc.make_dia(obj, mol, mf.make_rdm1(), pairs, mb='RMB')
+    return dict(zip(pairs, e11))
+
+
+def write_xdens4c_nuclear(path, nuclei, a, b, m0=None, balance='RMB'):
+    """Version 4: the response to the magnetic moments of the nuclei
+    (atom numbers from 1). Header: format and version, the number of basis
+    functions, mu (1 for RMB), the number of nuclei, their atom numbers.
+    Then N, S^x, S^y, S^z if mu = 1, and for each nucleus the 12 matrices,
+    moment along x, y, z; per direction A, B^x, B^y, B^z."""
+    if balance not in ('RMB', 'RKB'):
+        raise ValueError('xdens4c: balance must be RMB or RKB')
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    n, nnuc = a.shape[-1], len(nuclei)
+    if nnuc < 1 or len(set(nuclei)) != nnuc or min(nuclei) < 1:
+        raise ValueError('xdens4c: the nuclei must be different atom numbers from 1')
+    if a.shape != (nnuc, 3, n, n) or b.shape != (nnuc, 3, 3, n, n) or \
+            (m0 is not None and np.shape(m0) != (4, n, n)):
+        raise ValueError('xdens4c: unexpected matrix shapes')
+    if (m0 is None) != (balance == 'RKB'):
+        raise ValueError('xdens4c: N and S are needed for RMB and only for RMB')
+    mats = [m for k in range(nnuc) for d in range(3) for m in (a[k, d], *b[k, d])]
+    if m0 is not None:
+        mats = list(m0) + mats
+    if not all(np.all(np.isfinite(m)) for m in mats):
+        raise ValueError('xdens4c: a matrix has non-finite elements')
+    with open(path, 'w') as f:
+        f.write('%s 4\n%d\n%d\n%d\n%s\n' % (FORMAT, n, balance == 'RMB', nnuc,
+                                            ' '.join('%d' % k for k in nuclei)))
+        for m in mats:
+            np.savetxt(f, m.T.reshape(-1), fmt='%22.14E')
+            f.write('\n')
+
+
+def export_nuclear(mf, outdir, nuclei, balance='RMB'):
+    """Write MOL, XDENS4C_NUC and xdens4c_nuc.json into outdir: the
+    four-component response to the magnetic moments of the nuclei (atom
+    numbers from 1), format version 4. GIMIC integrates the magnetic field
+    of the induced current at the other nuclei, which is the whole indirect
+    spin-spin coupling. Hartree-Fock only. Returns the dict written to
+    xdens4c_nuc.json, which holds the analytic coupling tensors of
+    pyscf.prop.ssc.dhf for comparison."""
+    from pyscf import lib
+    from pyscf.data import nist
+    import pyscf
+    mol = mf.mol
+    if not isinstance(balance, str) or balance.upper() not in ('RMB', 'RKB'):
+        raise ValueError("xdens4c: balance must be 'RMB' or 'RKB'")
+    balance = balance.upper()
+    nuclei = sorted(int(k) for k in nuclei)
+    if not nuclei or len(set(nuclei)) != len(nuclei) or nuclei[0] < 1 or nuclei[-1] > mol.natm:
+        raise ValueError('xdens4c: nuclei are different atom numbers between 1 and %d' % mol.natm)
+    grad = check_reference(mf)
+    if is_dks(mf):
+        raise NotImplementedError('xdens4c: the response to nuclear moments is implemented '
+                                  'for Dirac-Hartree-Fock only')
+    outdir = Path(outdir)
+    for name in ('MOL', 'XDENS4C', 'XDENS4C_NUC', 'xdens4c.json', 'xdens4c_nuc.json', 'XDENS',
+                 'XDENS_NUC'):
+        if (outdir / name).exists():
+            raise FileExistsError('xdens4c: %s exists in %s; use a new directory'
+                                  % (name, outdir))
+    atoms = [k - 1 for k in nuclei]
+    dm0 = mf.make_rdm1()
+    dm1, mo1, checks = solve_nuclear_response(mf, atoms, balance)
+    checks['time_reversal_defect'] = time_reversal_defect(mf)
+
+    molc, blocks, to_gimic = p2g._to_gimic(mf)
+    ab = [scalar_spin_matrices(mol, d) for d in dm1]
+    a = np.array([[to_gimic(x) for x in y[0]] for y in ab])
+    b = np.array([[[to_gimic(x) for x in z] for z in y[1]] for y in ab])
+    m0 = None
+    if balance == 'RMB':
+        m0, checks['time_reversal_error'] = unperturbed_matrices(mol, dm0)
+        m0 = np.array([to_gimic(x) for x in m0])
+
+    # check of the whole conversion: equation (4) in GIMIC's basis against
+    # the four-component trace
+    xyz = reference_points(mol)
+    order, scale = p2g._gimic_order_and_scale(molc, blocks)
+    phi = (molc.eval_gto('GTOval_cart_deriv1', xyz) * scale)[:, :, order]
+    t_ref, err = [], 0.0
+    for i, k in enumerate(atoms):
+        pos = mol.atom_coord(k)
+        t_ref.append(tensor_from_spinors(mol, dm1[i], xyz, dm0, balance=balance, nucleus=pos))
+        t = tensor_from_matrices(phi[0], phi[1:], xyz, a[i], b[i], m0, balance=balance, nucleus=pos)
+        if not np.all(np.isfinite(t_ref[-1])):
+            raise RuntimeError('xdens4c: the four-component current is not finite')
+        err = max(err, float(abs(t - t_ref[-1]).max()) / max(1.0, float(abs(t_ref[-1]).max())))
+    # in memory, before anything is written; written so that a NaN fails
+    if not err <= MAX_FORMAT_ERROR:
+        raise RuntimeError('xdens4c: the matrices do not reproduce the '
+                           'four-component current (%.1e)' % err)
+    checks['format_vs_spinors_max_error'] = err
+
+    au2si = 1.26726063e9        # au in 10^19 T^2 J^-1, as in GIMIC
+    couplings = [{'at': l + 1, 'moment_of': k + 1, 'K_au': e.tolist(),
+                  'K_1e19_T2_per_J': (e * au2si).tolist(),
+                  'K_iso_1e19_T2_per_J': float(np.trace(e) / 3 * au2si)}
+                 for (l, k), e in coupling_tensors(mf, atoms, mo1, balance).items()]
+    nremoved = 2 * mol.nao_2c() - mf.mo_coeff.shape[1]
+    info = {
+        'format': FORMAT,
+        'version': 4,
+        'experimental': True,
+        'perturbation': 'nuclear magnetic moments',
+        'nuclei': nuclei,
+        'hamiltonian': 'Dirac-Coulomb',
+        'ssss': 'full',
+        'method': 'DHF',
+        'balance': balance,
+        'balance_note': 'RMB as approximated in pyscf.prop.ssc.dhf: the couplings are not '
+                        'exactly symmetric in the two nuclei' if balance == 'RMB' else None,
+        'response': 'coupled',
+        'c_au': float(lib.param.LIGHT_SPEED),
+        'alpha': float(nist.ALPHA),
+        'nuclear_model': 'gaussian' if mol.nucmod else 'point',
+        'charge': int(mol.charge),
+        'nelectron': int(mol.nelectron),
+        'nbas_cart': int(a.shape[-1]),
+        'basis': mol.basis if isinstance(mol.basis, str) else 'custom',
+        'geometry_bohr': [[mol.atom_symbol(i)] + [float(x) for x in mol.atom_coord(i)]
+                          for i in range(mol.natm)],
+        'programs': {'pyscf': pyscf.__version__, 'pyscf-properties': properties_revision()},
+        'checks': dict({
+            'scf_energy': float(mf.e_tot),
+            'scf_conv_tol': float(mf.conv_tol),
+            'scf_conv_tol_grad': float(grad),
+            'functions_removed': int(nremoved),
+            'smallest_overlap_eigenvalue': float(np.linalg.eigvalsh(mf.get_ovlp()).min()),
+        }, **checks),
+        'couplings': {
+            'tensor': 'reduced coupling tensor of pyscf.prop.ssc.dhf, row: component at the '
+                      'nucleus "at", column: component of the moment',
+            'pairs': couplings,
+        },
+        'reference': {
+            'points_bohr': xyz.tolist(),
+            'tensor': 'T[nucleus][point][current][moment], GIMIC convention, per unit of '
+                      'moment / alpha^2, au',
+            'T': [t.tolist() for t in t_ref],
+        },
+    }
+    outdir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=outdir) as tmp:
+        tmp = Path(tmp)
+        p2g.write_mol(molc, blocks, tmp / 'MOL')
+        write_xdens4c_nuclear(tmp / 'XDENS4C_NUC', nuclei, a, b, m0, balance)
+        info['files'] = {'MOL': {'sha256': sha256(tmp / 'MOL')},
+                         'XDENS4C_NUC': {'sha256': sha256(tmp / 'XDENS4C_NUC')}}
+        text = json.dumps(info, indent=1, allow_nan=False) + '\n'
+        (tmp / 'xdens4c_nuc.json').write_text(text)
+        for name in ('MOL', 'XDENS4C_NUC', 'xdens4c_nuc.json'):
+            os.replace(tmp / name, outdir / name)
+    return info
 
 
 def properties_revision():
@@ -535,7 +788,13 @@ def main():
                          'tau(pi) - |j|^2/2n (default) or tau(pi)')
     ap.add_argument('--spin-density', choices=('betasigma', 'sigma'), default='betasigma',
                     help='spin density in the kernel for --xc (default betasigma)')
+    ap.add_argument('--nuclei', type=int, nargs='+', default=None, metavar='K',
+                    help='the response to the magnetic moments of these nuclei (atom numbers '
+                         'from 1) instead of to a field: XDENS4C_NUC for the spin-spin '
+                         'couplings (Hartree-Fock only)')
     args = ap.parse_args()
+    if args.nuclei and (args.xc is not None or args.gauge is not None):
+        ap.error('--nuclei does not go with --xc or --gauge')
     from pyscf import gto, scf
     mol = gto.M(atom=args.xyz, basis=args.basis, charge=args.charge, unit='Angstrom')
     if args.xc is None:
@@ -547,6 +806,18 @@ def main():
         mf.grids.level = args.grid
     mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-7
     mf.kernel()
+    if args.nuclei:
+        info = export_nuclear(mf, args.outdir, args.nuclei, args.balance)
+        print('EXPERIMENTAL four-component export of the response to the magnetic moments of '
+              'the nuclei %s (DHF, %s, format version 4).'
+              % (' '.join('%d' % k for k in info['nuclei']), info['balance']))
+        print('E = %.10f Eh, response residual %.1e, format check %.1e'
+              % (info['checks']['scf_energy'], max(info['checks']['response_relative_residual']),
+                 info['checks']['format_vs_spinors_max_error']))
+        print('isotropic reduced couplings of pyscf.prop.ssc.dhf (10^19 T^2/J):')
+        for x in info['couplings']['pairs']:
+            print('  at %d, moment of %d: %14.6f' % (x['at'], x['moment_of'], x['K_iso_1e19_T2_per_J']))
+        return
     info = export(mf, args.outdir, args.gauge, args.balance, spin_density=args.spin_density,
                   tau_gauge=args.tau_gauge)
     print('EXPERIMENTAL four-component export (%s%s, %s, %s, format version %d).'

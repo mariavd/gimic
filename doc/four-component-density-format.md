@@ -1,9 +1,11 @@
 # Four-component current densities: the `XDENS4C` file format
 
-Status: experimental, versions 1 to 3, all implemented. Version 2 (London
+Status: experimental, versions 1 to 4, all implemented. Version 2 (London
 orbitals and magnetic balance) is the one to use for closed-shell results;
 version 1 is for testing; version 3 is for open shells (see "Version 3: open
-shells" at the end). Approved as the interface for the
+shells") and version 4 for the response to nuclear magnetic moments, which
+gives the indirect spin–spin couplings (see "Version 4: nuclear magnetic
+moments" at the end). Approved as the interface for the
 four-component (4c) work on 21 December 2026. This document is the
 specification that the exporter (PySCF side, `tools/pyscf2gimic/xdens4c.py`)
 and the evaluator (GIMIC keyword `xdens4c`) are written against; see "Using it"
@@ -787,3 +789,141 @@ Not yet compared with another four-component program for S ≥ 1.
   here is the exact one to 1e-9, while ReSpect's London g of a hydrogen atom
   is 2.8e-5 below it. ReSpect multiplies g and A by g_e/2; here the Dirac
   value 2 is used.
+
+## Version 4: nuclear magnetic moments
+
+Versions 1 to 3 stay valid. Version 4 holds the response of a closed-shell
+molecule to the magnetic moments of nuclei instead of to a uniform field.
+GIMIC reads it with `nucleus=K` and `xdens4c`; the file is called
+`XDENS4C_NUC` by the exporter, with `xdens4c_nuc.json` beside it.
+
+### What is computed
+
+The moment **m** of nucleus K at **R**_K enters the Dirac Hamiltonian through
+the vector potential
+
+    A_K(r) = α² m × r_K / r_K³,    r_K = r − R_K,
+
+as c **α**·**A**_K. The current density that it induces is, per unit of
+α² m_b and in GIMIC's sign convention, the tensor T_ab(r) of equation (1)
+with D^(b) the first-order density matrix for the moment along b. Its
+magnetic field at another nucleus L,
+
+    K_LK(a,b) = α⁴ ∫ [ r_L × T^(b)(r) ]_a / r_L³ d³r,    T^(b)_a = T_ab,        (3)
+
+is the reduced indirect spin–spin coupling tensor. In the four-component
+theory this one integral is the whole coupling: the Fermi-contact,
+spin-dipole and paramagnetic spin–orbit terms of the non-relativistic theory
+are all part of c **α**·**A**_K, and the diamagnetic term comes from the
+negative-energy states or, with magnetic balance, from the term below. There
+is no gauge origin, so there are no London orbitals (λ = 0).
+
+With restricted magnetic balance (μ = 1) the small-component basis functions
+depend on the moment as they depend on a field in version 2, with the vector
+potential of the nucleus in place of ½ B × ρ_k. The current is equation (2)
+with λ = 0 and
+
+    ½ (e_b × ρ_k)   replaced by   (e_b × r_K) / r_K³,                           (4)
+
+which is the same for all basis functions k. N and S^n are the matrices of
+version 2.
+
+### File layout
+
+    line 1      GIMIC-XDENS4C 4
+    line 2      n
+    line 3      μ                    (0: RKB, 1: RMB)
+    line 4      number of nuclei
+    line 5      their atom numbers, counted from 1 as in MOL
+    then        N, S^x, S^y, S^z     (4 matrices; only if μ = 1)
+    then        for each nucleus, for b = x, y, z:
+                A^b, B^{b,x}, B^{b,y}, B^{b,z}      (12 matrices per nucleus)
+
+with the matrix layout, basis order and normalisation of version 1. The
+response is per unit of α² m: GIMIC multiplies by α⁴ in (3), as it does for
+the non-relativistic `XDENS_NUC`. `xdens4c_nuc.json` has the entries of
+`xdens4c.json` that apply, `"version": 4`, `"nuclei"`, the current tensor at
+the reference points for each nucleus (`reference.T[nucleus][point][a][b]`)
+and, under `couplings`, the analytic coupling tensors of
+`pyscf.prop.ssc.dhf` for every pair with a perturbing nucleus of the file.
+
+### In GIMIC
+
+`nucleus=K` with `xdens4c="XDENS4C_NUC"` reads the twelve matrices of
+nucleus K and N, S; `magnet` is the direction of the moment. The current is
+evaluated by the routines of versions 1 and 2 with the replacement (4)
+(`add_4c_v2`). With `Essential.prop=on` on an integration grid the couplings
+(3) with the other nuclei are printed as "four-component (all terms)", with
+the tensor, the isotropic value, J in Hz and the contributions of the atoms,
+and the integrand is written to `ssc_<L>_<K>.vtu` as in the non-relativistic
+case (`doc/nuclear-moment.rst`). The shielding by reciprocity is not printed
+and `xdens_nuc_spin` is refused: the spin terms are in the current already.
+A file of versions 1 to 3 is refused with `nucleus`, and a version 4 file
+without it.
+
+`gimic-prepare --mode 3d` or `--mode shielding` with `--nucleus K` takes
+`XDENS4C_NUC` when there is no `XDENS_NUC` in the directory, or with
+`--four-component`.
+
+### Reference implementation
+
+    xdens4c.py molecule.xyz outdir --basis BASIS --nuclei 1 2 [--balance RKB]
+
+or `xdens4c.export_nuclear(mf, outdir, nuclei, balance='RMB')` from Python.
+The response is that of `pyscf.prop.ssc.dhf` (mariavd/pyscf-properties) with
+the coupled equations solved in the real-linear form, and the exporter checks
+the residual in the full space of virtual spinors, positive and negative
+energy. Dirac–Hartree–Fock only.
+
+The magnetic balance of that module is an approximation: the response is
+solved in the kinetically balanced basis, and the part of the magnetically
+balanced functions that this basis already describes is taken out afterwards.
+The result is not exactly symmetric in the two nuclei.
+
+### Verification
+
+Water, Dirac–Coulomb Hartree–Fock, 6-31G unless noted.
+
+| check | result |
+|---|---|
+| matrices of the file against the four-component trace with explicit Dirac matrices, at 10 points | 1e-15 relative |
+| GIMIC's current against the same trace (RMB 6-31G, RKB STO-3G; with and without screening) | 5e-9 a.u. of 12 |
+| integral (3) on a fine grid (PySCF level 6) against `pyscf.prop.ssc.dhf`, RKB | 3e-8 relative |
+| the same with RMB (paramagnetic and diamagnetic part separately) | 3e-8 and 1e-5 relative |
+| GIMIC's integral (3) on the coarse grid of the test suite against `pyscf.prop.ssc.dhf` | 3e-3 of 51.4 × 10^19 T² J⁻¹ |
+| speed of light × 20: (3) against the non-relativistic DSO + PSO + FC + SD of `pyscf.prop.ssc.rhf` | 4e-4 of 14.47 a.u./α⁴, falling as 1/c² |
+| K(H,O) from the moment of O against K(O,H) from the moment of H, RMB | 51.3883 and 51.3935: the approximation above; equal with RKB |
+
+RKB and RMB differ by 4 % for the O–H coupling in this small contracted
+basis set (49.40 and 51.39), so RMB is the default.
+
+Against other programs (H2O, H2S, H2Se, H2Te; point nuclei, uncontracted
+dyall.v2z; isotropic K(X,H) and K(H,H)):
+
+| check | result |
+|---|---|
+| `pyscf.prop.ssc.dhf` with RKB against DIRAC 24 | 1e-5 relative or better (−20.7081 and −20.7083 for H2Te) |
+| the same with RMB against ReSpect | 2e-5 (H2O) to 2.8e-3 (H2Te, moment on Te); H–H 1e-4 |
+| GIMIC's integral against the analytic value, default grid (86 to 302 angular points) | below 1e-3 for all; 8e-4 for the moment on Te |
+| the same with 302 to 974 angular points, radial precision 1e-14 | 1.5e-4 for the moment on Te |
+| RMB, moment on X against moment on H (the approximation) | 2e-6, 3e-6, 5e-5, 2e-4 |
+| RKB against RMB, isotropic / largest component | about 1e-3 / 2 to 3 % |
+
+For H2Se and H2Te with the moment on H, GIMIC's integral converges to the
+mean of PySCF's two RMB values rather than to the one for that direction
+(8e-5 for H2Te); the reason is not known. The table of couplings is in
+`doc/nuclear-moment.rst`.
+
+### Limits
+
+- Closed shells, Dirac–Coulomb Hartree–Fock. No Kohn–Sham reference yet.
+- Point magnetic dipoles. The current is singular at both nuclei and the
+  integrand of (3) changes sign close to nucleus L. The default numgrid grid
+  of `gimic-prepare` is sufficient up to Te (table above); the positive and
+  negative contributions that GIMIC prints converge more slowly than their
+  sum.
+- The Dirac equation has g_e = 2: compare with non-relativistic couplings
+  computed with g_e = 2, not with GIMIC's non-relativistic spin terms, which
+  use the full g_e (0.23 % larger).
+- The basis-set demands are those of the Fermi-contact term: tight s
+  functions, uncontracted sets.

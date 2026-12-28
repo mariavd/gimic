@@ -397,6 +397,88 @@ Hz there):
   across single bonds, but not in general: 12.6 Hz of spin-dipole coupling
   between the carbons of ethyne, and half of the coupling in HF is orbital.
 
+Four-component couplings
+------------------------
+
+Experimental. In the four-component (Dirac) theory the magnetic moment of a
+nucleus enters through one operator, :math:`c\,\boldsymbol\alpha\cdot
+\mathbf{A}_K`, and the current that it induces carries everything: the
+magnetic field of that current at another nucleus is the whole coupling,
+orbital, Fermi-contact and spin-dipole terms together and with the
+relativistic effects on each. There is no separate spin density to add.
+
+``xdens4c.py`` writes the response (closed-shell Dirac-Hartree-Fock in
+PySCF; restricted magnetic balance unless ``--balance RKB``):
+
+::
+
+    $ xdens4c.py molecule.xyz outdir --basis unc-pcJ-2 --nuclei 1 2
+
+This gives ``MOL``, ``XDENS4C_NUC`` and ``xdens4c_nuc.json`` in ``outdir``.
+The JSON file holds the analytic couplings of PySCF for comparison. In
+that directory
+
+::
+
+    $ gimic-prepare --mode shielding --nucleus 1
+
+runs GIMIC with ``nucleus=1`` and ``xdens4c="../XDENS4C_NUC"`` and prints,
+for every other nucleus, the coupling tensor, its isotropic value and J in
+Hz under the heading "four-component (all terms)", with the contributions
+of the atoms and the files ``ssc_<L>_<K>.vtu`` as above. ``--mode 3d
+--nucleus K`` gives the current itself. The shielding by reciprocity is
+not printed for a four-component current.
+
+Reduced isotropic X–H couplings of the hydrides of group 16 in
+10\ :sup:`19` T\ :sup:`2` J\ :sup:`-1` (Dirac-Coulomb Hartree-Fock, point
+nuclei, uncontracted dyall.v2z in every program; RKB and RMB are restricted
+kinetic and magnetic balance; GIMIC on a grid with 194 to 590 angular
+points):
+
+::
+
+                                   H2O       H2S       H2Se      H2Te
+    PySCF, RKB                     56.9571   38.8061   24.2727   -20.7081
+    DIRAC, RKB                     56.9571   38.8061   24.2728   -20.7083
+    PySCF, RMB, moment on X        57.0258   38.8392   24.3005   -20.6923
+    PySCF, RMB, moment on H        57.0259   38.8393   24.3017   -20.6891
+    ReSpect, RMB, moment on X      57.0248   38.8419   24.2948   -20.7497
+    GIMIC, RMB, moment on X        57.0258   38.8385   24.3035   -20.6834
+    non-relativistic (g_e = 2)     57.0672   39.7548   42.7918    67.1502
+
+PySCF with kinetic balance and DIRAC agree to all digits, and GIMIC's
+integral reproduces the analytic value of the density it was given. The
+relativistic effect is −0.07 % for water, −2.3 % for H\ :sub:`2`\ S and
+−43 % for H\ :sub:`2`\ Se, and the coupling of H\ :sub:`2`\ Te changes
+sign.
+
+Things to know:
+
+- The Dirac equation has g\ :sub:`e` = 2, while the non-relativistic spin
+  terms above use the full g\ :sub:`e`, which makes them 0.23 % larger.
+  Compare four-component couplings with non-relativistic ones at
+  g\ :sub:`e` = 2, otherwise a small relativistic effect is hidden.
+- The magnetic balance of the PySCF module is an approximation and not
+  exactly symmetric in the two nuclei: the couplings from the moment of X
+  and from the moment of H differ by 2e-6 relative for water and 2e-4 for
+  H\ :sub:`2`\ Te. GIMIC's integral for the moment on H lies between the
+  two analytic values for the heavy hydrides (8e-5 from either for
+  H\ :sub:`2`\ Te), for a reason not yet understood. ReSpect, which has
+  its own treatment of the magnetic balance, differs from PySCF by up to
+  3e-3 (H\ :sub:`2`\ Te). Kinetic balance is symmetric and agrees with
+  DIRAC, but its anisotropic components are 2 to 3 % off in this basis set.
+- The integrand now contains the contact interaction and varies more
+  steeply at the nuclei than the orbital part alone. The default grid of
+  ``gimic-prepare`` (numgrid, 86 to 302 angular points) gives all the
+  isotropic couplings above within 1e-3 relative of the analytic values;
+  the error grows with the nuclear charge (8e-4 for the moment on Te, 4e-4
+  with ``--angular 194 590``). The positive and negative contributions
+  printed separately depend on the grid much more than their sum.
+- Hartree-Fock only so far, with its triplet instabilities (see above).
+
+The file format and the checks are in
+``doc/four-component-density-format.md``, "Version 4".
+
 What to keep in mind
 --------------------
 
