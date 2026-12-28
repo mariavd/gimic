@@ -678,7 +678,13 @@ which is what a nucleus feels as shielding. GIMIC does not compute this field
 on a grid, but Turbomole's ``mpshift`` does: it evaluates the shielding tensor
 at any point without a nucleus (a "NICS point"). ``nics2vti.py`` writes a
 regular grid of such points and turns the result into a file for ParaView, as
-a companion to the current density of ``gimic-prepare --mode 3d``::
+a companion to the current density of ``gimic-prepare --mode 3d``. The
+induced magnetic field as a probe of electron delocalisation was introduced
+by Merino, Heine and Seifert, *Chem. Eur. J.* **10**, 4367 (2004),
+doi:10.1002/chem.200400457; see also Islas, Heine and Merino, *Acc. Chem.
+Res.* **45**, 215 (2012), doi:10.1021/ar200117a. The program Aromagnetic
+(Orozco-Ic, Cabellos and Merino, Cinvestav-Mérida, 2016) computes it in the
+same way, from the shielding tensors at a grid of points. Usage::
 
    nics2vti.py grid --margin 6 --spacing 1.0 --control control
    mpshift > mpshift.out
