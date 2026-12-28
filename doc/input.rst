@@ -382,9 +382,13 @@ Canonical definition
     This needs the first-order Fock matrix, which PySCF provides and the
     TURBOMOLE files do not contain. The expression diverges for degenerate
     orbitals and gives very large, mutually cancelling currents for nearly
-    degenerate ones. Pairs of orbitals whose energies differ by less than
-    ``--energy-window`` (0.05 hartree by default) therefore keep the
-    symmetric coefficients.
+    degenerate ones. ``pyscf2gimic.py`` therefore checks the orbital
+    energies before it writes anything: when a group is separated from an
+    occupied orbital that is closer in energy than ``--energy-window``
+    (0.05 hartree by default) to one of its members and coupled to it by
+    the field, the script lists the pairs and stops without output. Orbitals
+    of such a pair have to be in the same group, where the choice of
+    definition cancels. The two definitions are never mixed in one export.
 
 The definitions differ in which groups of orbitals have a meaningful
 current strength. The current of a single orbital, or of a group of
@@ -396,8 +400,9 @@ the symmetric definition two occupied orbitals are tied when the field
 couples them by symmetry. In a planar molecule in a perpendicular field the
 sets of all sigma and of all pi orbitals are closed. Core and valence
 orbitals of the same symmetry are not, and neither is a single member of a
-degenerate set. With the canonical definition only orbitals inside the
-energy window are tied, so that core and valence orbitals can be separated.
+degenerate set. With the canonical definition every group that passes the
+orbital-energy check is closed, so that core and valence orbitals can be
+separated.
 Benzene (B3LYP/def2-TZVP) in a perpendicular field shows the difference:
 the strength of the six core orbitals is between 7.5 and 0.1 nA/T, depending
 on the plane, with the symmetric definition, and 0.05 nA/T or less in every

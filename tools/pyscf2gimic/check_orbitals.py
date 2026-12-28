@@ -62,15 +62,30 @@ for xc in (None, 'pbe', 'b3lyp'):
     with tempfile.TemporaryDirectory() as d:
         singles = {'o%d' % (i + 1): [i] for i in range(nocc)}
         for tag, kw in (('sym', dict(occ_block='symmetric')),
-                        ('can', dict(occ_block='canonical', energy_window=1e-3)),
-                        ('wide', dict(occ_block='canonical', energy_window=1e3))):
+                        ('can', dict(occ_block='canonical', energy_window=1e-3))):
             out = os.path.join(d, tag)
             p2g.run(mf, out, orbitals=dict(singles, everything=list(range(nocc))), **kw)
+        # 3. canonical with a limit above the orbital spacing: single
+        # orbitals are refused and nothing is written; all orbitals in
+        # one group pass and give the total
+        try:
+            p2g.run(mf, os.path.join(d, 'wide'), orbitals=singles, occ_block='canonical',
+                    energy_window=1e3)
+        except p2g.NearDegeneracyError as err:
+            assert 'orbital 1 (group o1)' in str(err)
+        else:
+            raise AssertionError('near-degenerate split not refused')
+        assert not os.path.exists(os.path.join(d, 'wide', 'XDENS'))
+        assert not os.path.exists(os.path.join(d, 'wide', 'XDENSes'))
+        p2g.run(mf, os.path.join(d, 'wide'), orbitals={'everything': list(range(nocc))},
+                occ_block='canonical', energy_window=1e3)
         n = int(round(np.sqrt(np.loadtxt(os.path.join(d, 'sym', 'XDENS')).size / 4)))
         total = read_xdens(os.path.join(d, 'sym', 'XDENS'), n)
         piece = {t: {g: read_xdens(os.path.join(d, t, 'XDENSes', g, 'XDENS'), n)
-                     for g in list(singles) + ['everything']} for t in ('sym', 'can', 'wide')}
-        for t in ('sym', 'can', 'wide'):
+                     for g in list(singles) + ['everything']} for t in ('sym', 'can')}
+        piece['wide'] = {'everything': read_xdens(os.path.join(d, 'wide', 'XDENSes', 'everything', 'XDENS'), n)}
+        assert abs(piece['wide']['everything'] - total).max() < 1e-10
+        for t in ('sym', 'can'):
             # 2. additivity
             assert abs(sum(piece[t][g] for g in singles) - total).max() < 1e-10
             assert abs(piece[t]['everything'] - total).max() < 1e-10
@@ -78,8 +93,6 @@ for xc in (None, 'pbe', 'b3lyp'):
             for g in singles:
                 assert abs(piece[t][g][1:] + piece[t][g][1:].transpose(0, 2, 1)).max() < 1e-12
                 assert abs(piece[t][g][0] - piece[t][g][0].T).max() < 1e-12
-        # 3. a wide window is the symmetric definition
-        assert max(abs(piece['wide'][g] - piece['sym'][g]).max() for g in singles) < 1e-12
         # the two definitions differ for single orbitals
         assert max(abs(piece['can'][g] - piece['sym'][g]).max() for g in singles) > 1e-3
 
@@ -87,6 +100,16 @@ for xc in (None, 'pbe', 'b3lyp'):
     assert p2g.open_couplings(mf, e10, range(nocc)) == [{}, {}, {}]
     assert all(p2g.open_couplings(mf, e10, [nocc - 1]))
     assert all(p2g.open_couplings(mf, e10, [i], 'canonical', 1e-3) == [{}, {}, {}] for i in range(nocc))
+    # near-degeneracy check: pairs split between groups only
+    pair = {'a': [nocc - 2], 'b': [nocc - 1]}
+    gap = e[nocc - 1] - e[nocc - 2]
+    assert p2g.near_degenerate_splits(mf, e10, pair, 0.5 * gap) == []
+    hit = p2g.near_degenerate_splits(mf, e10, pair, 1.2 * gap)
+    assert any(h[1:3] == (nocc - 2, nocc - 1) for h in hit)
+    same = p2g.near_degenerate_splits(mf, e10, {'ab': [nocc - 2, nocc - 1]}, 1.2 * gap)
+    assert not any(h[1:3] == (nocc - 2, nocc - 1) for h in same)
+    alone = p2g.near_degenerate_splits(mf, e10, {'b': [nocc - 1]}, 1.2 * gap)
+    assert any(h[1:3] == (nocc - 2, nocc - 1) for h in alone)
     print('%-6s orbital pieces: additive, antisymmetric, canonical coefficients confirmed' % (xc or 'hf'))
 
 # groups from text

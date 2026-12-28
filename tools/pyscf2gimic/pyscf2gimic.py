@@ -32,6 +32,7 @@ ring-current strength is 12.04 nA/T (Turbomole: 11.80 nA/T).
 import argparse
 import contextlib
 import os
+import sys
 import tempfile
 from pathlib import Path
 from functools import reduce
@@ -422,6 +423,12 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
 OCC_BLOCKS = ('symmetric', 'canonical')
 DEFAULT_ENERGY_WINDOW = 0.05     # hartree
 DEGENERATE = 1.0e-6              # hartree
+COUPLED = 1.0e-4                 # mo_e10 above this ties two occupied orbitals
+
+
+class NearDegeneracyError(ValueError):
+    """The canonical orbital contributions were asked for groups that
+    separate nearly degenerate orbitals that the field couples."""
 
 
 def orbital_coefficients(mf, mo10, mo_e10, occ_block='symmetric',
@@ -437,12 +444,17 @@ def orbital_coefficients(mf, mo10, mo_e10, occ_block='symmetric',
         DensityDecomposition section of GIMIC uses for TURBOMOLE files
         (Nasibullin et al., Chem. Sci. 16, 8040 (2025)).
     'canonical': U_ji = (F1_ji - e_i S1_ji)/(e_i - e_j), the perturbed
-        canonical orbitals, for pairs whose orbital energies differ by more
-        than energy_window (hartree); closer pairs keep the symmetric
-        coefficients, because the canonical ones diverge for degenerate
-        orbitals. In terms of what PySCF returns,
+        canonical orbitals. In terms of what PySCF returns,
         U_ji = -S1_ji/2 + mo_e10_ji/(e_i - e_j), where
-        mo_e10_ji = F1_ji - (e_i + e_j) S1_ji/2.
+        mo_e10_ji = F1_ji - (e_i + e_j) S1_ji/2. This diverges for
+        degenerate orbitals that the field couples, so the second term is
+        left out for pairs closer in energy than energy_window (hartree).
+        That changes nothing in the density of a group as long as every
+        such pair is either not coupled (|mo_e10_ji| below COUPLED) or has both
+        orbitals in the same group, where the choice cancels. The export
+        (write_orbital_groups) checks this with near_degenerate_splits and
+        refuses groups for which it does not hold, so a mixture of the two
+        definitions is never written.
     """
     if occ_block not in OCC_BLOCKS:
         raise ValueError('occ_block must be one of %s' % (OCC_BLOCKS,))
@@ -457,6 +469,54 @@ def orbital_coefficients(mf, mo10, mo_e10, occ_block='symmetric',
     far = abs(de) > energy_window
     u[:, occ, :] += np.where(far, np.asarray(mo_e10) / np.where(far, de, 1.0), 0.0)
     return u
+
+
+def near_degenerate_splits(mf, mo_e10, groups, energy_window=DEFAULT_ENERGY_WINDOW):
+    """Pairs of occupied orbitals for which the canonical coefficients are
+    not usable with these groups: closer in energy than energy_window,
+    coupled by the field (|mo_e10| above COUPLED), and not together in one
+    group. Returns a list of (direction 'x'|'y'|'z', i, j, |e_i - e_j|,
+    |mo_e10_ji|) with i < j, 0-based positions among the occupied orbitals.
+    groups: {name: [orbitals]}; orbitals in no group count as separated
+    from every group."""
+    occ = np.where(mf.mo_occ > 0)[0]
+    e = mf.mo_energy[occ]
+    nocc = len(occ)
+    # a pair is together when every group holds both orbitals or neither
+    together = np.ones((nocc, nocc), dtype=bool)
+    for orbs in groups.values():
+        inside = np.zeros(nocc, dtype=bool)
+        inside[list(orbs)] = True
+        together &= ~(inside[:, None] ^ inside[None, :])
+    de = abs(e[None, :] - e[:, None])
+    out = []
+    for x, b in zip('xyz', abs(np.asarray(mo_e10))):
+        bad = (de < energy_window) & (np.maximum(b, b.T) > COUPLED) & ~together
+        for i, j in zip(*np.where(np.triu(bad, 1))):
+            if any(i in orbs or j in orbs for orbs in groups.values()):
+                out.append((x, int(i), int(j), float(de[i, j]), float(max(b[i, j], b[j, i]))))
+    return out
+
+
+def _near_degeneracy_message(splits, groups, energy_window):
+    def where(i):
+        names = [n for n, orbs in groups.items() if i in orbs]
+        return 'group %s' % ', '.join(names) if names else 'in no group'
+    pairs = {}
+    for x, i, j, de, b in splits:
+        p = pairs.setdefault((i, j), [de, '', 0.0])
+        p[1] += x
+        p[2] = max(p[2], b)
+    lines = ['The canonical orbital contributions are not written: these groups separate occupied '
+             'orbitals that are closer in energy than %g hartree and coupled by the field. The '
+             'canonical first-order orbitals diverge as the energy difference goes to zero, so the '
+             'currents of such groups are very large and cancel each other.' % energy_window]
+    for (i, j), (de, xs, b) in sorted(pairs.items()):
+        lines.append('  orbital %d (%s) and orbital %d (%s): %.4f hartree apart, field along %s, '
+                     'coupling %.3f' % (i + 1, where(i), j + 1, where(j), de, ', '.join(xs), b))
+    lines.append('Put the orbitals of each pair into the same group, or use --occ-block symmetric. '
+                 '--energy-window changes the limit.')
+    return '\n'.join(lines)
 
 
 def open_couplings(mf, mo_e10, orbitals, occ_block='symmetric',
@@ -480,7 +540,7 @@ def open_couplings(mf, mo_e10, orbitals, occ_block='symmetric',
         tied = {}
         for j in np.where(~inside)[0]:
             x = b[j, inside].max() if inside.any() else 0.0
-            if x > 1.0e-4:
+            if x > COUPLED:
                 tied[int(j)] = float(x)
         out.append(tied)
     return out
@@ -542,15 +602,24 @@ def write_orbital_groups(mf, mo10, mo_e10, groups, outdir='.', occ_block='symmet
                          energy_window=DEFAULT_ENERGY_WINDOW, verbose=True):
     """Write MOL and XDENS of every orbital group to outdir/XDENSes/<name>/,
     the layout of GIMIC's DensityDecomposition section, so that calc=scangrid
-    and ordinary GIMIC runs work on them. Closed-shell RHF/RKS only."""
+    and ordinary GIMIC runs work on them. Closed-shell RHF/RKS only.
+
+    occ_block='canonical' raises NearDegeneracyError, before anything is
+    written, when the groups separate occupied orbitals that are closer in
+    energy than energy_window (hartree) and coupled by the field; see
+    near_degenerate_splits."""
     _check_closed_shell(mf, 'orbital contributions')
+    if occ_block == 'canonical':
+        splits = near_degenerate_splits(mf, mo_e10, groups, energy_window)
+        if splits:
+            raise NearDegeneracyError(_near_degeneracy_message(splits, groups, energy_window))
     u = orbital_coefficients(mf, mo10, mo_e10, occ_block, energy_window)
     mol, blocks, f = _to_gimic(mf)
     e = mf.mo_energy[mf.mo_occ > 0]
     for name, orbs in groups.items():
         split = [i for i in orbs for j in range(len(e))
                  if j not in orbs and abs(e[i] - e[j]) < DEGENERATE]
-        if verbose and split:
+        if verbose and split and occ_block == 'symmetric':
             print('Warning: group %s holds only part of a degenerate set (orbitals %s): '
                   'its current is arbitrary' % (name, ', '.join(str(i + 1) for i in sorted(set(split)))))
         tied = open_couplings(mf, mo_e10, orbs, occ_block, energy_window)
@@ -632,8 +701,9 @@ def main():
                    help='occupied-occupied part of the first-order orbitals: symmetric (-S1/2, as for '
                    'TURBOMOLE files) or canonical (perturbed canonical orbitals)')
     p.add_argument('--energy-window', type=float, default=DEFAULT_ENERGY_WINDOW,
-                   help='canonical: orbital pairs closer in energy than this (hartree) keep the '
-                   'symmetric coefficients (default %(default)s)')
+                   help='canonical: nothing is written when a group is separated from an occupied '
+                   'orbital that is closer in energy than this (hartree) to one of its members and '
+                   'coupled to it by the field (default %(default)s)')
     p.add_argument('-o', '--outdir', default='.')
     a = p.parse_args()
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.spin, cart=a.cart, verbose=4)
@@ -652,7 +722,10 @@ def main():
         nuclei = list(range(mol.natm))
     else:
         nuclei = [int(x) - 1 for x in a.nuclei.split(',') if x]
-    run(mf, a.outdir, nuclei, a.tau_gauge, a.orbitals, a.occ_block, a.energy_window)
+    try:
+        run(mf, a.outdir, nuclei, a.tau_gauge, a.orbitals, a.occ_block, a.energy_window)
+    except NearDegeneracyError as err:
+        sys.exit(str(err))
     if a.orbitals:
         print(f'Wrote the orbital groups to {os.path.join(a.outdir, "XDENSes")} ({a.occ_block})')
     if nuclei:

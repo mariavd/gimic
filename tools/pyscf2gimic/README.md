@@ -62,11 +62,16 @@ shell only. From Python: `pyscf2gimic.run(mf, orbitals={'pi': [16, 19, 20]})`
 - `symmetric` (default): U_ji = -S1_ji/2, the definition of Nasibullin et al.,
   Chem. Sci. 16, 8040 (2025), and the only one available for TURBOMOLE files.
 - `canonical`: the perturbed canonical orbitals,
-  U_ji = (F1_ji - e_i S1_ji)/(e_i - e_j). Pairs closer in energy than
-  `--energy-window` (0.05 hartree by default) keep the symmetric
-  coefficients, because the canonical ones diverge for degenerate orbitals
-  and give huge cancelling currents for nearly degenerate ones (benzene:
-  -185 and +187 nA/T for two orbitals 0.013 hartree apart).
+  U_ji = (F1_ji - e_i S1_ji)/(e_i - e_j). They diverge for degenerate
+  orbitals and give huge cancelling currents for nearly degenerate ones
+  (benzene: -185 and +187 nA/T for two orbitals 0.013 hartree apart). The
+  script therefore checks the orbital energies first: if a group is
+  separated from an occupied orbital that is closer than `--energy-window`
+  (0.05 hartree by default) to one of its members and coupled to it by the
+  field, it prints the pairs and writes nothing. Put such orbitals into the
+  same group, where the choice of definition cancels, or use `symmetric`.
+  Benzene: `core=1-6;valence=7-21` and the sigma/pi split pass, `all` is
+  refused because of orbitals 13 and 14.
 
 Both give the same total. They differ in which groups have a current that is
 free of sources, and with that a strength that does not depend on the
