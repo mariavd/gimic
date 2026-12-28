@@ -21,4 +21,5 @@ Example: benzene B3LYP/def2-TZVP
     - gimic.inp: on an evenly spaced 3D grid, written to divj.txt and divj.vti
     - gimic.file.inp: in the points listed in points.grd, written to divj.txt
 
-Run the code with "gimic > gimic.out" 
+Run the code with 
+`gimic > gimic.out`

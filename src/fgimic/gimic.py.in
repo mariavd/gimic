@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import subprocess
 
 GIMIC_EXECUTABLE = '@CMAKE_INSTALL_FULL_BINDIR@/gimic.bin'
 
@@ -88,5 +89,17 @@ class GimicDriver:
                         .format(path, name, side, found[:12], str(sums[name])[:12]))
         print('xdensff: {0} and the basis file agree with the SHA-256 sums in {1}'.format(dens, side))
         return None
+
+    def run_capture(self):
+        """
+        Run GIMIC and capture output
+        """
+        # as in run(): keep BLAS single-threaded inside the OpenMP regions
+        for var in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'BLIS_NUM_THREADS'):
+            os.environ.setdefault(var, '1')
+        cmd = GIMIC_EXECUTABLE
+        res = subprocess.run(cmd, input=str(self.kw), shell=True, text=True, capture_output=True)
+        return res.stdout, res.stderr, res.returncode
+
 
 # vim:et:ts=4:sw=4
