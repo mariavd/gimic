@@ -126,9 +126,10 @@ Producers:
   of the one-electron Dirac equation with restricted magnetic balance and
   follows the field. The two-electron interaction is the untransformed Coulomb
   interaction, so the spin–orbit coupling is that of the bare nuclei, without
-  the screening by the other electrons. `--screening snso` reduces it with
-  the screened-nuclear spin–orbit factors of Boettger (see "Screened
-  spin–orbit coupling" below). The spin-density response of a
+  the screening by the other electrons. By default (`--screening snso`) it
+  is therefore reduced with the screened-nuclear spin–orbit factors of
+  Boettger (see "Screened spin–orbit coupling" below); `--screening none`
+  switches that off. The spin-density response of a
   functional is the noncollinear (triplet) kernel. `--spin-free` drops
   the spin-dependent part of the Hamiltonian after the decoupling. This is not
   the usual spin-free X2C, where it is dropped before: the total energies
@@ -272,8 +273,30 @@ spin–orbit coupling.
 This is a model with fixed parameters and no adjustment. For NH2 it brings
 the error of the g shifts down to 11 to 23 % (uncontracted cc-pVDZ) and the
 difference of the currents from the four-component ones from 0.28 % to 0.08 %
-(orbital part, uncontracted STO-3G, rms at four points). The default is no
-screening, so that existing results do not change.
+(orbital part, uncontracted STO-3G, rms at four points).
+
+Since 28 December 2026 the screening is the default of both exporters and of
+`x2c_scf`, `x2c_driver` and `export_x2c` (`DEFAULT_SCREENING` in
+`xdens2c.py`); `--screening none`, or `screening='none'`, gives the
+Hamiltonian of the bare nuclei, which is what PySCF's `x2c1e` and the files
+written before that date have. `x2c_core` itself has no screening unless
+asked. The JSON file records the choice as `spin_orbit_screening`. The reason
+for the change, ring currents with PBE0 in uncontracted Dyall double-zeta
+sets, largest difference from the four-component current strength over five
+integration planes, without and with the screening:
+
+| Ring | without / nA/T | with / nA/T |
+|---|---|---|
+| Thiophene | 0.0005 | 0.0006 |
+| Selenophene | 0.0018 | 0.0014 |
+| Tellurophene | 0.0067 | 0.0016 |
+| Polonophene | 0.0363 | 0.0027 |
+
+With the screening the spin part of the ring current agrees with the
+four-component one within 0.0003 nA/T in all four rings (polonophene: −0.1118
+four-component, −0.1146 without, −0.1121 with). For HBr and HI (Hartree–Fock
+and PBE) the error of the bond current falls from 0.005–0.023 to
+0.0002–0.007 nA/T.
 
 ## Version 2: open shells
 
@@ -335,8 +358,8 @@ spinors with explicit London phases.
 - `x2c`: generalised Hartree–Fock, or Kohn–Sham with `--xc`, with the
   one-electron spin–orbit X2C
   Hamiltonian and London orbitals, the open-shell counterpart of `x2c-giao`
-  (same Hamiltonian, same limits, `--screening snso` available and
-  recommended for g). g is the derivative of the energy of each determinant
+  (same Hamiltonian, same limits, with the screening of the spin–orbit
+  coupling by default). g is the derivative of the energy of each determinant
   with respect to the field, with the X2C transformation following the
   field. Hyperfine tensors and shieldings are not computed: they need the
   transformed hyperfine operator.
@@ -347,7 +370,7 @@ spinors with explicit London phases.
   between this current and that of `XDENS4C` is the picture-change error of
   the current operator alone.
 
-    xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer x2c --screening snso
+    xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer x2c
     xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer 4c
     xdens2c_open.py nh2.xyz nh2 --basis unc-cc-pvdz --producer x2c --xc PBE0 --grid 5
 

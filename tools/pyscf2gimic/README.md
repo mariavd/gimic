@@ -53,7 +53,7 @@ four-component exporter for molecules with unpaired electrons
 Curie part of the current,
 see "Version 3" in `doc/four-component-density-format.md`).
 `xdens2c_open.py` does the same at the two-component level: an X2C
-calculation with London orbitals (`--producer x2c`, optionally with screened
+calculation with London orbitals (`--producer x2c`, by default with screened
 spin-orbit coupling), or the two-component form of the four-component state
 (`--producer 4c`); see "Version 2" in `doc/two-component-density-format.md`.
 Both take `--xc` for LDA, GGA and global hybrids (GGA needs the `mcfun`
