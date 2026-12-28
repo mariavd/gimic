@@ -426,6 +426,12 @@ The field itself is written by ``--mode 3d`` runs with ``lorentz=on``
 added to the input, or on the numgrid grid with
 ``gimic-prepare --mode shielding --lorentz`` (see below).
 
+``stagnation-edges.py`` gives the strengths of single edges of the graph
+from the induced magnetic field that Turbomole's ``mpshift`` computes along
+the lines: ``stagnation-edges.py points --control control`` after the GIMIC
+run, then ``mpshift``, then ``stagnation-edges.py integrate`` (see
+:doc:`stagnation`).
+
 Shielding densities and magnetizability
 ---------------------------------------
 
