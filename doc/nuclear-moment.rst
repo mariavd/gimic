@@ -441,10 +441,14 @@ Three things to know:
 - The magnetic balance of the PySCF module is an approximation and not
   exactly symmetric in the two nuclei: the coupling from the moment of O
   and from the moment of H differ by 1e-4 relative for water.
-- The current of a point dipole is singular at both nuclei, more strongly
-  than in the non-relativistic case, because the contact interaction is
-  now part of it. Use a finer grid near the nuclei than for shieldings
-  (``--radial-precision``, ``--angular``) and check the convergence.
+- The integrand now contains the contact interaction and varies more
+  steeply at the nuclei than the orbital part alone. The default grid of
+  ``gimic-prepare`` (numgrid, 86 to 302 angular points) still gives the
+  isotropic couplings of H\ :sub:`2`\ O, H\ :sub:`2`\ S and
+  H\ :sub:`2`\ Se within 1e-3 relative of the analytic values (3e-4 for
+  the moment on Se). For heavier nuclei check with a larger ``--angular``.
+  The positive and negative contributions printed separately depend on the
+  grid much more than their sum.
 - Hartree-Fock only so far, with its triplet instabilities (see above), and
   the couplings have not yet been compared with another four-component
   program.

@@ -902,8 +902,12 @@ four-component program.
 
 - Closed shells, Dirac–Coulomb Hartree–Fock. No Kohn–Sham reference yet.
 - Point magnetic dipoles. The current is singular at both nuclei and the
-  integrand of (3) changes sign close to nucleus L: the grid has to be finer
-  near the nuclei than for shieldings, and the positive and negative
-  contributions that GIMIC prints converge more slowly than their sum.
+  integrand of (3) changes sign close to nucleus L. The default numgrid grid
+  of `gimic-prepare` (86 to 302 angular points) gives the isotropic couplings
+  of H2O, H2S and H2Se (uncontracted dyall.v2z) within 1e-3 relative of the
+  analytic ones, with the error growing with the nuclear charge (3e-4 for the
+  moment on Se); for heavier nuclei check with a larger `--angular`. The
+  positive and negative contributions that GIMIC prints converge more slowly
+  than their sum.
 - The basis-set demands are those of the Fermi-contact term: tight s
   functions, uncontracted sets.
