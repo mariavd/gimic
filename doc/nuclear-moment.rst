@@ -665,6 +665,21 @@ with none, one and two shells), although the integral of the perturbed τ
 itself grows with them for a point nucleus. From dyall.v2z to dyall.v3z it
 changes by 2 % (Se) and 9 % (Te).
 
+Prior work: the four-component current induced by a nuclear moment and
+the coupling density obtained from it with the Biot-Savart law were
+introduced and visualised in ReSpect by S. Komorovsky, K. Jakubowska,
+P. Świder, M. Repisky and M. Jaszuński, *J. Phys. Chem. A* **124**, 5157
+(2020), doi:10.1021/acs.jpca.0c02807 (eqs. 2 and 5 to 11, with restricted
+magnetic balance, for through-space Se-Se, Se-Te and Te-Te couplings).
+GIMIC integrates the same quantity. Two differences: they plot the
+isotropic density symmetrised over the two nuclei (their eq. 12), because
+the density from the moment of M and the one from the moment of N differ
+point by point although the isotropic integrals agree; GIMIC gives the
+density for the moment the current was computed for. And their ring
+currents around the nuclei, which they connect with the Fermi contact
+term (their section 2.1), are part of the same four-component current
+here and appear in ``--mode 3d --nucleus K``.
+
 The file format and the checks are in
 ``doc/four-component-density-format.md``, "Version 4".
 
