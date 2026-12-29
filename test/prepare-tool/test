@@ -575,6 +575,7 @@ ref_dg = [[2038.074, 1683.705, 1172.75], [1683.705, 1964.805, 2244.94], [1172.75
 GK = [0.403761, 5.58569468, 5.58569468]            # 14N, 1H
 G_E, M_P, KB, HARTREE_MHZ = 2.00231930436256, 1836.15267343, 3.166811563e-6, 6.579683920502e9
 atot, sspin, sorb, ssum, stens, dg, sg, sgiso = [], [], [], [], [], [], [], []
+kspin, jspin = [], []
 with open(os.path.join(wo, 'shielding', 'shieldings.txt')) as f:
     for line in f:
         w = line.split()
@@ -594,6 +595,10 @@ with open(os.path.join(wo, 'shielding', 'shieldings.txt')) as f:
             sorb.append(float(w[-1]))
         elif line.startswith('sigma orbital + spin'):
             ssum.append(float(w[-1]))
+        elif line.startswith('K spin row'):
+            kspin.append([float(x) for x in w[-3:]])
+        elif line.startswith('J spin (isotropic, Hz)'):
+            jspin.append(float(w[-1]))
 if len(atot) != 9 or len(stens) != 9 or len(sspin) != 3 or len(sorb) != 3 or len(ssum) != 3:
     sys.exit('shieldings.txt of --hyperfine lacks the tensors of the three nuclei')
 if len(dg) != 3 or len(sg) != 9 or len(sgiso) != 3:
@@ -621,6 +626,23 @@ for k in range(3):
 if worst_a > 0.03 or worst_s > 1e-3 or worst_sg > 1e-3:
     sys.exit('hyperfine tensors off by %.3g MHz, spin shieldings by a factor of 1 + %.3g, with g 1 + %.3g'
              % (worst_a, worst_s, worst_sg))
+# The coupling of two nuclei through the electron spin,
+# -S(S+1)/(3kT) A_L A_K^T, from the hyperfine tensors of PySCF: J in Hz and
+# the reduced tensor K in 10^19 T^2/J (row: first nucleus of the pair).
+if len(kspin) != 9 or len(jspin) != 3:
+    sys.exit('shieldings.txt of --hyperfine lacks the couplings through the electron spin')
+KT_HZ = KB*TEMP*HARTREE_MHZ*1e6
+worst_k = 0.0
+for n, (k, l) in enumerate(((0, 1), (0, 2), (1, 2))):
+    jten = [[-0.25*1e12*sum(ref_a[k][i][c]*ref_a[l][j][c] for c in range(3))/KT_HZ for j in range(3)] for i in range(3)]
+    jfac = GK[k]*GK[l]*(0.5/M_P)**2*HARTREE_MHZ*1e6/1.26726063e9
+    big = max(abs(x) for row in jten for x in row)
+    for i in range(3):
+        for j in range(3):
+            worst_k = max(worst_k, abs(kspin[3*n + i][j]*jfac - jten[i][j])/big)
+    worst_k = max(worst_k, abs(jspin[n] - sum(jten[i][i] for i in range(3))/3.0)/big)
+if worst_k > 2e-3:
+    sys.exit('couplings through the electron spin off by a fraction %.3g of their largest element' % worst_k)
 # refused without an open-shell density, and --temperature without --hyperfine
 for extra, word in ((['--hyperfine'], '--hyperfine needs an open-shell density'),
                     (['--gtensor'], '--gtensor needs an open-shell density'),

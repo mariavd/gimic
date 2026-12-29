@@ -541,7 +541,8 @@ def _nuclear_spin_densities_open(mf, atoms, parts):
 
     For a doublet this is the direct (response) part of the coupling of the
     spin multiplet. The part that goes through the electron spin, the product
-    of the two hyperfine couplings over kT, is not in it."""
+    of the two hyperfine couplings over kT, is not in it (GIMIC prints it
+    with hyperfine=on)."""
     from pyscf.prop.ssc import rhf as ssc_rhf
     mol = mf.mol
     orbs = []
@@ -1002,7 +1003,8 @@ def main():
             print('XDENS_NUC%s: sums and differences of alpha and beta in the closed-shell layout '
                   '(openshell=false; gimic-prepare --nucleus K without --openshell). The couplings '
                   'are the direct part at fixed spin projection%s; the part through the electron '
-                  'spin (hyperfine couplings over kT) is not included.'
+                  'spin (hyperfine couplings over kT) is printed by gimic-prepare --openshell '
+                  '--hyperfine.'
                   % (' and XDENS_NUC_SPIN' if a.coupling else '',
                      '' if mol.spin == 1 else ' of the state with the largest spin projection'))
 

@@ -419,10 +419,9 @@ closed shell does not need.
 - For a doublet this is the response part of the coupling of the spin
   multiplet. For higher spin it is the value of the state with the largest
   spin projection, which is not the average over the multiplet.
-- The part of the coupling that goes through the electron spin, the product
-  of the two hyperfine couplings divided by kT, is not included. The
-  hyperfine couplings themselves are available from ``gimic-prepare
-  --openshell --hyperfine``.
+- The part of the coupling that goes through the electron spin is a
+  separate, temperature-dependent term; see "Coupling through the electron
+  spin" below. The measured coupling is the sum of the two.
 - The shielding that the run prints from reciprocity is the orbital part
   only.
 
@@ -464,6 +463,59 @@ values, in 10^19 T^2 J^-1:
 The spin part is for the moment on H; with the moment on N the dipolar
 integral at H is 2e-5 less accurate on the default grid. The analytic spin
 values are scaled by (g_e/2)^2, which GIMIC includes.
+
+Coupling through the electron spin
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In a radical each nucleus is coupled to the electron spin by its hyperfine
+tensor, :math:`\mathbf{S}\cdot\mathbf{A}_K\cdot\mathbf{I}_K`. Nucleus K
+polarises the electron spin, and nucleus L feels that polarisation through
+its own hyperfine coupling. With the electron spin in thermal equilibrium
+the free energy contains
+
+.. math::
+
+   -\frac{S(S+1)}{3kT}\,
+   (\mathbf{I}_L\cdot\mathbf{A}_L^{T})\cdot(\mathbf{A}_K\cdot\mathbf{I}_K),
+
+a coupling between the two nuclei that adds to the direct one (P. J. Cherry,
+S. A. Rouf and J. Vaara, "Paramagnetic enhancement of nuclear spin-spin
+coupling"; it is the analogue of the hyperfine term of the shielding of
+Kurland and McGarvey, with nucleus K in the place of the external field).
+In reduced form, with the contact and dipolar field of the spin density at
+a nucleus, :math:`T_K = (8\pi/3)\rho_s(\mathbf{R}_K) + \int \rho_s
+(3\mathbf{r}\mathbf{r}^T - r^2)/r^5`,
+
+.. math::
+
+   K^{\rm spin}_{LK} = -\alpha^4 g_e^2\,\frac{S+1}{48\,S\,kT}\;
+   T_L\,T_K^{T} .
+
+``gimic-prepare --mode shielding --openshell --hyperfine`` (keyword
+``hyperfine=on``) prints it for every pair of the chosen nuclei after the
+hyperfine couplings, as "electron-spin coupling": the tensor, its isotropic
+part, the part from the two contact terms alone, and J in Hz.
+``--temperature`` sets T (298.15 K by default).
+
+- It is not small. NH2, UHF/6-31G, 298.15 K: J(N-H) = +422 Hz and J(H-H) =
+  -599 Hz through the electron spin, against +33 Hz and -26 Hz for the direct
+  couplings. UHF in this basis overestimates the hyperfine couplings (74 and
+  -132 MHz); with hyperfine couplings of a few tens of MHz the term is
+  still of the order of 100 Hz.
+- It does not depend directly on the distance between the two nuclei, only
+  on the spin density at each, and it falls as 1/T.
+- It assumes that kT is far above the hyperfine couplings and, for S > 1/2,
+  above the zero-field splitting, which is not included, and that the
+  electron spin relaxes fast compared with the hyperfine couplings. Whether
+  a splitting is resolved is a different matter: the lines of paramagnetic
+  molecules are usually broad.
+- Non-relativistic hyperfine couplings with the free-electron g factor.
+
+Check: GIMIC's values against the formula evaluated with analytic hyperfine
+integrals of PySCF and SI constants, NH2 as above: 421.897 against 421.917
+Hz (N-H) and -598.82 against -598.77 Hz (H-H); the difference is the
+dipolar integral on the default grid. ``test/prepare-tool`` compares the
+tensors with those from the hyperfine tensors of ``pyscf.prop.hfc``.
 
 Four-component couplings
 ------------------------
