@@ -365,7 +365,7 @@ with open(os.path.join(a.work_dir, 'shielding_E', 'gimic.inp')) as f:
 for extra, word in ((['--no-shielding', '--no-magnetizability'], 'nothing to compute'),
                     (['--nuclei', '13'], 'between 1 and 12'),
                     (['--openshell', '--spin-rotation'], 'closed-shell molecules only'),
-                    (['--openshell', '--nucleus', '1'], 'closed-shell molecules only')):
+                    (['--openshell', '--nucleus', '1'], '--nucleus does not go with --openshell')):
     r = subprocess.run([sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--suffix', 'x',
                         '--yes'] + extra, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        universal_newlines=True)
