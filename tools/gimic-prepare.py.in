@@ -244,20 +244,35 @@ def nucleus_setting(args, rec, natoms):
     # PySCF separates matrices by blank lines. Catch mixed exports from
     # older runs, but continue to support MOL + XDENS_NUC alone.
     if os.path.isfile('XDENS'):
+        def blocks(f, most):
+            out, cur = [], []
+            for line in f:
+                if line.strip():
+                    try:
+                        cur.append(float(line))
+                    except ValueError:
+                        return None
+                elif cur:
+                    out.append(cur)
+                    cur = []
+                    if len(out) == most:
+                        return out
+            return out + [cur] if cur else out
         with open('XDENS') as uniform, open('XDENS_NUC') as nuclear:
             nuclear.readline()
             nuclear.readline()
-            for line in nuclear:
-                if not line.strip():
-                    break
-                try:
-                    same = math.isclose(float(line), float(uniform.readline()),
-                                        rel_tol=1e-10, abs_tol=1e-12)
-                except ValueError:
-                    same = False
-                if not same:
-                    sys.exit('XDENS and XDENS_NUC have different ground-state densities. '
-                             'Regenerate both files from the same calculation.')
+            ground = blocks(nuclear, 1)
+            ref = blocks(uniform, 5)
+        close = lambda x, y: len(x) == len(y) and all(
+            math.isclose(u, v, rel_tol=1e-10, abs_tol=1e-12) for u, v in zip(x, y))
+        same = bool(ground and ref) and close(ground[0], ref[0])
+        if not same and ground and ref and len(ref) == 5:
+            # UHF/UKS: XDENS holds the alpha matrices, then the beta ones,
+            # and XDENS_NUC the sums of alpha and beta
+            same = len(ref[0]) == len(ref[4]) and close(ground[0], [u + v for u, v in zip(ref[0], ref[4])])
+        if not same:
+            sys.exit('XDENS and XDENS_NUC have different ground-state densities. '
+                     'Regenerate both files from the same calculation.')
     return k
 
 
@@ -2460,7 +2475,8 @@ def main_shielding(args, ask, rec):
             sys.exit('--openshell does not go with %s' % ('two-component densities (XDENS_2C)' if TWO_C else
                                                          'four-component densities (XDENS4C)'))
         if nuc_wanted:
-            sys.exit('--nucleus is for closed-shell molecules only')
+            sys.exit('--nucleus does not go with --openshell: XDENS_NUC of a UHF or UKS calculation '
+                     'holds the sums of the alpha and beta densities and is read as a closed-shell file')
         if args.rotational_g or args.spin_rotation or (rec and (rec.get('rotational_g') or rec.get('spin_rotation'))):
             sys.exit('--rotational-g and --spin-rotation are for closed-shell molecules only')
     hyperfine = args.hyperfine or bool(rec and rec.get('hyperfine'))

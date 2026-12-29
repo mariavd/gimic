@@ -1373,12 +1373,15 @@ contains
         real(DP), parameter :: PI_C = 3.14159265358979324d0
         character(len=12), dimension(4), parameter :: names = &
             (/ 'spin_density', 'hfc_dip_xx  ', 'hfc_dip_yy  ', 'hfc_dip_zz  ' /)
+        real(DP), parameter :: fac_au2si = 1.26726063d9
         real(DP), allocatable :: wg(:), coord(:,:), rnuc(:,:), tnuc(:,:), &
-            rhonuc(:), gnuc(:), vdata(:,:)
+            rhonuc(:), gnuc(:), vdata(:,:), tspin(:,:,:)
         integer(int32), allocatable :: cells(:,:)
         integer, allocatable :: nuclei(:)
         logical, allocatable :: nmr_default(:)
-        real(DP), dimension(3,3) :: sd, a, sig
+        real(DP), dimension(3,3) :: sd, a, sig, kten
+        real(DP) :: kfac, kiso, jfac
+        integer :: n2, k2
         real(DP), dimension(3) :: r
         real(DP) :: nspin, s, pk, fc, r2, r5, to_mhz, sfac, siso, gfc
         integer :: i, k, n, l, m, npts, natoms, ncells, dummy, z
@@ -1469,7 +1472,7 @@ contains
         write(*,*) "tensors: row = component of the nuclear spin, column ="
         write(*,*) "component of the electron spin (A) or of the field (sigma)"
 
-        allocate(vdata(npts,4))
+        allocate(vdata(npts,4), tspin(3,3,size(nuclei)))
         do n=1, size(nuclei)
             k = nuclei(n)
             sd = 0.d0
@@ -1487,6 +1490,11 @@ contains
                 end do
             end do
             fc = 8.d0*PI_C/3.d0*rhonuc(k)
+            ! contact and dipolar field of the spin density at the nucleus
+            tspin(:,:,n) = sd
+            do l=1, 3
+                tspin(l,l,n) = tspin(l,l,n) + fc
+            end do
 
             write(*,*) ""
             write(*,"(X,A,I0,X,A2)") "hyperfine coupling of atom ", k, &
@@ -1574,8 +1582,61 @@ contains
             write(*,*) "****************************************************"
         end do
 
+        ! Spin-spin coupling through the electron spin. With the hyperfine
+        ! Hamiltonian S.A_K.I_K + S.A_L.I_L and the electron spin in thermal
+        ! equilibrium (kT far above the hyperfine and zero-field
+        ! splittings), the free energy has the term
+        !   -S(S+1)/(3kT) (I_L.A_L^T)(A_K.I_K)
+        ! (Cherry, Rouf and Vaara, "Paramagnetic enhancement of nuclear
+        ! spin-spin coupling"; the analogue of the Kurland-McGarvey
+        ! shielding). In reduced form, with A_K = alpha^2 g_e g_K /
+        ! (8 S m_p) T_K and M_K = g_K I_K / (2 m_p):
+        !   K(a at L, b at K) = -alpha^4 g_e^2 (S+1)/(48 S kT)
+        !                       sum_c T_L(a,c) T_K(b,c)
+        if (size(nuclei) > 1) then
+            kfac = -ALPHA_FS**4*G_ELECTRON**2*(s + 1.d0) &
+                /(48.d0*s*KBOLTZ_AU*settings%temperature)*fac_au2si
+            write(*,*) ""
+            write(*,*) "spin-spin coupling through the electron spin"
+            write(*,*) "-S(S+1)/(3kT) A_L A_K^T: the two hyperfine couplings &
+                &and the"
+            write(*,*) "thermal average of the electron spin; add it to the &
+                &direct"
+            write(*,*) "coupling (nucleus=K). tensors: row = component at &
+                &the first"
+            write(*,*) "nucleus, column = component of the second"
+            write(*,"(X,A,F10.2,A)") "temperature: ", settings%temperature, &
+                " K"
+            do n=1, size(nuclei)
+                do n2=n+1, size(nuclei)
+                    k = nuclei(n)
+                    k2 = nuclei(n2)
+                    kten = kfac*matmul(tspin(:,:,n), transpose(tspin(:,:,n2)))
+                    kiso = (kten(1,1) + kten(2,2) + kten(3,3))/3.d0
+                    write(*,*) ""
+                    write(*,"(X,A,I0,3A,I0,3A)") "electron-spin coupling ", &
+                        k, " (", trim(this%symbols(k)), ") - ", k2, " (", &
+                        trim(this%symbols(k2)), ")"
+                    write(*,*) "reduced coupling tensor K in 10^19 T^2 J^-1"
+                    do l=1, 3
+                        write(*,"(X,A,I1,3F16.6)") "K spin row ", l, kten(l,:)
+                    end do
+                    write(*,"(X,A,F16.6)") "K spin (isotropic)    = ", kiso
+                    write(*,"(X,A,F16.6)") "K spin, contact only  = ", &
+                        kfac*(8.d0*PI_C/3.d0)**2*rhonuc(k)*rhonuc(k2)
+                    if (gnuc(k) /= 0.d0 .and. gnuc(k2) /= 0.d0) then
+                        jfac = gnuc(k)*gnuc(k2)*(0.5d0/PROTON_MASS_AU)**2 &
+                            *HARTREE_KHZ*1.d3/fac_au2si
+                        write(*,"(X,A,F16.6)") "J spin (isotropic, Hz)= ", &
+                            kiso*jfac
+                    end if
+                end do
+            end do
+            write(*,*) "****************************************************"
+        end if
+
         deallocate(wg, coord, nuclei, gnuc, nmr_default, rnuc, tnuc, rhonuc, &
-            vdata)
+            vdata, tspin)
         if (allocated(cells)) deallocate(cells)
     end subroutine
 

@@ -930,10 +930,14 @@ hyperfine=off
     Open shells only (``openshell=true``): compute the hyperfine coupling
     tensors (Fermi contact and spin-dipole part) of the nuclei chosen with
     ``nuclei`` and the spin part of their shieldings from the spin density,
-    and write ``hfc_<N>.vtu`` (see :doc:`hyperfine`).
+    and write ``hfc_<N>.vtu`` (see :doc:`hyperfine`). For every pair of
+    these nuclei the spin-spin coupling through the electron spin is
+    printed as well (see :doc:`nuclear-moment`, "Coupling through the
+    electron spin").
 
 temperature=298.15
-    The temperature in K for the spin part of the shieldings, and for the
+    The temperature in K for the spin part of the shieldings and of the
+    spin-spin couplings (through the electron spin), and for the
     thermal average of the current of open-shell ``XDENS4C`` files.
 
 gtensor=off

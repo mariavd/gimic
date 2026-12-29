@@ -125,7 +125,7 @@ to three decimals.
 two-component, spin-orbit ones; see `doc/four-component-density-format.md` and
 `doc/two-component-density-format.md`. `xdens4c.py --nuclei 1 2` writes the
 four-component response to the magnetic moments of those nuclei
-(`XDENS4C_NUC`, Dirac–Hartree–Fock), from which GIMIC with `nucleus=K`
+(`XDENS4C_NUC`; Dirac–Hartree–Fock, or Kohn–Sham with `--xc`, no meta-GGAs), from which GIMIC with `nucleus=K`
 integrates the whole spin–spin coupling. `xdens4c_open.py` is the
 four-component exporter for molecules with unpaired electrons
 (Kramers-unrestricted Hartree–Fock, or Kohn–Sham with `--xc`; orbital and
@@ -175,7 +175,13 @@ that `pyscf2gimic.py` refuses real `pyscf.london` calculations.
   (`gimic-prepare --openshell`). Checked on the NH2 radical in a general
   orientation (UHF and UKS/B3LYP, def2-SVP): the full shielding tensors that
   GIMIC integrates agree with `pyscf.prop.nmr` UHF/UKS to 1e-4 ppm. The
-  nuclear-moment densities (`--nuclei`) are closed-shell only.
+  nuclear-moment densities (`--nuclei`, `--coupling`) of UHF and UKS are
+  written as sums of alpha and beta (`XDENS_NUC`) and as the change of the
+  spin density (`XDENS_NUC_SPIN`), in the closed-shell layouts: the direct
+  coupling at fixed spin projection, see `doc/nuclear-moment.rst`. They need
+  the Coulomb term in `pyscf.prop.ssc.uhf` (mariavd/pyscf-properties, pull
+  request 17) only for a comparison with that module; the exporter solves the
+  spin responses itself.
 - Meta-GGA functionals, closed and open shell, with the fork
   https://github.com/mariavd/pyscf-properties (`PYSCF_EXT_PATH`), which has
   their response with London orbitals. `--tau-gauge dobson` (default,
