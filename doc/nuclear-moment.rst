@@ -479,9 +479,11 @@ the free energy contains
    (\mathbf{I}_L\cdot\mathbf{A}_L^{T})\cdot(\mathbf{A}_K\cdot\mathbf{I}_K),
 
 a coupling between the two nuclei that adds to the direct one (P. J. Cherry,
-S. A. Rouf and J. Vaara, "Paramagnetic enhancement of nuclear spin-spin
-coupling"; it is the analogue of the hyperfine term of the shielding of
-Kurland and McGarvey, with nucleus K in the place of the external field).
+S. A. Rouf and J. Vaara, *J. Chem. Theory Comput.* **13**, 1275 (2017),
+doi:10.1021/acs.jctc.6b01080, eq. 6 with the dyadic of eq. 8; it is the
+analogue of the hyperfine term of the shielding of Kurland and McGarvey,
+with nucleus K in the place of the external field, and was put forward
+before by J. Autschbach, *Annu. Rep. Comput. Chem.* **11**, 3 (2015)).
 In reduced form, with the contact and dipolar field of the spin density at
 a nucleus, :math:`T_K = (8\pi/3)\rho_s(\mathbf{R}_K) + \int \rho_s
 (3\mathbf{r}\mathbf{r}^T - r^2)/r^5`,
@@ -500,16 +502,23 @@ part, the part from the two contact terms alone, and J in Hz.
 - It is not small. NH2, UHF/6-31G, 298.15 K: J(N-H) = +422 Hz and J(H-H) =
   -599 Hz through the electron spin, against +33 Hz and -26 Hz for the direct
   couplings. UHF in this basis overestimates the hyperfine couplings (74 and
-  -132 MHz); with hyperfine couplings of a few tens of MHz the term is
-  still of the order of 100 Hz.
+  -132 MHz). For a doublet J = -A\ :sub:`L` A\ :sub:`K`/(4kT/h) with kT/h =
+  6.2e12 Hz at 298 K: two couplings of 30 MHz give 36 Hz, two of 1 MHz
+  0.04 Hz. Cherry et al. find up to 9.4 Hz for the carbon-carbon couplings
+  of the ligand in Gd-DOTA (S = 7/2) and mostly below 2 Hz in 3d
+  complexes, where the nuclei of interest are far from the spin.
 - It does not depend directly on the distance between the two nuclei, only
   on the spin density at each, and it falls as 1/T.
 - It assumes that kT is far above the hyperfine couplings and, for S > 1/2,
-  above the zero-field splitting, which is not included, and that the
+  above the zero-field splitting, which is not included (Cherry et al.
+  give the general form, with the thermal average of S\ :sub:`a` S\ :sub:`b`
+  over the zero-field-split levels in the place of S(S+1)/3), and that the
   electron spin relaxes fast compared with the hyperfine couplings. Whether
   a splitting is resolved is a different matter: the lines of paramagnetic
   molecules are usually broad.
-- Non-relativistic hyperfine couplings with the free-electron g factor.
+- Non-relativistic hyperfine couplings (contact and dipolar) with the
+  free-electron g factor. The spin-orbit corrections to the hyperfine
+  tensors, which Cherry et al. include, are missing.
 
 Check: GIMIC's values against the formula evaluated with analytic hyperfine
 integrals of PySCF and SI constants, NH2 as above: 421.897 against 421.917

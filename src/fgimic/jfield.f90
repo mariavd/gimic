@@ -1587,8 +1587,8 @@ contains
         ! equilibrium (kT far above the hyperfine and zero-field
         ! splittings), the free energy has the term
         !   -S(S+1)/(3kT) (I_L.A_L^T)(A_K.I_K)
-        ! (Cherry, Rouf and Vaara, "Paramagnetic enhancement of nuclear
-        ! spin-spin coupling"; the analogue of the Kurland-McGarvey
+        ! (Cherry, Rouf and Vaara, J. Chem. Theory Comput. 13, 1275 (2017),
+        ! eq. 6 with eq. 8; the analogue of the Kurland-McGarvey
         ! shielding). In reduced form, with A_K = alpha^2 g_e g_K /
         ! (8 S m_p) T_K and M_K = g_K I_K / (2 m_p):
         !   K(a at L, b at K) = -alpha^4 g_e^2 (S+1)/(48 S kT)
