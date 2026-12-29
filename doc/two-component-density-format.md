@@ -221,7 +221,9 @@ changes for this.
   four-component calculation.
 - Not available with `--spin-free` (the spin-dependent part is removed after
   the decoupling, so there is no four-component state that it belongs to).
-  With `--screening snso` the decoupling is still that of the bare nuclei.
+  With the screening of the spin–orbit coupling (the default) the decoupling
+  is that of the screened one-electron problem, because the screening is
+  applied to the Dirac matrix before the decoupling.
 - Checks: the density integrates to the number of electrons (7·10⁻¹⁵), and
   GIMIC reproduces the exporter's reference points within 3·10⁻¹⁰ au. HF
   molecule, uncontracted STO-3G, shell at 0.03 bohr from F: the current
