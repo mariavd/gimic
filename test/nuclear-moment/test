@@ -510,6 +510,25 @@ def prepare(args):
     r = run('--mode', '3d', '--nucleus', '2')
     if r.returncode == 0 or 'different ground-state densities' not in r.stdout:
         fail('gimic-prepare must reject a mismatched XDENS')
+    # XDENS of a UHF or UKS calculation: the alpha matrices, then the beta
+    # ones; XDENS_NUC then holds the sum of the two ground-state densities
+    with open(os.path.join(work, 'XDENS_NUC')) as f:
+        ground = f.read().split('\n\n')[0].splitlines()[2:]
+
+    def open_shell_xdens(alpha, beta):
+        with open(os.path.join(work, 'XDENS'), 'w') as f:
+            for share in (alpha, beta):
+                for scale in (share, 0.0, 0.0, 0.0):
+                    f.write(''.join('{0:.16e}\n'.format(scale*float(x)) for x in ground) + '\n')
+    open_shell_xdens(0.6, 0.4)
+    shutil.rmtree(d)
+    r = run('--mode', '3d', '--nucleus', '2')
+    if r.returncode != 0:
+        fail('gimic-prepare --nucleus must accept the XDENS of an open-shell calculation\n' + r.stdout[-2000:])
+    open_shell_xdens(0.6, 0.3)
+    r = run('--mode', '3d', '--nucleus', '2')
+    if r.returncode == 0 or 'different ground-state densities' not in r.stdout:
+        fail('gimic-prepare must reject an open-shell XDENS of another density')
     os.remove(os.path.join(work, 'XDENS'))
     r = run('--mode', '3d', '--nucleus', '4')
     if r.returncode == 0 or 'atom numbers between 1 and 3' not in r.stdout:

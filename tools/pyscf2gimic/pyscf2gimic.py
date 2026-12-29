@@ -320,6 +320,22 @@ def _check_closed_shell(mf, what='the densities of nuclear moments'):
     check_field_free_reference(mf)
 
 
+def _check_nuclear_reference(mf):
+    """Closed-shell RHF/RKS, or UHF/UKS for molecules with unpaired
+    electrons (the response at fixed spin projection)."""
+    if isinstance(mf, scf.rohf.ROHF) or not isinstance(mf, (scf.hf.RHF, scf.uhf.UHF)):
+        raise NotImplementedError('the densities of nuclear moments are for RHF/RKS and '
+                                  'UHF/UKS only')
+    if not mf.converged:
+        raise RuntimeError('SCF not converged')
+    check_field_free_reference(mf)
+
+
+def _total_density(mf):
+    d = mf.make_rdm1()
+    return d[0] + d[1] if is_open_shell(mf) else d
+
+
 def _check_reference(mf):
     if isinstance(mf, scf.rohf.ROHF) or not isinstance(mf, (scf.hf.RHF, scf.uhf.UHF)):
         raise NotImplementedError('pyscf2gimic handles RHF/RKS and UHF/UKS only')
@@ -368,6 +384,22 @@ def nuclear_perturbed_densities(mf, atoms):
     on a gauge origin."""
     from pyscf.prop import ssc
     from pyscf.prop.ssc import rhf as ssc_rhf
+    if is_open_shell(mf):
+        # alpha and beta respond separately; the current of the orbital
+        # coupling needs their sum only
+        from pyscf.prop.ssc import uhf as ssc_uhf
+        sscobj = ssc.UKS(mf) if isinstance(mf, dft.rks.KohnShamDFT) else ssc.UHF(mf)
+        sscobj.cphf = True
+        sscobj.conv_tol = 1e-11
+        h1 = ssc_uhf.make_h1_pso(mf.mol, mf.mo_coeff, mf.mo_occ, list(atoms))
+        mo1, _ = ssc_uhf.solve_mo1(sscobj, h1=h1)
+        d = 0
+        for s in (0, 1):
+            occ = mf.mo_occ[s] > 0
+            co, cv = mf.mo_coeff[s][:, occ], mf.mo_coeff[s][:, ~occ]
+            m = np.asarray(mo1[s]).reshape(len(atoms), 3, cv.shape[1], co.shape[1])
+            d = d + np.einsum('pa,kxai,qi->kxpq', cv, m, co)
+        return d - d.transpose(0, 1, 3, 2)
     if isinstance(mf, dft.rks.KohnShamDFT):
         sscobj = ssc.RKS(mf)
     else:
@@ -387,11 +419,13 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
     """Write MOL and the densities for currents induced by nuclear magnetic
     moments: a line with the number of nuclei, a line with their indices
     (1-based, the order of MOL), then the density matrix and three perturbed
-    density matrices (m_x, m_y, m_z) per nucleus, each as in XDENS."""
-    _check_closed_shell(mf)
+    density matrices (m_x, m_y, m_z) per nucleus, each as in XDENS. For
+    UHF/UKS the matrices are the sums of alpha and beta, in the same
+    closed-shell layout: read the file with openshell=false."""
+    _check_nuclear_reference(mf)
     mol, blocks, f = _to_gimic(mf)
     d1 = nuclear_perturbed_densities(mf, atoms)
-    dms = [f(mf.make_rdm1())] + [-2.0 * f(x) for k in range(len(atoms)) for x in d1[k]]
+    dms = [f(_total_density(mf))] + [-2.0 * f(x) for k in range(len(atoms)) for x in d1[k]]
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     target = outdir / fname
@@ -407,8 +441,10 @@ def write_gimic_nuclear(mf, atoms, outdir='.', fname='XDENS_NUC'):
             existing = outdir / 'MOL'
             if not existing.exists() or existing.read_bytes() != molfile.read_bytes():
                 raise ValueError('MOL differs from the existing calculation. Use a fresh directory.')
+            # an open-shell XDENS starts with the alpha density
+            first = f(mf.make_rdm1()[0]) if is_open_shell(mf) else dms[0]
             with uniform.open() as fh:
-                for column in dms[0].T:
+                for column in first.T:
                     saved = np.fromiter((float(fh.readline()) for _ in column), dtype=float)
                     if not np.allclose(saved, column, rtol=1e-10, atol=1e-12):
                         raise ValueError('XDENS has a different ground state. Use a fresh directory.')
@@ -455,6 +491,8 @@ def nuclear_spin_densities(mf, atoms, parts='fc'):
         raise ValueError("parts: 'fc' or 'full'")
     from pyscf.prop import ssc
     from pyscf.prop.ssc import rhf as ssc_rhf
+    if is_open_shell(mf):
+        return _nuclear_spin_densities_open(mf, atoms, parts)
     if isinstance(mf, dft.rks.KohnShamDFT):
         sscobj = ssc.RKS(mf)
     else:
@@ -488,6 +526,78 @@ def nuclear_spin_densities(mf, atoms, parts='fc'):
             # rho_alpha - rho_beta = 2 sum_ai mo1_ai phi_a phi_i
             d = cv @ mo1 @ co.T
             dms.append(d + d.T)
+        out.append(dms)
+    return np.asarray(out)
+
+
+def _nuclear_spin_densities_open(mf, atoms, parts):
+    """nuclear_spin_densities() for UHF/UKS: the response to O s_z at the
+    spin projection of the determinant. The alpha and beta orbitals respond
+    to +O/2 and -O/2; unlike in a closed shell their densities do not change
+    by opposite amounts, so the charge density responds too and the induced
+    potential has its Coulomb term. The matrices returned are those of the
+    change of rho_alpha - rho_beta in the normalisation of the closed-shell
+    ones (identical for a closed-shell molecule run as UHF).
+
+    For a doublet this is the direct (response) part of the coupling of the
+    spin multiplet. The part that goes through the electron spin, the product
+    of the two hyperfine couplings over kT, is not in it."""
+    from pyscf.prop.ssc import rhf as ssc_rhf
+    mol = mf.mol
+    orbs = []
+    for s in (0, 1):
+        occ = mf.mo_occ[s] > 0
+        e = mf.mo_energy[s]
+        orbs.append((mf.mo_coeff[s][:, occ], mf.mo_coeff[s][:, ~occ],
+                     1.0 / (e[~occ][:, None] - e[occ][None, :])))
+    vresp = mf.gen_response(with_j=True, hermi=1)
+    sign = (0.5, -0.5)                      # s_z = sigma_z / 2
+
+    def densities(mo1):
+        d = [cv @ m @ co.T for (co, cv, _), m in zip(orbs, mo1)]
+        return np.array([x + x.T for x in d])
+
+    def solve(t, what):
+        """(e_a - e_i) x + v[x] = -h1 for both spins, by fixed-point
+        iterations accelerated with a Krylov solver."""
+        h1 = [f * cv.T @ t @ co for f, (co, cv, _) in zip(sign, orbs)]
+        sizes = [h.size for h in h1]
+        pack = lambda xs: np.concatenate([x.ravel() for x in xs])
+        unpack = lambda x: [x[:sizes[0]].reshape(h1[0].shape), x[sizes[0]:].reshape(h1[1].shape)]
+
+        def vind(x):
+            v = vresp(densities(unpack(np.asarray(x).ravel())))
+            return pack([cv.T @ v[k] @ co * eai for k, (co, cv, eai) in enumerate(orbs)])
+        b = pack([-h * eai for h, (_, _, eai) in zip(h1, orbs)])
+        x = np.zeros_like(b)
+        rhs = b
+        for _ in range(8):
+            # PySCF's Krylov solver stops near a relative residual of 1e-7
+            scale = np.linalg.norm(rhs)
+            x = x + scale * np.asarray(lib.krylov(vind, rhs / scale, tol=1e-10, verbose=0,
+                                                  max_cycle=200)).ravel()
+            rhs = b - x - vind(x)
+            res = np.linalg.norm(rhs) / np.linalg.norm(b)
+            if res < 1e-11:
+                break
+        if not res < 1e-8:
+            raise RuntimeError('The response to the %s did not converge (relative residual '
+                               '%.1e).' % (what, res))
+        d = densities(unpack(x))
+        return 0.5 * (d[0] - d[1])
+
+    out = []
+    for ia in atoms:
+        ao = mol.eval_gto('GTOval', mol.atom_coord(ia).reshape(1, 3))[0]
+        contact = 8 * np.pi / 3 * np.outer(ao, ao)
+        dms = [solve(contact, 'Fermi-contact operator of atom %d' % (ia + 1))]
+        if parts == 'full':
+            fcsd = ssc_rhf._get_integrals_fcsd(mol, ia)
+            for a, b in SD_COMPONENTS:
+                t = 0.5 * (fcsd[a, b] + fcsd[b, a])
+                if a == b:
+                    t = t - contact
+                dms.append(solve(t, 'spin-dipole operator of atom %d' % (ia + 1)))
         out.append(dms)
     return np.asarray(out)
 
@@ -538,11 +648,11 @@ def write_gimic_nuclear_spin(mf, atoms, outdir='.', fname='XDENS_NUC_SPIN', part
     the spin-dipole components xx, xy, xz, yy, yz, zz), then the density
     matrix and the response matrices of each nucleus, each as in XDENS. MOL must be the one of the same calculation (write_gimic_nuclear
     writes it)."""
-    _check_closed_shell(mf)
+    _check_nuclear_reference(mf)
     mol, blocks, f = _to_gimic(mf)
     d1 = nuclear_spin_densities(mf, atoms, parts)
     nresp = d1.shape[1]
-    dms = [f(mf.make_rdm1())] + [f(x) for k in range(len(atoms)) for x in d1[k]]
+    dms = [f(_total_density(mf))] + [f(x) for k in range(len(atoms)) for x in d1[k]]
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     target = outdir / fname
@@ -798,7 +908,7 @@ def run(mf, outdir='.', nuclei=None, tau_gauge='dobson', orbitals=None,
         if isinstance(orbitals, str):
             orbitals = parse_orbital_groups(orbitals, mf)
     if nuclei:
-        _check_closed_shell(mf)
+        _check_nuclear_reference(mf)
         if isinstance(mf, dft.rks.KohnShamDFT) and mf._numint._xc_type(mf.xc) == 'MGGA':
             raise NotImplementedError('the densities of nuclear moments are not available '
                                       'for meta-GGA functionals')
@@ -859,8 +969,6 @@ def main():
     p.add_argument('-o', '--outdir', default='.')
     a = p.parse_args()
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.spin, cart=a.cart, verbose=4)
-    if mol.spin != 0 and a.nuclei:
-        p.error('--nuclei is for closed-shell molecules only')
     if mol.spin != 0 and a.orbitals:
         p.error('--orbitals is for closed-shell molecules only')
     if a.hf:
@@ -890,6 +998,13 @@ def main():
     if mol.spin:
         print('Open-shell density (alpha, then beta): set openshell=true in the GIMIC input, '
               'or use gimic-prepare --openshell')
+        if a.nuclei:
+            print('XDENS_NUC%s: sums and differences of alpha and beta in the closed-shell layout '
+                  '(openshell=false; gimic-prepare --nucleus K without --openshell). The couplings '
+                  'are the direct part at fixed spin projection%s; the part through the electron '
+                  'spin (hyperfine couplings over kT) is not included.'
+                  % (' and XDENS_NUC_SPIN' if a.coupling else '',
+                     '' if mol.spin == 1 else ' of the state with the largest spin projection'))
 
 
 if __name__ == '__main__':

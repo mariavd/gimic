@@ -26,8 +26,9 @@ Input
 -----
 
 Besides ``MOL``, a file with the perturbed densities of the PSO operator is
-needed, three per nucleus. ``pyscf2gimic.py`` writes it (closed-shell
-Hartree-Fock and DFT):
+needed, three per nucleus. ``pyscf2gimic.py`` writes it (Hartree-Fock and
+DFT; for molecules with unpaired electrons see "Molecules with unpaired
+electrons" below):
 
 ::
 
@@ -396,6 +397,73 @@ Hz there):
 - The spin-dipole and orbital parts are small for couplings to hydrogen
   across single bonds, but not in general: 12.6 Hz of spin-dipole coupling
   between the carbons of ethyne, and half of the coupling in HF is orbital.
+
+Molecules with unpaired electrons
+---------------------------------
+
+Experimental. ``pyscf2gimic.py --spin N --nuclei ... --coupling full`` writes
+the same two files from a UHF or UKS calculation, and GIMIC reads them
+unchanged, with ``openshell=false``: ``XDENS_NUC`` holds the sums of the
+alpha and beta matrices, and ``XDENS_NUC_SPIN`` the change of the spin
+density. ``gimic-prepare --nucleus K`` is used as for a closed shell
+(without ``--openshell``).
+
+What is computed is the direct coupling at a fixed spin projection of the
+electrons: the second derivative of the energy of the UHF or UKS determinant
+with respect to the two nuclear moments, with the electron spin along z in
+the spin operators. In an open shell a spin-dependent perturbation changes
+the alpha and beta densities by different amounts, so the charge density
+responds as well and the induced potential has a Coulomb term, which a
+closed shell does not need.
+
+- For a doublet this is the response part of the coupling of the spin
+  multiplet. For higher spin it is the value of the state with the largest
+  spin projection, which is not the average over the multiplet.
+- The part of the coupling that goes through the electron spin, the product
+  of the two hyperfine couplings divided by kT, is not included. The
+  hyperfine couplings themselves are available from ``gimic-prepare
+  --openshell --hyperfine``.
+- The shielding that the run prints from reciprocity is the orbital part
+  only.
+
+Checks (NH2, 6-31G, not a production basis): the unrestricted response of
+``pyscf.prop.ssc`` agrees with finite nuclear moments in the SCF to 3e-5
+(UHF and LDA), after the Coulomb term was added to it
+(mariavd/pyscf-properties, pull request 17). GIMIC against those analytic
+values, in 10^19 T^2 J^-1:
+
+.. list-table::
+   :header-rows: 1
+
+   * - coupling
+     - UHF analytic
+     - UHF GIMIC
+     - PBE0 analytic
+     - PBE0 GIMIC
+   * - N-H orbital
+     - -3.080056
+     - -3.080064
+     - -3.265076
+     - -3.265083
+   * - N-H contact + dipolar
+     - 41.159900
+     - 41.159898
+     - 28.669395
+     - 28.669394
+   * - H-H orbital
+     - -0.432359
+     - -0.432369
+     - -0.420708
+     - -0.420718
+   * - H-H contact + dipolar
+     - -1.753170
+     - -1.753187
+     - -0.483811
+     - -0.483823
+
+The spin part is for the moment on H; with the moment on N the dipolar
+integral at H is 2e-5 less accurate on the default grid. The analytic spin
+values are scaled by (g_e/2)^2, which GIMIC includes.
 
 Four-component couplings
 ------------------------
