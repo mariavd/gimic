@@ -627,7 +627,7 @@ whose coupling is small; use the finer grid for such couplings. The other
 definition of the spin density, ψ\ :sup:`†`\ βΣψ (the default of PySCF),
 changes the couplings by 5e-5 for water and 2e-3 for H\ :sub:`2`\ Te.
 These basis sets are for comparing programs: from dyall.v2z to dyall.v3z
-the coupling of H\ :sub:`2`\ Te changes by 15 %.
+the coupling of H\ :sub:`2`\ Te changes by 15 % (TPSS).
 
 Meta-GGA functionals (``pyscf.prop.ssc.dks`` only, not exported). With the
 gauge-invariant kinetic energy density τ − \|j\|\ :sup:`2`/2n the vector
