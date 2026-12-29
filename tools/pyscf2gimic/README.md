@@ -100,6 +100,9 @@ shell only. From Python: `pyscf2gimic.run(mf, orbitals={'pi': [16, 19, 20]})`
   (0.05 hartree by default) to one of its members and coupled to it by the
   field, it prints the pairs and writes nothing. Put such orbitals into the
   same group, where the choice of definition cancels, or use `symmetric`.
+  The check covers all three field directions, since the files hold the
+  densities for all three, so a grouping can be refused because of a
+  direction that is not used afterwards.
   Benzene: `core=1-6;valence=7-21` and the sigma/pi split pass, `all` is
   refused because of orbitals 13 and 14.
 
