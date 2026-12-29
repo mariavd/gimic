@@ -596,9 +596,65 @@ Things to know:
   printed separately depend on the grid much more than their sum.
 - Hartree-Fock (with its triplet instabilities, see above) or Kohn-Sham
   with LDA, GGA and hybrid functionals: ``xdens4c.py ... --nuclei 1 2 --xc
-  pbe0``. No meta-GGAs. The Kohn-Sham couplings are checked against
-  finite differences and the non-relativistic limit, not yet against
-  another four-component program.
+  pbe0``. The comparison with DIRAC and ReSpect follows below. No
+  meta-GGAs in the export: the PySCF module computes them (see below), but
+  they contain a term that is not part of the current.
+
+The same molecules with Kohn-Sham (spin density ψ\ :sup:`†`\ Σψ, as in
+DIRAC and ReSpect, ``--spin-density sigma``; LDA is Slater with VWN5):
+
+::
+
+                                   H2O       H2S       H2Se      H2Te
+    LDA   PySCF, RKB               36.0936   19.9648   -2.8243   -39.6349
+          DIRAC, RKB               36.0936   19.9647   -2.8243   -39.6348
+          PySCF, RMB, moment on X  36.1666   19.9975   -2.7958   -39.6191
+          ReSpect, RMB, mom. on X  36.1615   19.9943   -2.8089   -39.6392
+    PBE   PySCF, RKB               36.1623   18.7910  -13.9121   -61.7498
+          DIRAC, RKB               36.1623   18.7911  -13.9118   -61.7507
+          PySCF, RMB, moment on X  36.2342   18.8238  -13.8836   -61.7339
+          ReSpect, RMB, mom. on X  36.2293   18.8212  -13.8975   -61.7588
+    PBE0  PySCF, RKB               39.6568   22.6043   -5.1905   -51.4444
+          DIRAC, RKB               39.6568   22.6044   -5.1906   -51.4452
+          PySCF, RMB, moment on X  39.7277   22.6370   -5.1622   -51.4286
+          ReSpect, RMB, mom. on X  39.7234   22.6349   -5.1775   -51.4661
+
+PySCF and DIRAC agree to 3e-5 or better. ReSpect is within 5e-3, as for
+Hartree-Fock (for PBE and PBE0 it needs ``noncollinearity: v2018``). GIMIC
+reproduces the PBE0 values of PySCF to 3e-4 relative on the default grid,
+except for H\ :sub:`2`\ Se (1.3e-3, and 5e-4 with ``--angular 194 590``),
+whose coupling is small; use the finer grid for such couplings. The other
+definition of the spin density, ψ\ :sup:`†`\ βΣψ (the default of PySCF),
+changes the couplings by 5e-5 for water and 2e-3 for H\ :sub:`2`\ Te.
+These basis sets are for comparing programs: from dyall.v2z to dyall.v3z
+the coupling of H\ :sub:`2`\ Te changes by 15 % (TPSS).
+
+Meta-GGA functionals (``pyscf.prop.ssc.dks`` only, not exported). With the
+gauge-invariant kinetic energy density τ − \|j\|\ :sup:`2`/2n the vector
+potential of the nuclear moment cancels for the total density, but not in
+the τ of the spin density, which changes by A\ :sub:`K`·j\ :sub:`i` with
+the spin current j\ :sub:`i` of the ground state. The module includes this
+term (``nuclear_spin_tau``). Its size in the same basis set, magnetic
+balance, moment on X; no other program was available for comparison:
+
+::
+
+                                         H2O       H2S       H2Se      H2Te
+    TPSS    field-free tau               37.9781   28.2647   -6.2472   -58.1728
+            Dobson, without the term     38.0434   28.2690   -6.2051   -58.0282
+            Dobson, with the term        38.0408   28.2624   -6.2333   -58.0918
+    r2SCAN  field-free tau               37.9239   27.1468  -10.1554   -82.3177
+            Dobson, without the term     38.2536   27.2728   -9.9080   -81.7725
+            Dobson, with the term        38.2541   27.2753   -9.8953   -81.7482
+
+The term changes the X-H coupling by 0.11 % at most for H\ :sub:`2`\ Te
+and by 0.46 % for the small coupling of H\ :sub:`2`\ Se (TPSS), with
+opposite signs for the two functionals. It does not depend on the
+integration grid (2e-5), and it is stable against added tight s and p
+functions on the heavy atom (−0.0636, −0.0639, −0.0641 for H\ :sub:`2`\ Te
+with none, one and two shells), although the integral of the perturbed τ
+itself grows with them for a point nucleus. From dyall.v2z to dyall.v3z it
+changes by 2 % (Se) and 9 % (Te).
 
 The file format and the checks are in
 ``doc/four-component-density-format.md``, "Version 4".
