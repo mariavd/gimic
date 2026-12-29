@@ -129,6 +129,7 @@ add_test(
 gimic_test(benzene/density-decomposition)
 gimic_test(benzene/scan-rotation)
 gimic_test(h2o/density-decomposition-g)
+gimic_test(h2o/density-decomposition-h)
 
 # calc=divj against itself and against calc=cdens; see test/divj-consistency/test
 add_test(
