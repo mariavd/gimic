@@ -232,7 +232,12 @@ d = os.path.join(a.work_dir, 'origin')
 os.makedirs(d)
 for n in ('streamfunction.txt', 'streamfunction.vts'):
     open(os.path.join(d, n), 'w').close()
-_, out = gimic('origin', ORIGIN + 'Streamfunction {\n    spacing=0.4\n}\n', stops=True)
+MAP_ORIGIN = ORIGIN + 'Streamfunction {\n    spacing=0.4\n}\n'
+_, out = gimic('origin', MAP_ORIGIN, stops=True)
+if 'is for a common gauge origin' in out:
+    # GIMIC refuses the density itself unless the input allows it; the map
+    # must still be refused then
+    _, out = gimic('origin', MAP_ORIGIN + 'Advanced {\n    allow_common_origin=on\n}\n', stops=True)
 check('common gauge origin' in out and 'no map is written' in out and
       not [n for n in os.listdir(d) if n.startswith('streamfunction')], 'no map with a common gauge origin')
 d = os.path.join(a.work_dir, 'prepare')
