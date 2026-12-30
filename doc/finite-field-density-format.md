@@ -172,7 +172,8 @@ the field-free solution:
 of the coordinates), because released PySCF has no integrals over London
 orbitals at finite field. As for any common-origin current, the result depends
 on the origin and is not divergence free in a finite basis set: use large
-basis sets, compare two origins, and look at `calc=divj`.
+basis sets, compare two origins, and look at `calc=divj`. GIMIC stops for such a
+file unless the input has `Advanced.allow_common_origin=on`.
 
 **With `--london` it uses London orbitals**, through the `pyscf.london` module
 of <https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global

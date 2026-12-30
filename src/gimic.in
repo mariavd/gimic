@@ -144,6 +144,8 @@ def parse_keywords(args):
     adv.add_kw('vti_format', 'STR', ('binary',))
     adv.add_kw('vtu_format', 'STR', ('binary',))
     adv.add_kw('check_electrons', 'BOOL', (True,))
+    # run with a density for a common gauge origin (xdens4c, xdens2c, xdensff)
+    adv.add_kw('allow_common_origin', 'BOOL', (False,))
 
     ess=getkw.Section('Essential')
     ess.add_kw('acid', 'BOOL', (False,))

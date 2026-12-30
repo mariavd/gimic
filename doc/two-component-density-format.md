@@ -120,7 +120,8 @@ Producers:
 
 - `x2c`: Hartree–Fock with PySCF's one-electron spin–orbit X2C core, common
   gauge origin, with an X2C transformation that does not respond to the field.
-  For development and tests. The currents depend on the gauge origin.
+  For development and tests. The currents depend on the gauge origin, and GIMIC
+  stops unless the input has `Advanced.allow_common_origin=on`.
 - `x2c-giao`: closed-shell Hartree–Fock or Kohn–Sham with the one-electron
   spin–orbit X2C Hamiltonian and London orbitals. The transformation is that
   of the one-electron Dirac equation with restricted magnetic balance and
