@@ -107,32 +107,36 @@ contains
     ! along B x (P - C), so the sign of (B x (P - C)).basv3 decides. A plane
     ! that reaches past C sees that flow from both sides, so P is taken at
     ! the end of the profile: the "out" edge of a bond grid (the grid
-    ! origin side), the edge far from the origin for other grids. Only the
+    ! origin side), the edge farther from C for other grids, whose second
+    ! vector may point to C or away from it. At C itself there is no sense:
+    ! a bond grid whose "out" edge lies there takes the other end. Only the
     ! sign is taken from this, nothing else changes.
     function reporting_normal(g, bb) result(n)
         type(grid_t) :: g
         real(DP), dimension(3), intent(in) :: bb
         real(DP), dimension(3) :: n
 
-        real(DP), dimension(3) :: c, r, t
-        real(DP) :: x, t_end
+        real(DP) :: x, first, last
+        ! a distance: closer than this to C (or to the line through C along
+        ! the field) the sign would be that of the rounding errors
+        real(DP), parameter :: TOL=1.d-6
         logical, save :: announced=.false.
 
         n=get_grid_normal(g)
         if (.not.g%has_towards) return
 
+        first=sense(0.d0)
+        last=sense(g%l(2))
         if (trim(g%mode) == 'bond') then
-            t_end=0.d0
+            x=first
+            if (abs(x) < TOL) x=last
         else
-            t_end=g%l(2)
+            x=last
+            if (abs(first) > abs(last)+TOL) x=first
         end if
-        c=g%origin+0.5d0*g%l(1)*g%basv(:,1)+t_end*g%basv(:,2)+0.5d0*g%l(3)*g%basv(:,3)
-        r=c-g%towards
-        t=cross_product(bb, r)
-        x=dot_product(t, n)
-        if (abs(x) < 1.d-8*sqrt(sum(bb**2))*sqrt(sum(r**2))) then
+        if (abs(x) < TOL) then
             call msg_warn('towards: the reference centre lies along the field &
-                &from the end of the plane; sign convention undefined, &
+                &from both ends of the plane; sign convention undefined, &
                 &keeping the grid normal')
             return
         end if
@@ -148,6 +152,17 @@ contains
             end if
             announced=.true.
         end if
+    contains
+        ! (b x (P - C)).basv3 for P in the plane at t along basv2, b the
+        ! unit vector of the field
+        real(DP) function sense(t)
+            real(DP), intent(in) :: t
+
+            real(DP), dimension(3) :: p
+
+            p=g%origin+0.5d0*g%l(1)*g%basv(:,1)+t*g%basv(:,2)+0.5d0*g%l(3)*g%basv(:,3)
+            sense=dot_product(cross_product(bb, p-g%towards), n)/sqrt(sum(bb**2))
+        end function
     end function
 
     subroutine integrate_current(this, mol, xdens, spinn)
