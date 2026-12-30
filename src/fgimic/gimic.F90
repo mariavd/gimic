@@ -24,6 +24,7 @@ program gimic
     use edens_class
     use velocity_class
     use vortex_module
+    use streamfunction_module
     use stagnation_module
     use lorentzcp_module
     use caos_module
@@ -765,12 +766,16 @@ contains
             end if
         end if
 
-        ! the vortex origin search and the stagnation graph need no grid
+        ! the vortex origin search, the stream function and the stagnation
+        ! graph need no grid
         if (settings%calc(1:6) == 'vortex' .or. &
+            trim(settings%calc) == 'streamfunction' .or. &
             settings%calc(1:10) == 'stagnation' .or. &
             trim(settings%calc) == 'lorentz') then
             if (settings%calc(1:6) == 'vortex') then
                 call run_vortex(mol, xdens)
+            else if (trim(settings%calc) == 'streamfunction') then
+                call run_streamfunction(mol, xdens)
             else if (trim(settings%calc) == 'lorentz') then
                 call run_lorentz(mol, xdens)
             else
@@ -961,6 +966,27 @@ contains
             call msg_info('Open-shell calculation: the total current is searched')
         end if
         call vortex_search(input, mol, xdens)
+    end subroutine
+
+    subroutine run_streamfunction(mol,xdens)
+        type(dens_t) :: xdens
+        type(molecule_t) :: mol
+
+        if (settings%nucleus /= 0) then
+            call msg_error('calc=streamfunction: not with nucleus (the field &
+                &of a nuclear moment has no single direction)')
+            stop 1
+        end if
+        ! xdensff in a dry run: the field is still that of its file
+        if (settings%dryrun .and. settings%finite_field) then
+            call read_densff_field(settings%xdensff, get_ncgto(mol))
+        end if
+        call stream_function(input, mol, xdens)
+        if (settings%is_uhf .and. .not.settings%dryrun) then
+            call stream_function(input, mol, xdens, 'alpha')
+            call stream_function(input, mol, xdens, 'beta')
+            call stream_function(input, mol, xdens, 'spindens')
+        end if
     end subroutine
 
     subroutine run_stagnation(mol,xdens)

@@ -66,6 +66,13 @@ With ``vorticity=on`` (Essential section):
 
 For open-shell calculations the files ``divjalpha``, ``divjbeta`` and ``divjspindens`` are written in addition, and likewise ``vorticityalpha``, ``vorticity_balpha``, ``qcriterionalpha`` and so on.
 
+field-integrated current (``calc=streamfunction``), see :doc:`streamfunction`:
+
+* ``streamfunction.txt``: the directions of the field and of the two axes of the map, the positions of the nuclei on it and the size of the errors (lines that start with #), then one line per point: x, y in bohr, the stream function in nA/T (diatropic positive) and the two components of the current density integrated along the field in nA/T per bohr
+* ``streamfunction.vts``: the same for ParaView, at its place in the coordinates of the molecule: arrays ``psi`` and ``K`` (always binary)
+
+For open-shell calculations with ``XDENS`` the files ``streamfunctionalpha``, ``streamfunctionbeta`` and ``streamfunctionspindens`` (alpha − beta) are written in addition.
+
 electron density (``calc=edens``):
 
 * ``edens.txt``: one line per grid point, in the order of the grid points: x,y,z in bohr and the electron density in electrons per bohr³

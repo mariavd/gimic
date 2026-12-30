@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""
+calc=streamfunction: the current density integrated along the field and its
+stream function.
+
+1. Benzene. The stream function at the ring centre is the net current through
+   a half plane from there to the outside: against calc=integral, within the
+   difference between two paths that GIMIC reports (the divergence of the
+   current in the basis set). The integral of K_y along the x axis is that
+   half plane exactly, whatever the divergence. The centre is a paratropic
+   vortex, the bonds are diatropic, and the field reversed gives the same map.
+2. Three maps of the water cation in a finite field that is not
+   along an axis: the orbital and the spin part add up to the total.
+3. The .vts file holds the numbers of the text file.
+4. streamfunction-plot.py draws the map (skipped without matplotlib).
+5. Bad input stops the run.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+p = argparse.ArgumentParser()
+p.add_argument('--binary-dir', required=True)
+p.add_argument('--work-dir', required=True)
+p.add_argument('--verbose', action='store_true')
+a = p.parse_args()
+
+here = os.path.dirname(os.path.abspath(__file__))
+bindir = os.path.abspath(a.binary_dir)
+if os.path.isdir(a.work_dir):
+    shutil.rmtree(a.work_dir)
+os.makedirs(a.work_dir)
+failed = 0
+
+
+def check(ok, text):
+    global failed
+    print(('ok      ' if ok else 'FAILED  ') + text)
+    failed += not ok
+
+
+def gimic(name, text, stops=False):
+    d = os.path.join(a.work_dir, name)
+    os.makedirs(d)
+    with open(os.path.join(d, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    r = subprocess.run([os.path.join(bindir, 'gimic'), 'gimic.inp'], cwd=d, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True)
+    if a.verbose or (r.returncode != 0) != stops:
+        print(r.stdout)
+    if (r.returncode != 0) != stops:
+        sys.exit('%s: exit code %d' % (name, r.returncode))
+    return d, r.stdout
+
+
+def read(d):
+    """header entries and rows x, y, psi, K_x, K_y"""
+    head, rows = {}, []
+    with open(os.path.join(d, 'streamfunction.txt')) as f:
+        for line in f:
+            w = line.split()
+            if line.startswith('#'):
+                head[w[1]] = w[2:]
+            elif w:
+                rows.append([float(x) for x in w])
+    n = [int(x) for x in head['points']]
+    if len(rows) != n[0] * n[1]:
+        sys.exit('%s: %d rows for %s points' % (d, len(rows), n))
+    return head, n, rows
+
+
+def files(directory, *names):
+    return tuple(os.path.join(here, '..', directory, n) for n in names)
+
+
+BENZENE = 'basis="%s"\nxdens="%s"\n' % files('benzene', 'MOL', 'XDENS')
+MAP = """calc=streamfunction
+%smagnet=[0.0, 0.0, %.1f]
+Streamfunction {
+    xrange=[-10.0, 10.0]
+    yrange=[-10.0, 10.0]
+    spacing=0.4
+    height_spacing=0.2
+}
+Advanced {
+    spherical=off
+}
+"""
+PLANE = """calc=integral
+%smagnet=[0.0, 0.0, -1.0]
+Grid(std) {
+    type=gauss
+    origin=[10.0, 0.0, -8.0]
+    ivec=[0.0, 0.0, 1.0]
+    jvec=[-1.0, 0.0, 0.0]
+    lengths=[16.0, 10.0, 0.0]
+    gauss_order=9
+    grid_points=[81, 63, 0]
+    towards_coord=[0.0, 0.0, 0.0]
+}
+Advanced {
+    spherical=off
+}
+"""
+
+# 1. benzene
+d, out = gimic('benzene', MAP % (BENZENE, -1.0))
+head, n, rows = read(d)
+centre = rows[(n[1] // 2) * n[0] + n[0] // 2]
+error = float(head['path_difference'][0])
+_, text = gimic('plane', PLANE % BENZENE)
+strength = float(re.search(r'Induced current \(nA/T\)\s*:\s*(\S+)', text).group(1))
+check(abs(centre[0]) + abs(centre[1]) < 1e-6 and abs(centre[2] - strength) < error < 2.0,
+      'psi at the centre of benzene %.4f nA/T, calc=integral %.4f, divergence %.4f' % (centre[2], strength, error))
+row = rows[(n[1] // 2) * n[0]:(n[1] // 2 + 1) * n[0]][n[0] // 2:]
+h = row[1][0] - row[0][0]
+line = sum((0.5 if i in (0, len(row) - 1) else 1.0) * h * q[4] for i, q in enumerate(row))
+check(abs(line - strength) < 0.1, 'K_y along the x axis: %.4f nA/T' % line)
+listed = re.findall(r'^\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(diatropic|paratropic)', out, re.M)
+middle = [w for w in listed if abs(float(w[0])) + abs(float(w[1])) < 0.01]
+check(len(middle) == 1 and middle[0][3] == 'paratropic' and sum(w[3] == 'diatropic' for w in listed) >= 6,
+      'a paratropic vortex at the centre, diatropic ones around it (%d listed)' % len(listed))
+_, _, other = read(gimic('reversed', MAP % (BENZENE, 1.0))[0])
+# the y axis of the map is reversed with the field
+diff = max(abs(rows[i + j * n[0]][2] - other[i + (n[1] - 1 - j) * n[0]][2]) for j in range(n[1]) for i in range(n[0]))
+check(diff < 1e-4, 'the field reversed: largest change of psi %.1e nA/T' % diff)
+
+# 2. finite field
+FF = 'calc=streamfunction\nbasis="%s"\nxdensff="%s"\n' % files('finite-field/london-uhf', 'MOL', 'XDENS_FF')
+part = {}
+for name in ('orbital', 'spin', 'total'):
+    dff, out = gimic(name, FF + 'xdensff_current=%s\nStreamfunction {\n    spacing=0.4\n}\n' % name)
+    part[name] = read(dff)
+psi = {k: [q[2] for q in v[2]] for k, v in part.items()}
+diff = max(abs(o + s - t) for o, s, t in zip(psi['orbital'], psi['spin'], psi['total']))
+check(diff < 1e-5 * max(abs(t) for t in psi['total']), 'orbital + spin = total within %.1e nA/T' % diff)
+check(float(part['total'][0]['border'][0]) < 0.01 * max(abs(t) for t in psi['total']), 'psi vanishes at the border')
+
+# 3. the .vts file of the last run, whose plane is oblique
+with open(os.path.join(dff, 'streamfunction.vts'), 'rb') as f:
+    blob = f.read()
+head, n, rows = part['total']
+order = '<' if b'LittleEndian' in blob else '>'
+start = blob.index(b'_', blob.index(b'<AppendedData')) + 1
+arrays = []
+for size in (1, 3, 3):
+    nbytes, = struct.unpack(order + 'Q', blob[start:start + 8])
+    if nbytes != 4 * size * len(rows):
+        sys.exit('streamfunction.vts: %d bytes for %d points' % (nbytes, len(rows)))
+    arrays.append(struct.unpack(order + '%df' % (nbytes // 4), blob[start + 8:start + 8 + nbytes]))
+    start += 8 + nbytes
+frame = [[float(x) for x in head[k]] for k in ('xaxis', 'yaxis')]
+worst = 0.0
+for i, q in enumerate(rows):
+    worst = max(worst, abs(arrays[0][i] - q[2]) / 100.0)
+    for c in (0, 1):
+        k, x = (sum(arrays[m][3 * i + e] * frame[c][e] for e in range(3)) for m in (1, 2))
+        worst = max(worst, abs(k - q[3 + c]) / 100.0, abs(x - q[c]))
+check(worst < 1e-5, 'streamfunction.vts agrees with the text file')
+
+# 4. the picture
+try:
+    import matplotlib, scipy, PIL            # noqa: F401
+except ImportError:
+    print('skipped the plot: no matplotlib or scipy')
+else:
+    r = subprocess.run([sys.executable, os.path.join(bindir, 'streamfunction-plot.py'), '--step', '1'], cwd=d,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    m = re.search(r'(\d+) closed lines', r.stdout)
+    # from the outside to the centre: 12 lines in, 16 at the bonds
+    check(r.returncode == 0 and m is not None and int(m.group(1)) >= 16 and
+          os.path.exists(os.path.join(d, 'streamfunction.png')), 'streamfunction-plot.py: ' + r.stdout.strip())
+
+# 5. errors
+for name, more in (('axis', 'xaxis=[0.0, 0.0, 1.0]'), ('range', 'xrange=[1.0, -1.0]'), ('spacing', 'spacing=-0.1')):
+    _, out = gimic('bad-' + name, 'calc=streamfunction\n%smagnet=[0.0, 0.0, 1.0]\nStreamfunction {\n    %s\n}\n'
+                   'Advanced {\n    spherical=off\n}\n'
+                   % (BENZENE, more), stops=True)
+    check('Streamfunction' in out, 'stops at ' + more)
+
+sys.exit(1 if failed else 0)

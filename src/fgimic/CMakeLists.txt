@@ -13,6 +13,7 @@ add_executable(gimic.bin
     edens.f90
     velocity.f90
     vortex.f90
+    streamfunction.f90
     stagnation.f90
     lorentzcp.f90
     )
