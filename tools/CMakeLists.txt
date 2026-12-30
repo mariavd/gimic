@@ -27,6 +27,7 @@ install(PROGRAMS
     ${CMAKE_CURRENT_BINARY_DIR}/turbo2gimic.py
     ${CMAKE_CURRENT_SOURCE_DIR}/turbo2xdensff.py
     ${CMAKE_CURRENT_SOURCE_DIR}/stagnation-edges.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/streamfunction-plot.py
     ${CMAKE_CURRENT_SOURCE_DIR}/nics2vti.py
     ${CMAKE_CURRENT_BINARY_DIR}/sortorbitals.py
     ${CMAKE_CURRENT_BINARY_DIR}/unstructured_grid_gen.py

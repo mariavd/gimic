@@ -42,6 +42,8 @@ module vortex_module
     implicit none
 
     public vortex_search, field_direction
+    ! the field-integrated current itself, for calc=streamfunction
+    public vortex_t, kfield, field_frame, field_quadrature
     private
 
     integer(I4), parameter :: ZERO_NONE = 0, ZERO_VORTEX = 1, ZERO_SADDLE = 2, &
@@ -142,11 +144,10 @@ contains
 
         integer(I4), dimension(:), pointer :: iptr
         type(atom_t), pointer :: atom
-        real(DP), dimension(3) :: coord, t
+        real(DP), dimension(3) :: coord
         real(DP), dimension(2) :: hgt
-        real(DP), dimension(NGAUSS) :: gp, gw
-        real(DP) :: spacing, seg
-        integer(I4) :: i, nseg
+        real(DP) :: spacing
+        integer(I4) :: i
 
         if (keyword_is_set(input, 'Vortex.start')) then
             nullify(iptr)
@@ -176,14 +177,7 @@ contains
 
         call field_direction('calc=vortex', vx%b)
 
-        ! e1, e2, b right-handed
-        t=0.d0
-        t(minloc(abs(vx%b), 1))=1.d0
-        vx%e1=t-dot_product(t, vx%b)*vx%b
-        vx%e1=vx%e1/sqrt(sum(vx%e1**2))
-        vx%e2(1)=vx%b(2)*vx%e1(3)-vx%b(3)*vx%e1(2)
-        vx%e2(2)=vx%b(3)*vx%e1(1)-vx%b(1)*vx%e1(3)
-        vx%e2(3)=vx%b(1)*vx%e1(2)-vx%b(2)*vx%e1(1)
+        call field_frame(vx)
 
         hgt=(/-8.d0, 8.d0/)
         vx%radius=2.d0
@@ -197,15 +191,7 @@ contains
             stop 1
         end if
 
-        ! composite Gauss quadrature along the field
-        nseg=max(1, nint((hgt(2)-hgt(1))/(spacing*real(NGAUSS,DP))))
-        seg=(hgt(2)-hgt(1))/real(nseg,DP)
-        allocate(vx%h(nseg*NGAUSS), vx%w(nseg*NGAUSS))
-        do i=1,nseg
-            call gaussl(hgt(1)+real(i-1,DP)*seg, hgt(1)+real(i,DP)*seg, gp, gw)
-            vx%h((i-1)*NGAUSS+1:i*NGAUSS)=gp
-            vx%w((i-1)*NGAUSS+1:i*NGAUSS)=gw
-        end do
+        call field_quadrature(vx, hgt, spacing)
 
         write(str_g, '(a,3f12.6)') 'Starting point (bohr)   :', vx%start
         call msg_out(str_g)
@@ -217,6 +203,49 @@ contains
         write(str_g, '(a,f9.3,a)') 'Search radius           :', vx%radius, ' bohr'
         call msg_out(str_g)
         call nl
+    end subroutine
+
+    ! e1 and e2 perpendicular to the field vx%b, e1, e2, b right-handed. e1 is
+    ! the projection of xaxis, or of the Cartesian axis that is the most
+    ! perpendicular to the field.
+    subroutine field_frame(vx, xaxis)
+        type(vortex_t) :: vx
+        real(DP), dimension(3), intent(in), optional :: xaxis
+
+        real(DP), dimension(3) :: t
+
+        if (present(xaxis)) then
+            t=xaxis
+        else
+            t=0.d0
+            t(minloc(abs(vx%b), 1))=1.d0
+        end if
+        vx%e1=t-dot_product(t, vx%b)*vx%b
+        vx%e1=vx%e1/sqrt(sum(vx%e1**2))
+        vx%e2(1)=vx%b(2)*vx%e1(3)-vx%b(3)*vx%e1(2)
+        vx%e2(2)=vx%b(3)*vx%e1(1)-vx%b(1)*vx%e1(3)
+        vx%e2(3)=vx%b(1)*vx%e1(2)-vx%b(2)*vx%e1(1)
+    end subroutine
+
+    ! composite Gauss quadrature along the field, from hgt(1) to hgt(2)
+    ! relative to the start, with this average distance of the points
+    subroutine field_quadrature(vx, hgt, spacing)
+        type(vortex_t) :: vx
+        real(DP), dimension(2), intent(in) :: hgt
+        real(DP), intent(in) :: spacing
+
+        real(DP), dimension(NGAUSS) :: gp, gw
+        real(DP) :: seg
+        integer(I4) :: i, nseg
+
+        nseg=max(1, nint((hgt(2)-hgt(1))/(spacing*real(NGAUSS,DP))))
+        seg=(hgt(2)-hgt(1))/real(nseg,DP)
+        allocate(vx%h(nseg*NGAUSS), vx%w(nseg*NGAUSS))
+        do i=1,nseg
+            call gaussl(hgt(1)+real(i-1,DP)*seg, hgt(1)+real(i,DP)*seg, gp, gw)
+            vx%h((i-1)*NGAUSS+1:i*NGAUSS)=gp
+            vx%w((i-1)*NGAUSS+1:i*NGAUSS)=gw
+        end do
     end subroutine
 
     ! The unit vector of the magnetic field without a grid: an explicit
@@ -258,22 +287,32 @@ contains
     end subroutine
 
     ! K at the points p(2,n), given in the (e1, e2) coordinates relative to
-    ! the start; k(2,n) holds its components along e1 and e2 in atomic units
-    subroutine kfield(vx, mol, xdens, p, k)
+    ! the start; k(2,n) holds its components along e1 and e2 in atomic units.
+    ! spin: the spin case as in ctensor_batch, 'total' by default. jend: the
+    ! largest current density perpendicular to the field at the first and the
+    ! last point of the quadrature, which should be negligible.
+    subroutine kfield(vx, mol, xdens, p, k, spin, jend)
         type(vortex_t) :: vx
         type(molecule_t) :: mol
         type(dens_t) :: xdens
         real(DP), dimension(:,:), intent(in) :: p
         real(DP), dimension(:,:), intent(out) :: k
+        character(*), intent(in), optional :: spin
+        real(DP), intent(out), optional :: jend
 
+        character(8) :: op
+        real(DP) :: jmax
         integer(I4) :: i, q, nq
         real(DP), dimension(:,:), allocatable :: coords, tens
         real(DP), dimension(3) :: r0, jv, ksum
         type(jtensor_t) :: jt
 
+        op='total'
+        if (present(spin)) op=spin
+        jmax=0.d0
         nq=size(vx%h)
-        !$omp parallel default(none) shared(vx,mol,xdens,p,k,nq) &
-        !$omp private(jt,coords,tens,i,q,r0,jv,ksum)
+        !$omp parallel default(none) shared(vx,mol,xdens,p,k,nq,op) &
+        !$omp private(jt,coords,tens,i,q,r0,jv,ksum) reduction(max:jmax)
         call new_jtensor(jt, mol, xdens)
         allocate(coords(3,nq), tens(9,nq))
         !$omp do schedule(dynamic)
@@ -282,12 +321,16 @@ contains
             do q=1,nq
                 coords(:,q)=r0+vx%h(q)*vx%b
             end do
-            call ctensor_batch(jt, coords, tens, 'total')
+            call ctensor_batch(jt, coords, tens, trim(op))
             ksum=0.d0
             do q=1,nq
                 ! J_a = sum_c T(a,c) B_c, T(a,c) = tens(a+3*(c-1))
                 jv=matmul(reshape(tens(:,q), (/3,3/)), vx%b)
                 ksum=ksum+vx%w(q)*jv
+                if (q == 1 .or. q == nq) then
+                    jmax=max(jmax, sqrt(dot_product(jv, vx%e1)**2+ &
+                        dot_product(jv, vx%e2)**2))
+                end if
             end do
             k(1,i)=dot_product(ksum, vx%e1)
             k(2,i)=dot_product(ksum, vx%e2)
@@ -296,6 +339,7 @@ contains
         deallocate(coords, tens)
         call del_jtensor(jt)
         !$omp end parallel
+        if (present(jend)) jend=jmax
     end subroutine
 
     ! K at one point

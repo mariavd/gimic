@@ -67,6 +67,14 @@ add_test(
           --binary-dir=${PROJECT_BINARY_DIR}/bin
           --work-dir=${PROJECT_BINARY_DIR}/test/vortex
   )
+# calc=streamfunction on benzene and in a finite field; see
+# test/streamfunction/test
+add_test(
+  NAME streamfunction
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/streamfunction/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/streamfunction
+  )
 # calc=stagnation on benzene and thiophene; see test/stagnation/test
 add_test(
   NAME stagnation

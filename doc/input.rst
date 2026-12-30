@@ -24,7 +24,7 @@ Keywords
 
 The top level section defines a few global parameters:
 
-calc=cdens,integral,divj,edens,vortex,stagnation,lorentz
+calc=cdens,integral,divj,edens,vortex,streamfunction,stagnation,lorentz
     This keyword determines what is to be calculated.
     The possible options are: ’cdens’ – calculate current densities,
     ’integral’ – integrate the current flow through a cut-plane,
@@ -32,7 +32,9 @@ calc=cdens,integral,divj,edens,vortex,stagnation,lorentz
     grid point, ’edens’ – calculate the electron density in every grid
     point (see below for both), ’vortex’ – search for the vortex origin,
     the point where an integration plane should start (it needs no grid;
-    see “The vortex origin” in the chapter on grids), ’stagnation’ – trace
+    see “The vortex origin” in the chapter on grids), ’streamfunction’ –
+    the current density integrated along the field, as a map with closed
+    flow lines (no grid either; see :doc:`streamfunction`), ’stagnation’ – trace
     the stagnation graph of the current density (no grid either; see the
     chapter “The stagnation graph”), ’lorentz’ – find the critical points
     of the isotropically averaged Lorentz force density (no grid and no
