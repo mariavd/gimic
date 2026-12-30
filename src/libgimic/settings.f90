@@ -94,6 +94,9 @@ module settings_module
         real(DP) :: velocity_cutoff=1.d-4  ! density below which v is zero
         ! stop if tr(D S) is not a whole number (Advanced.check_electrons)
         logical :: check_electrons=.true.
+        ! run with a density for a common gauge origin
+        ! (Advanced.allow_common_origin)
+        logical :: allow_common_origin=.false.
         ! .vti files as text instead of binary (Advanced.vti_format=ascii)
         logical :: vti_ascii=.false.
         ! .vtu files as text instead of binary (Advanced.vtu_format=ascii)

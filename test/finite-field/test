@@ -51,6 +51,8 @@ TOL_WEAK_INTEGRAL = 1e-7
 RATIO_LOW, RATIO_HIGH = 3.2, 4.8
 SHIFT = (2.3, -1.7, 0.8)      # bohr
 
+# allow_common_origin: some of the test densities are for a common gauge
+# origin, to compare the current point by point with PySCF
 INPUT = """calc={calc}
 title="finite-field current"
 basis="MOL"
@@ -59,6 +61,7 @@ basis="MOL"
 {grid}
 Advanced {{
     vtu_format=ascii
+    allow_common_origin=on
     screening={screening}
 {extra}}}
 {sections}
@@ -441,6 +444,22 @@ def check_refusals(args):
         print('unsupported inputs and bad files are refused')
 
 
+def check_common_origin(args):
+    """a density for a common gauge origin stops the run unless the input
+    allows it; one for London orbitals does not need the keyword"""
+    global INPUT
+    saved, INPUT = INPUT, INPUT.replace('    allow_common_origin=on\n', '')
+    try:
+        for case, stops in (('h2o-rhf', True), ('h2o-cation', True), ('h2o-london', False)):
+            files = {n: ('path', os.path.join(HERE, case, n)) for n in ('MOL', 'XDENS_FF')}
+            rc, text, v = run(args, 'origin-' + case, [[0.1, 0.2, 0.3]], files)
+            if (rc != 0) != stops or ('is for a common gauge origin' in text) != stops or (v is not None) == stops:
+                fail('common gauge origin, {0}: exit code {1}\n{2}'.format(case, rc, text[-1500:]))
+    finally:
+        INPUT = saved
+    print('a common gauge origin stops the run unless allow_common_origin=on')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--binary-dir', required=True)
@@ -456,6 +475,7 @@ def main():
     check_origin(args)
     check_dry_run(args)
     check_refusals(args)
+    check_common_origin(args)
     print('passed')
 
 

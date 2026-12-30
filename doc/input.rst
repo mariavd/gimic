@@ -581,6 +581,15 @@ check_electrons=on
     contractions of an atom are not grouped by angular momentum
     (see :ref:`basis-check`). With ``off`` GIMIC only warns.
 
+allow_common_origin=off
+    GIMIC stops when the density in ``xdens4c``, ``xdens2c`` or ``xdensff`` is
+    for a common gauge origin instead of London orbitals (GIAOs). The current
+    of such a density depends on the origin and is far from divergence free in
+    ordinary basis sets, so integrated current strengths depend on where the
+    plane is and can have the wrong size and sign, while the output looks like
+    any other. ``on`` runs the calculation all the same, with a warning; this
+    is meant for tests of the code against other programs.
+
 screening=on
     Use screening to speed up calculations
 

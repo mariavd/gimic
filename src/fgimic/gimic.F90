@@ -132,6 +132,8 @@ contains
         call getkw(input, 'Advanced.divj_step', settings%divj_step)
         call getkw(input, 'Advanced.velocity_cutoff', settings%velocity_cutoff)
         call getkw(input, 'Advanced.check_electrons', settings%check_electrons)
+        call getkw(input, 'Advanced.allow_common_origin', &
+            settings%allow_common_origin)
         settings%vti_ascii = read_format('vti_format')
         settings%vtu_ascii = read_format('vtu_format')
 
@@ -543,6 +545,34 @@ contains
         end if
     end subroutine
 
+    ! A density for a common gauge origin gives a current that depends on
+    ! the origin and, in an ordinary basis set, is far from divergence free:
+    ! integrated currents depend on the plane (for HOF in a small basis set
+    ! half planes that start at the same nucleus give 6 and -82 nA/T). The
+    ! numbers and pictures look like any others, so the run stops unless the
+    ! input asks for it.
+    subroutine common_origin_stop(key)
+        character(*), intent(in) :: key
+
+        if (settings%allow_common_origin) then
+            call msg_warn(key // ': common gauge origin, allowed by &
+                &Advanced.allow_common_origin. The current')
+            call msg_warn('depends on the origin and is not divergence free: &
+                &do not interpret current strengths')
+            call nl
+            return
+        end if
+        call msg_error(key // ': the density is for a common gauge origin. &
+            &Its current depends on')
+        call msg_error('the origin and is not divergence free, so current &
+            &strengths and maps of it can be')
+        call msg_error('completely wrong. Compute the density with London &
+            &orbitals (GIAOs).')
+        call msg_error('For tests of the code, Advanced.allow_common_origin=on &
+            &runs it all the same.')
+        stop 1
+    end subroutine
+
     subroutine print_finite_field_model()
         real(DP) :: b
 
@@ -738,6 +768,9 @@ contains
             ! results without any other sign
             if (settings%four_c) then
                 call print_four_c_model()
+                if (.not.xdens%nuc4c .and. .not.xdens%london4c) then
+                    call common_origin_stop('xdens4c')
+                end if
                 ! no electron density to count, and the offload
                 ! kernels do not know the four-component contraction
                 call msg_info('xdens4c: electron count not checked, &
@@ -745,12 +778,14 @@ contains
                 call nl
             else if (settings%two_c) then
                 call print_two_c_model()
+                if (.not.xdens%london2c) call common_origin_stop('xdens2c')
                 call check_electron_count(mol, xdens, settings%check_electrons)
                 ! the offload kernels do not know the spin current
                 call msg_info('xdens2c: current computed on the CPU')
                 call nl
             else if (settings%finite_field) then
                 call print_finite_field_model()
+                if (.not.xdens%londonff) call common_origin_stop('xdensff')
                 if (xdens%londonff) then
                     ! tr(P S) needs the overlap of the London orbitals
                     call msg_info('xdensff: electron count not checked &

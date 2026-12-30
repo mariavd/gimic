@@ -168,20 +168,24 @@ the field-free solution:
   an open shell is started with its majority spin against the field, which
   is lowest in energy for +½ **B**·**σ**.
 
-**By default it uses a common gauge origin** (`--gauge`, default the origin
-of the coordinates), because released PySCF has no integrals over London
-orbitals at finite field. As for any common-origin current, the result depends
-on the origin and is not divergence free in a finite basis set: use large
-basis sets, compare two origins, and look at `calc=divj`.
+**With `--common-origin` it uses a common gauge origin** (`--gauge`, default
+the origin of the coordinates), which runs with released PySCF. As for any
+common-origin current, the result depends on the origin and is not divergence
+free in a finite basis set, so integrated current strengths can be completely
+wrong. GIMIC stops for such a file unless the input has
+`Advanced.allow_common_origin=on`. This is for tests of the code; the bullets
+above describe it.
 
-**With `--london` it uses London orbitals**, through the `pyscf.london` module
+**By default it uses London orbitals**, through the `pyscf.london` module
 of <https://github.com/mariavd/pyscf> (Hartree–Fock, LDA, GGA and global
-hybrids with density fitting), which must be installed:
+hybrids with density fitting), which must be installed; released PySCF has no
+integrals over London orbitals at finite field, and the script stops without
+the module:
 
-    xdensff.py molecule.xyz outdir --basis def2-tzvp --field 0 0 0.01 --london
+    xdensff.py molecule.xyz outdir --basis def2-tzvp --field 0 0 0.01
                [--xc PBE0] [--spin on --multiplicity 3]
 
-`--spin on` is then an unrestricted calculation, Hartree–Fock or Kohn–Sham,
+`--spin on` is here an unrestricted calculation, Hartree–Fock or Kohn–Sham,
 with the spin quantised along the field, the multiplicity of `--multiplicity`
 and the majority spin against the field; it is written as spinors. The lowest
 orbitals are occupied. For another state (a free spin direction, occupations
