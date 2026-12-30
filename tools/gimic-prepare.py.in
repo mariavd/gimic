@@ -359,6 +359,14 @@ def four_c_setting(args, rec, quiet=False):
         sys.exit('--part %s needs an open-shell %s file' % (part, name))
     elif args.temperature is not None:
         sys.exit('--temperature needs --hyperfine or an open-shell XDENS4C or XDENS_2C file')
+    COMMON_ORIGIN.clear()
+    if 'common gauge origin' in model:
+        if not getattr(args, 'allow_common_origin', False):
+            sys.exit('%s is for a common gauge origin (%s). Its current depends on the origin and is not\n'
+                     'divergence free, so current strengths and maps of it can be completely wrong: GIMIC refuses it.\n'
+                     'Compute the density with London orbitals. For tests of the code, --allow-common-origin runs it '
+                     'all the same.' % (name, model))
+        COMMON_ORIGIN['allowed'] = True
     if TWO_C and TWO_C['two_c_current'] != 'total':
         model += '; only the %s part of the Pauli current' % TWO_C['two_c_current']
     if not quiet:
@@ -371,6 +379,9 @@ def four_c_setting(args, rec, quiet=False):
 
 # set by four_c_setting for XDENS_2C; saved with the run
 TWO_C = {}
+# set by four_c_setting for a density with a common gauge origin that
+# --allow-common-origin lets through; not saved, a rerun needs the option again
+COMMON_ORIGIN = {}
 
 
 def two_c_model():
@@ -508,6 +519,10 @@ def four_c_input(text):
             text = text.replace('Properties {\n', 'Properties {\n' + line, 1)
         else:
             text = text.rstrip('\n') + '\nProperties {\n' + line + '}\n'
+    if COMMON_ORIGIN:
+        if 'Advanced {\n' not in text:
+            sys.exit('gimic-prepare: no Advanced section for allow_common_origin')
+        text = text.replace('Advanced {\n', 'Advanced {\n    allow_common_origin=on\n', 1)
     return text.replace('    GIAO=on\n', '', 1)
 
 
@@ -2981,6 +2996,9 @@ def parse_args():
                     help='experimental: two-component (spin-orbit) densities from XDENS_2C (tools/pyscf2gimic/xdens2c.py) '
                          'instead of XDENS, for the Pauli current; the default when XDENS_2C is there and XDENS and '
                          'XDENS4C are not')
+    ap.add_argument('--allow-common-origin', action='store_true',
+                    help='XDENS4C or XDENS_2C for a common gauge origin: run all the same (GIMIC refuses such densities, '
+                         'because integrated currents of them can be completely wrong); for tests of the code')
     ap.add_argument('--pauli-part', choices=('total', 'orbital', 'spin'),
                     help='XDENS_2C: the whole Pauli current [total], only its orbital part, or only its spin part '
                          '(half the curl of the induced spin density)')

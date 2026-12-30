@@ -395,6 +395,11 @@ for n in ('MOL', 'XDENS4C'):
     shutil.copy(os.path.join(here, '..', 'four-component', 'hof', n), os.path.join(w4, n))
 cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--no-vtu',
        '--no-magnetizability', '--angular', '50', '194', '--radial-precision', '1e-10', '--threads', '2', '--yes']
+# this density is for a common gauge origin: refused unless allowed
+r = subprocess.run(cmd, cwd=w4, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if r.returncode == 0 or '--allow-common-origin' not in r.stdout or os.path.isdir(os.path.join(w4, 'shielding')):
+    sys.exit('gimic-prepare with a common-origin XDENS4C: not refused\n' + r.stdout)
+cmd.append('--allow-common-origin')
 r = subprocess.run(cmd, cwd=w4, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
 if a.verbose or r.returncode != 0:
     print(r.stdout)
@@ -475,7 +480,7 @@ for n in ('MOL', 'XDENS_2C', 'xdens2c.json'):
     shutil.copy(os.path.join(here, '..', 'two-component', 'hbr-x2c', n), os.path.join(w2, n))
 cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--bond', '1', '2', '--field', '1', '0', '0',
        '--in', '1', '--out', '6', '--up', '5', '--down', '5', '--slice', '0.5', '--spacing', '0.3', '--threads', '2',
-       '--yes']
+       '--yes', '--allow-common-origin']      # HBr: a common gauge origin
 flux = {}
 for part in ('total', 'orbital', 'spin'):
     extra = [] if part == 'total' else ['--suffix', part, '--pauli-part', part]
@@ -504,7 +509,7 @@ if len(flux) != 3 or abs(flux['total'] - 8.333993) > 1e-4 or abs(flux['spin'] + 
         or abs(flux['orbital'] + flux['spin'] - flux['total']) > 1e-5:
     sys.exit('two-component currents %s, expected 8.333993 in total and -0.044193 for the spin part' % flux)
 r = subprocess.run(cmd[:2] + ['--rerun', os.path.join('current_profile_1.2_spin', 'profile.json'), '--suffix', 'again',
-                              '--dry-run', '--yes'], cwd=w2, env=env, stdout=subprocess.PIPE,
+                              '--dry-run', '--yes', '--allow-common-origin'], cwd=w2, env=env, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, universal_newlines=True)
 if r.returncode != 0 or 'only the spin part of the Pauli current' not in r.stdout:
     sys.exit('gimic-prepare --rerun of a two-component run does not keep --pauli-part spin\n' + r.stdout)
