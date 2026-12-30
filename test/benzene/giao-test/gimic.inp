@@ -26,6 +26,7 @@ Advanced {
     diamag=on         # turn on/off diamagnetic contributions
     paramag=on        # turn on/off paramagnetic contributions
     GIAO=off          # turn on/off GIAOs. Don't change unless you know why.
+    testing=giao      # GIAO=off runs only when named here (tests of the code)
     screening=on        # use screening to speed up
     screening_thrs=1.d-8   # Screening threshold
 }

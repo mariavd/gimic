@@ -66,8 +66,8 @@ def compare(name, ref, new):
 cpu = run('cpu', 'off')
 compare('one block', cpu, run('block', 'cuda'))
 compare('37 points per block', cpu, run('block37', 'cuda', 37))
-for name, change in (('no GIAOs', [('spherical=off', 'spherical=off\n    GIAO=off')]),
-                     ('no diamagnetic part', [('spherical=off', 'spherical=off\n    diamag=off')]),
+for name, change in (('no GIAOs', [('spherical=off', 'spherical=off\n    GIAO=off\n    testing=giao')]),
+                     ('no diamagnetic part', [('spherical=off', 'spherical=off\n    diamag=off\n    testing=diamag')]),
                      ('every point followed', [('tropicity=on\n}', 'tropicity=on\n}\nTropicity {\n    capture=0.0\n}')])):
     tag = name.replace(' ', '-')
     compare(name, run(tag + '-cpu', 'off', change=change), run(tag, 'cuda', 101, change=change))

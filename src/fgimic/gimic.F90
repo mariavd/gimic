@@ -43,6 +43,14 @@ program gimic
 
     integer(I4) :: nthreads
 
+    ! Advanced.testing: the switches that give results for tests of the code
+    ! only run when the input names them (testing_check)
+    integer(I4), parameter :: N_TESTING = 4
+    character(13), dimension(N_TESTING), parameter :: testing_names = &
+        (/ 'diamag       ', 'paramag      ', 'giao         ', 'common_origin' /)
+    logical, dimension(N_TESTING) :: testing_allowed = .false.
+    logical, dimension(N_TESTING) :: testing_used = .false.
+
     call start_klocka()
     call new_getkw(input)
     call set_debug_level(3)
@@ -134,6 +142,7 @@ contains
         call getkw(input, 'Advanced.check_electrons', settings%check_electrons)
         call getkw(input, 'Advanced.allow_common_origin', &
             settings%allow_common_origin)
+        call read_testing()
         settings%vti_ascii = read_format('vti_format')
         settings%vtu_ascii = read_format('vtu_format')
 
@@ -293,6 +302,35 @@ contains
             .not.settings%two_c .and. .not.settings%finite_field) then
             call msg_info('GIAOs not used!')
             call nl
+        end if
+
+        ! GIAO=off given in the input for an ordinary XDENS: GIMIC cannot
+        ! tell how the density was made (with nucleus the GIAO terms do not
+        ! exist, and xdens4c, xdens2c and xdensff say it themselves)
+        if (.not.settings%use_giao .and. settings%nucleus == 0 .and. &
+            .not.settings%four_c .and. .not.settings%two_c .and. &
+            .not.settings%finite_field .and. &
+            keyword_is_set(input, 'Advanced.GIAO')) then
+            call testing_check('giao', 'GIAO=off', &
+                'GIAO=off leaves out the terms of the field-dependent basis &
+                &functions. With', &
+                'densities from a GIAO calculation, which all interfaces &
+                &write, the current is wrong.')
+        end if
+        if (settings%use_diamag .neqv. settings%use_paramag) then
+            if (.not.settings%use_diamag) then
+                call testing_check('diamag', 'diamag=off', &
+                    'The split into diamagnetic and paramagnetic terms depends &
+                    &on where the molecule', &
+                    'lies in the coordinate system: one term alone is not a &
+                    &physical quantity.')
+            else
+                call testing_check('paramag', 'paramag=off', &
+                    'The split into diamagnetic and paramagnetic terms depends &
+                    &on where the molecule', &
+                    'lies in the coordinate system: one term alone is not a &
+                    &physical quantity.')
+            end if
         end if
 
         if (.not.settings%use_diamag) then
@@ -554,9 +592,10 @@ contains
     subroutine common_origin_stop(key)
         character(*), intent(in) :: key
 
-        if (settings%allow_common_origin) then
+        testing_used(4)=.true.
+        if (settings%allow_common_origin .or. testing_allowed(4)) then
             call msg_warn(key // ': common gauge origin, allowed by &
-                &Advanced.allow_common_origin. The current')
+                &Advanced.testing. The current')
             call msg_warn('depends on the origin and is not divergence free: &
                 &do not interpret current strengths')
             call nl
@@ -568,9 +607,89 @@ contains
             &strengths and maps of it can be')
         call msg_error('completely wrong. Compute the density with London &
             &orbitals (GIAOs).')
-        call msg_error('For tests of the code, Advanced.allow_common_origin=on &
-            &runs it all the same.')
+        call msg_error('For tests of the code, testing=common_origin in the &
+            &Advanced section runs it all the same.')
         stop 1
+    end subroutine
+
+    ! Advanced.testing: the names of the testing-only switches this input
+    ! means to use, separated by commas or blanks: diamag, paramag, giao,
+    ! common_origin
+    subroutine read_testing()
+        character(256) :: list
+        character(32) :: word
+        integer(I4) :: i, j, k
+
+        list=''
+        call getkw(input, 'Advanced.testing', list)
+        do i=1, len(list)
+            if (list(i:i) == ',' .or. list(i:i) == '+' .or. &
+                list(i:i) == ';') list(i:i)=' '
+        end do
+        i=1
+        do while (i <= len_trim(list))
+            if (list(i:i) == ' ') then
+                i=i+1
+                cycle
+            end if
+            j=index(list(i:), ' ')
+            if (j == 0) then
+                j=len_trim(list)+1
+            else
+                j=i+j-1
+            end if
+            word=list(i:j-1)
+            do k=1, len_trim(word)
+                if (word(k:k) >= 'A' .and. word(k:k) <= 'Z') &
+                    word(k:k)=achar(iachar(word(k:k))+32)
+            end do
+            k=findloc(testing_names == word(1:13) .and. &
+                len_trim(word) <= 13, .true., 1)
+            if (k == 0) then
+                call msg_error('Advanced.testing: unknown name ' // &
+                    trim(word) // ' (diamag, paramag, giao, common_origin)')
+                stop 1
+            end if
+            testing_allowed(k)=.true.
+            i=j
+        end do
+    end subroutine
+
+    ! A switch that is for tests of the code: stop unless Advanced.testing
+    ! names it.
+    subroutine testing_check(name, what, why1, why2)
+        character(*), intent(in) :: name, what, why1, why2
+        integer(I4) :: k
+
+        k=findloc(testing_names == name, .true., 1)
+        testing_used(k)=.true.
+        if (testing_allowed(k)) then
+            call msg_warn(what // ', allowed by Advanced.testing: for tests &
+                &of the code, do not interpret the results')
+            call nl
+            return
+        end if
+        call msg_error(what // ' is for tests of the code only.')
+        call msg_error(why1)
+        call msg_error(why2)
+        call msg_error('If this is a test, add testing=' // name // &
+            ' to the Advanced section.')
+        stop 1
+    end subroutine
+
+    ! A name in Advanced.testing that this run did not need: stop, so that a
+    ! permission does not stay in an input it was not meant for.
+    subroutine testing_unused()
+        integer(I4) :: k
+
+        do k=1, N_TESTING
+            if (testing_allowed(k) .and. .not.testing_used(k)) then
+                call msg_error('Advanced.testing names ' // &
+                    trim(testing_names(k)) // ', but this run does not use it.')
+                call msg_error('Remove it from the input.')
+                stop 1
+            end if
+        end do
     end subroutine
 
     subroutine print_finite_field_model()
@@ -799,6 +918,7 @@ contains
                 call check_electron_count(mol, xdens, settings%check_electrons)
                 call offload_init(mol, xdens)
             end if
+            call testing_unused()
         end if
 
         ! the vortex origin search, the stream function and the stagnation

@@ -209,7 +209,8 @@ def check_scalar(args):
                           {'MOL': mol, 'XDENS_2C': ('text', xdens2c_text(n, m, london))}, magnet=unit(b))[1]
             one = current(args, 'scalar-{0}-{1}'.format(axis, giao), pts,
                           {'MOL': mol, 'XDENS': ('path', os.path.join(src, 'XDENS'))}, magnet=unit(b),
-                          density='xdens="XDENS"', extra='    spherical=off\n    GIAO=' + giao + '\n')[1]
+                          density='xdens="XDENS"', extra='    spherical=off\n    GIAO=' + giao + '\n'
+                          + ('    testing=giao\n' if giao == 'off' else ''))[1]
             worst = max(worst, largest_difference('scalar', two, one, TOL_POINT))
     if args.verbose:
         print('zero spin matrices: the current of XDENS within {0:.1e} au'.format(worst))

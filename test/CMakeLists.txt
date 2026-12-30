@@ -313,6 +313,15 @@ add_test(
           --work-dir=${PROJECT_BINARY_DIR}/test/electron-count
   )
 
+# Advanced.testing: the testing-only switches stop unless named, see
+# test/testing-keyword/test
+add_test(
+  NAME testing-keyword
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/testing-keyword/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/testing-keyword
+  )
+
 # XDENS: all layouts of the file give the same numbers, see
 # test/read-density/test
 add_test(
