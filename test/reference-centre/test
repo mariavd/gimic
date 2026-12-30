@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""
+calc=integral with a reference centre (Grid.towards, Grid.towards_coord): a
+diatropic current is positive. The ring current of benzene through half
+planes given in different ways, each for both signs of the field:
+
+* the plane ends exactly at the ring centre, or starts there,
+* it ends a little before the centre, or reaches a little past it,
+* a bond grid whose "out" edge lies at the centre.
+
+Usage: test --binary-dir=DIR --work-dir=DIR
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+p = argparse.ArgumentParser()
+p.add_argument('--binary-dir', required=True)
+p.add_argument('--work-dir', required=True)
+p.add_argument('--verbose', action='store_true')
+a = p.parse_args()
+
+here = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(a.work_dir):
+    shutil.rmtree(a.work_dir)
+os.makedirs(a.work_dir)
+
+INPUT = """calc=integral
+basis="%s"
+xdens="%s"
+magnet=[0.0, 0.0, %%.1f]
+%%s
+Advanced {
+    spherical=off
+}
+""" % tuple(os.path.join(here, '..', 'benzene', n) for n in ('MOL', 'XDENS'))
+STD = """Grid(std) {
+    type=gauss
+    origin=[%.4f, 0.0, -6.0]
+    ivec=[0.0, 0.0, 1.0]
+    jvec=[%.1f, 0.0, 0.0]
+    lengths=[12.0, %.4f, 0.0]
+    gauss_order=9
+    grid_points=[36, 54, 0]
+    towards_coord=[0.0, 0.0, 0.0]
+}"""
+# coord1 and coord2 set a plane at y = 0 whose zero of width is x = 2; with
+# "out" at the centre it covers x < 0
+BOND = """Grid(bond) {
+    type=gauss
+    coord1=[2.0, 1.0, 0.0]
+    coord2=[2.0, -1.0, 0.0]
+    distance=1.0
+    towards_coord=[0.0, 0.0, 0.0]
+    gauss_order=9
+    grid_points=[54, 36, 0]
+    height=[-6.0, 6.0]
+    width=[%.1f, %.1f]
+}"""
+CASES = (('starts at the centre', STD % (0, 1, 9)),
+         ('ends at the centre', STD % (9, -1, 9)),
+         ('ends 0.05 bohr before the centre', STD % (9, -1, 8.95)),
+         ('starts 0.05 bohr before the centre', STD % (-0.05, 1, 9.05)),
+         ('ends 0.05 bohr past the centre', STD % (9, -1, 9.05)),
+         ('bond grid from the centre', BOND % (-2, 7)),
+         ('bond grid with "out" at the centre', BOND % (-11, -2)))
+failed = 0
+for k, (what, grid) in enumerate(CASES):
+    for field in (1.0, -1.0):
+        d = os.path.join(a.work_dir, '%d%s' % (k, 'up' if field > 0 else 'down'))
+        os.makedirs(d)
+        with open(os.path.join(d, 'gimic.inp'), 'w') as f:
+            f.write(INPUT % (field, grid))
+        r = subprocess.run([os.path.join(os.path.abspath(a.binary_dir), 'gimic'), 'gimic.inp'], cwd=d,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        if a.verbose or r.returncode != 0:
+            print(r.stdout)
+        if r.returncode != 0:
+            sys.exit('%s: exit code %d' % (what, r.returncode))
+        value = float(re.search(r'Induced current \(nA/T\)\s*:\s*(\S+)', r.stdout).group(1))
+        ok = abs(value - 11.8) < 0.3
+        failed += not ok
+        print('%s plane %s, field %+.0f: %.3f nA/T' % ('ok     ' if ok else 'FAILED ', what, field, value))
+sys.exit(1 if failed else 0)

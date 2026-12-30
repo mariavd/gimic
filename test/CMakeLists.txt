@@ -313,3 +313,12 @@ add_test(
           --binary-dir=${PROJECT_BINARY_DIR}/bin
           --work-dir=${PROJECT_BINARY_DIR}/test/read-density
   )
+
+# calc=integral: the sign with a reference centre does not depend on the
+# field or on the way the plane is given, see test/reference-centre/test
+add_test(
+  NAME reference-centre
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/reference-centre/test
+          --binary-dir=${PROJECT_BINARY_DIR}/bin
+          --work-dir=${PROJECT_BINARY_DIR}/test/reference-centre
+  )

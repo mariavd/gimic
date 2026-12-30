@@ -152,7 +152,9 @@ towards=1, 2, 3, 4, 5, 6
     default fixed point, so that the integration starts on its side of the
     bond, and the sign of the integrated current is chosen such that a current
     flowing in the diatropic sense around it is positive, whatever the order
-    of the bond atoms or the sign of the field. It does not set where the
+    of the bond atoms or the sign of the field. If the plane reaches past the
+    reference centre, the side that counts is the ``out`` edge of a bond grid
+    and the edge farther from the centre of other grids. It does not set where the
     plane starts or ends: that is ``width`` and ``height`` as always, and the
     first component of ``width`` may well reach past the reference centre (a
     profile that starts a little beyond the ring centre shows the origin of
