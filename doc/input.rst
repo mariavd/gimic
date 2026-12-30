@@ -566,13 +566,42 @@ spherical=off
     automagically. Experts only.
 
 diamag=on
-    Turn on/off diamagnetic contributions (experts only)
+    For testing only. ``off`` leaves out the diamagnetic term of the current
+    density, :math:`-\frac{1}{2}\rho(\mathbf{r})\,\mathbf{B}\times\mathbf{r}`
+    with :math:`\mathbf{r}` measured from the origin of the ``MOL``
+    coordinates. See ``paramag``.
 
 paramag=on
-    Turn on/off paramagnetic contributions (experts only)
+    For testing only. ``off`` leaves out everything but the diamagnetic term:
+    the term of the perturbed densities and, with GIAOs, the terms of the
+    field-dependent basis functions.
+
+    The split into the two terms is a choice of gauge, not a physical
+    property: it depends on where the molecule lies in the coordinate system,
+    and only the sum does not. A current density, a current strength or a
+    shielding obtained with one of the terms switched off changes when the
+    molecule is moved and must not be reported as a diamagnetic or
+    paramagnetic contribution. GIMIC ends such a run with the message ``Your
+    results are questionable``. The
+    switches are there to check an interface to a new program term by term
+    and to find sign errors. The paramagnetic parts that are defined by an
+    experiment, those of the rotational g tensor (origin at the centre of
+    mass) and of the spin-rotation tensors (origin at the nucleus), are
+    calculated by ``Properties.rotational_g`` and
+    ``Properties.spin_rotation`` without these switches, see
+    :doc:`rotational`.
 
 GIAO=on
-    Turn on/off gauge including atomic orbtitals (experts only)
+    Whether the perturbed densities in ``XDENS`` were calculated with
+    gauge-including atomic orbitals (GIAOs, London orbitals). The interfaces
+    described in this manual are meant for such densities, so leave this
+    ``on``. With ``off`` GIMIC
+    leaves out the terms of the field-dependent basis functions. That is
+    right only for perturbed densities from a calculation with a common gauge
+    origin at the origin of the ``MOL`` coordinates; the current density then
+    depends on that origin and is far from divergence free in ordinary basis
+    sets. With GIAO densities ``off`` gives a wrong current density, and
+    nothing in the output shows it apart from the line ``GIAOs not used!``.
 
 check_electrons=on
     Compute the number of electrons in the density, tr(DS), at start-up and
