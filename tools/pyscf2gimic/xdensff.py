@@ -9,24 +9,27 @@ xdensff="XDENS_FF". The density is that of a self-consistent calculation in
 the field B itself, not a derivative with respect to it: the current holds
 all orders in B.
 
-The calculation is done in PySCF with a COMMON GAUGE ORIGIN. The field
-enters the one-electron Hamiltonian as
+The calculation is done in PySCF with LONDON ORBITALS,
+chi exp(-i/2 [B x (R - G)].r), so that the current does not depend on the
+gauge origin. This needs the pyscf.london module of
+https://github.com/mariavd/pyscf (density fitted Coulomb and exchange);
+released PySCF has no integrals over London orbitals at finite field, and
+the script stops without the module. With --spin on the calculation is
+unrestricted (Hartree-Fock or Kohn-Sham) with the spin quantised along the
+field and the multiplicity of --multiplicity, majority spin against the
+field; it is written as spinors.
 
-    1/2 B.L_G + 1/8 [B x (r - G)]^2        (--spin off, the default)
-    ... + 1/2 B.sigma                      (--spin on)
+--common-origin   a common gauge origin instead (--gauge, default 0 0 0), with
+            released PySCF. The field enters the one-electron Hamiltonian as
 
-Released PySCF has no integrals over London orbitals at finite field, so
-by default this script uses a common gauge origin: the current depends on G
-and is not divergence free in a finite basis. Use large basis sets and check
-both.
+                1/2 B.L_G + 1/8 [B x (r - G)]^2        (--spin off)
+                ... + 1/2 B.sigma                      (--spin on)
 
---london    London orbitals chi exp(-i/2 [B x (R - G)].r) instead. Needs the
-            pyscf.london module of https://github.com/mariavd/pyscf (density
-            fitted Coulomb and exchange). The current does not depend on the
-            gauge origin. With --spin on the calculation is unrestricted
-            (Hartree-Fock or Kohn-Sham) with the spin quantised along the
-            field and the multiplicity of --multiplicity, majority spin
-            against the field; it is written as spinors.
+            The current depends on G and is not divergence free in a finite
+            basis set: integrated current strengths can be completely wrong.
+            GIMIC stops for such a file unless its input has
+            Advanced.allow_common_origin=on. For tests of the code. The
+            --spin lines below describe this case.
 
 Other states of pyscf.london (generalised calculations with a free spin
 direction, occupations chosen with occupy_blocks or follow_orbitals) are
@@ -50,7 +53,7 @@ at the opposite field) is for the caller to say and to check.
 Command line:
     xdensff.py molecule.xyz outdir --basis aug-cc-pvtz --field 0 0 0.01
                [--tesla] [--gauge X Y Z] [--xc PBE] [--grid LEVEL]
-               [--spin on] [--charge Q] [--multiplicity M] [--london]
+               [--spin on] [--charge Q] [--multiplicity M] [--common-origin]
 
 The field is in atomic units (1 au = 235051.757 T) unless --tesla is given.
 
@@ -464,7 +467,7 @@ def london_scf(mol, field, gauge=(0, 0, 0), spin=False, xc=None, grid=5, conv_to
     try:
         from pyscf import london
     except ImportError:
-        raise ImportError('xdensff: --london needs the pyscf.london module of https://github.com/mariavd/pyscf; '
+        raise ImportError('xdensff: London orbitals need the pyscf.london module of https://github.com/mariavd/pyscf; '
                           'released PySCF does not have it') from None
     field, gauge = _field_and_origin(field, gauge)
     if conv_tol_grad is None:
@@ -561,14 +564,17 @@ def main():
                     help='the field in atomic units (1 au = 235051.757 T)')
     ap.add_argument('--tesla', action='store_true', help='--field is in tesla')
     ap.add_argument('--gauge', type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=('X', 'Y', 'Z'),
-                    help='common gauge origin in bohr (default 0 0 0)')
+                    help='--common-origin: the gauge origin in bohr (default 0 0 0)')
     ap.add_argument('--spin', choices=('off', 'on'), default='off',
                     help='on: spin Zeeman term and spin current (generalised Hartree-Fock; with --london '
                          'unrestricted, the spin along the field)')
     ap.add_argument('--xc', default=None, help='Kohn-Sham functional (LDA, GGA, hybrids) instead of Hartree-Fock')
     ap.add_argument('--grid', type=int, default=5, help='PySCF grid level for --xc (default 5)')
+    ap.add_argument('--common-origin', action='store_true',
+                    help='a common gauge origin instead of London orbitals; the current then depends on the origin and '
+                         'GIMIC runs the file only with Advanced.allow_common_origin=on (for tests of the code)')
     ap.add_argument('--london', action='store_true',
-                    help='London orbitals (needs pyscf.london); --spin on is then unrestricted, also with --xc')
+                    help='London orbitals: the default, kept for old command lines')
     ap.add_argument('--charge', type=int, default=0)
     ap.add_argument('--multiplicity', type=int, default=1)
     a = ap.parse_args()
@@ -577,7 +583,16 @@ def main():
     from pyscf import gto
     mol = gto.M(atom=a.xyz, basis=a.basis, charge=a.charge, spin=a.multiplicity - 1, unit='Angstrom')
     field = np.array(a.field) / (AU_TESLA if a.tesla else 1.0)
-    if a.london:
+    if a.london and a.common_origin:
+        ap.error('--london and --common-origin exclude each other')
+    if not a.common_origin:
+        try:
+            from pyscf import london                    # noqa: F401
+        except ImportError:
+            raise SystemExit('xdensff.py: London orbitals need the pyscf.london module of https://github.com/mariavd/pyscf,\n'
+                             'which this PySCF does not have. Install that PySCF. (--common-origin runs with a common gauge\n'
+                             'origin instead, but its currents depend on the origin and can be completely wrong; GIMIC\n'
+                             'refuses such a file unless the input allows it.)')
         info = export_london(london_scf(mol, field, a.gauge, spin=(a.spin == 'on'), xc=a.xc, grid=a.grid), a.outdir)
     else:
         info = export(field_scf(mol, field, a.gauge, spin=(a.spin == 'on'), xc=a.xc, grid=a.grid), a.outdir)
