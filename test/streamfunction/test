@@ -131,6 +131,10 @@ _, _, other = read(gimic('reversed', MAP % (BENZENE, 1.0))[0])
 diff = max(abs(rows[i + j * n[0]][2] - other[i + (n[1] - 1 - j) * n[0]][2]) for j in range(n[1]) for i in range(n[0]))
 check(diff < 1e-4, 'the field reversed: largest change of psi %.1e nA/T' % diff)
 
+# the nuclei, off the grid points, are equivalent by symmetry
+nuclei = [float(x) for x in re.findall(r'^\s+-?\d+\.\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)\s+C \s*\d+', out, re.M)]
+check(len(nuclei) == 6 and max(nuclei) - min(nuclei) < 0.1, 'psi at the carbon nuclei %s' % nuclei)
+
 # 2. finite field
 FF = 'calc=streamfunction\nbasis="%s"\nxdensff="%s"\n' % files('finite-field/london-uhf', 'MOL', 'XDENS_FF')
 part = {}

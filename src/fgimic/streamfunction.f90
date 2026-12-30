@@ -23,7 +23,10 @@
 !
 ! psi is not obtained from the values of K at the grid points but from the
 ! currents through the edges between neighbouring points, by quadrature
-! (Simpson) along each edge: K varies fast close to the nuclei. In a finite
+! (Simpson) along each edge. Close to a nucleus K varies fast, and the spin
+! current has a kink there: the edges near a nucleus are divided into pieces
+! that get shorter towards it, with Gauss points in each piece and twice as
+! many points along the field. In a finite
 ! basis set J is not exactly divergence free, and the currents through the
 ! four edges of a grid cell do not add up to zero. psi is the least-squares
 ! solution for all edges. The matrix of these equations is the Laplacian of
@@ -35,6 +38,7 @@ module streamfunction_module
     use settings_module
     use basis_class
     use dens_class
+    use gaussint_module
     use getkw_class
     use teletype_module
     use vtkplot_module
@@ -44,11 +48,18 @@ module streamfunction_module
     public stream_function
     private
 
+    ! Gauss points in a piece of an edge near a nucleus; most pieces per edge
+    integer(I4), parameter :: NPIECE = 5, MAX_PIECES = 200
     ! extrema of psi below this are not listed (nA/T)
     real(DP), parameter :: PSI_MIN = 1.d-2
 
     type stream_t
-        type(vortex_t) :: vx
+        ! the frame and the quadrature along the field, vxn: near the nuclei
+        type(vortex_t) :: vx, vxn
+        ! nuclei: position in the map, charge
+        real(DP), dimension(:,:), allocatable :: nuc
+        real(DP), dimension(:), allocatable :: charge, psinuc
+        logical, dimension(:), allocatable :: inside
         ! the grid: first point, step, number of points along e1 and e2
         real(DP), dimension(2) :: q0, step
         integer(I4), dimension(2) :: n
@@ -89,9 +100,11 @@ contains
 
         allocate(g1(st%n(1)-1,st%n(2)), g2(st%n(1),st%n(2)-1))
         call edge_currents(st, mol, xdens, trim(op), g1, g2)
+        call near_nuclei(st, mol, xdens, trim(op), g1, g2)
         call solve(st, g1, g2)
         call check_errors(st, g1, g2)
-        call report(st)
+        call psi_at_nuclei(st, mol, xdens, trim(op))
+        call report(st, mol)
         call write_text(st, mol, 'streamfunction' // trim(tag) // '.txt')
         call write_vts(st, 'streamfunction' // trim(tag) // '.vts')
         call msg_out('Written to streamfunction' // trim(tag) // '.txt and .vts')
@@ -144,11 +157,14 @@ contains
         end if
 
         st%h0=0.d0
+        allocate(st%nuc(2,get_natoms(mol)), st%charge(get_natoms(mol)))
         do i=1,get_natoms(mol)
             call get_atom(mol, i, atom)
             call get_coord(atom, coord)
             coord=(/dot_product(coord, st%vx%e1), &
                 dot_product(coord, st%vx%e2), dot_product(coord, st%vx%b)/)
+            st%nuc(:,i)=coord(1:2)
+            st%charge(i)=atom%charge
             if (i == 1) then
                 box(1,:)=coord
                 box(2,:)=coord
@@ -179,7 +195,9 @@ contains
             st%q0(c)=box(1,c)
         end do
         st%hgt=(/box(1,3)-height, box(2,3)+height/)
+        st%vxn=st%vx
         call field_quadrature(st%vx, st%hgt, hspacing)
+        call field_quadrature(st%vxn, st%hgt, 0.5d0*hspacing)
 
         if (.not.verbose) return
         write(str_g, '(a,3f12.6)') 'Field direction         :', st%vx%b
@@ -268,6 +286,169 @@ contains
         deallocate(p, k)
         st%jend=maxval(jend)
         st%kmax=sqrt(maxval(st%k(1,:,:)**2+st%k(2,:,:)**2))
+    end subroutine
+
+    ! the edges close to a nucleus again, with a finer quadrature
+    subroutine near_nuclei(st, mol, xdens, op, g1, g2)
+        type(stream_t) :: st
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        character(*), intent(in) :: op
+        real(DP), dimension(:,:), intent(inout) :: g1, g2
+
+        real(DP), dimension(0:MAX_PIECES) :: t
+        real(DP), dimension(NPIECE) :: gp, gw
+        real(DP), dimension(:,:), allocatable :: p, k
+        real(DP), dimension(:), allocatable :: w
+        integer(I4), dimension(:,:), allocatable :: edge
+        real(DP), dimension(2) :: a
+        real(DP) :: jend
+        integer(I4) :: pass, c, i, j, m, q, np, n
+        integer(I4), dimension(2) :: last
+
+        ! first count the points, then set them up
+        do pass=1,2
+            n=0
+            do c=1,2
+                last=st%n
+                last(c)=last(c)-1
+                do j=1,last(2)
+                    do i=1,last(1)
+                        a=st%q0+st%step*real((/i-1, j-1/),DP)
+                        call divide(st, a, c, st%step(c), t, np)
+                        if (np == 1) cycle
+                        if (pass == 1) then
+                            n=n+np*NPIECE
+                            cycle
+                        end if
+                        if (c == 1) g1(i,j)=0.d0
+                        if (c == 2) g2(i,j)=0.d0
+                        do m=1,np
+                            call gaussl(t(m-1), t(m), gp, gw)
+                            do q=1,NPIECE
+                                n=n+1
+                                p(:,n)=a
+                                p(c,n)=a(c)+gp(q)
+                                w(n)=gw(q)
+                                edge(:,n)=(/c, i, j/)
+                            end do
+                        end do
+                    end do
+                end do
+            end do
+            if (n == 0) return
+            if (pass == 1) allocate(p(2,n), k(2,n), w(n), edge(3,n))
+        end do
+        call kfield(st%vxn, mol, xdens, p, k, op, jend)
+        do m=1,n
+            i=edge(2,m)
+            j=edge(3,m)
+            if (edge(1,m) == 1) then
+                g1(i,j)=g1(i,j)-w(m)*k(2,m)
+            else
+                g2(i,j)=g2(i,j)+w(m)*k(1,m)
+            end if
+        end do
+    end subroutine
+
+    ! psi at the nuclei: from the nearest grid point along e1 and then e2
+    subroutine psi_at_nuclei(st, mol, xdens, op)
+        type(stream_t) :: st
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+        character(*), intent(in) :: op
+
+        real(DP), dimension(0:MAX_PIECES) :: t
+        real(DP), dimension(NPIECE) :: gp, gw
+        real(DP), dimension(2,2*MAX_PIECES*NPIECE) :: p, k
+        real(DP), dimension(2*MAX_PIECES*NPIECE) :: w
+        integer(I4), dimension(2*MAX_PIECES*NPIECE) :: leg
+        real(DP), dimension(2) :: a, q, low
+        real(DP) :: jend
+        integer(I4), dimension(2) :: node
+        integer(I4) :: i, c, m, l, np, n
+
+        allocate(st%psinuc(size(st%charge)), st%inside(size(st%charge)))
+        st%psinuc=0.d0
+        do i=1,size(st%charge)
+            q=st%nuc(:,i)
+            node=nint((q-st%q0)/st%step)+1
+            st%inside(i)=all(node >= 1) .and. all(node <= st%n)
+            if (.not.st%inside(i)) cycle
+            a=st%q0+st%step*real(node-1,DP)
+            n=0
+            do c=1,2
+                ! the leg from a to q along axis c
+                if (abs(q(c)-a(c)) > 1.d-10) then
+                    low=a
+                    low(c)=min(a(c), q(c))
+                    call divide(st, low, c, abs(q(c)-a(c)), t, np)
+                    do m=1,np
+                        call gaussl(t(m-1), t(m), gp, gw)
+                        do l=1,NPIECE
+                            n=n+1
+                            p(:,n)=low
+                            p(c,n)=low(c)+gp(l)
+                            w(n)=sign(gw(l), q(c)-a(c))
+                            leg(n)=c
+                        end do
+                    end do
+                end if
+                a(c)=q(c)
+            end do
+            st%psinuc(i)=st%psi(node(1),node(2))
+            if (n == 0) cycle
+            call kfield(st%vxn, mol, xdens, p(:,1:n), k(:,1:n), op, jend)
+            do m=1,n
+                if (leg(m) == 1) then
+                    st%psinuc(i)=st%psinuc(i)-w(m)*k(2,m)
+                else
+                    st%psinuc(i)=st%psinuc(i)+w(m)*k(1,m)
+                end if
+            end do
+        end do
+    end subroutine
+
+    ! The line from a along axis c, divided into np pieces with the ends
+    ! t(0:np), so that no piece is longer than half its distance from the
+    ! nearest nucleus, or than a tenth of 1/Z, the size of the cusp region.
+    subroutine divide(st, a, c, length, t, np)
+        type(stream_t) :: st
+        real(DP), dimension(2), intent(in) :: a
+        integer(I4), intent(in) :: c
+        real(DP), intent(in) :: length
+        real(DP), dimension(0:MAX_PIECES), intent(out) :: t
+        integer(I4), intent(out) :: np
+
+        real(DP) :: x, d, piece
+        integer(I4) :: i
+        logical :: fine
+
+        t(0)=0.d0
+        np=0
+        do while (np < MAX_PIECES)
+            piece=length-t(np)
+            ! halve the piece until it is short enough for every nucleus
+            do
+                fine=.true.
+                do i=1,size(st%charge)
+                    x=st%nuc(c,i)-a(c)
+                    x=x-min(max(x, t(np)), t(np)+piece)
+                    d=sqrt(x**2+(st%nuc(3-c,i)-a(3-c))**2)
+                    if (piece > max(0.5d0*d, &
+                        0.1d0/max(st%charge(i), 1.d0))) then
+                        fine=.false.
+                        exit
+                    end if
+                end do
+                if (fine) exit
+                piece=0.5d0*piece
+            end do
+            np=np+1
+            t(np)=t(np-1)+piece
+            if (length-t(np) < 1.d-10) exit
+        end do
+        t(np)=length
     end subroutine
 
     ! the least-squares psi for g1 and g2, with a mean of zero on the border
@@ -370,8 +551,12 @@ contains
             maxval(sum(st%k(:,1,:)**2, 1)), maxval(sum(st%k(:,n1,:)**2, 1))))
     end subroutine
 
-    subroutine report(st)
+    subroutine report(st, mol)
         type(stream_t) :: st
+        type(molecule_t) :: mol
+
+        type(atom_t), pointer :: atom
+        character(2) :: sym
 
         character(16) :: unit
         character(10) :: sense
@@ -449,6 +634,19 @@ contains
                 write(str_g, '(2f12.4,f16.4,3x,a)') q, au2si(p), sense
                 call msg_out(str_g)
             end do
+        end do
+        call nl
+        call msg_out('Stream function at the nuclei, the net current &
+            &between the nucleus and the outside')
+        call msg_out('           x           y        strength   ' // &
+            trim(current_unit))
+        do i=1,size(st%charge)
+            if (.not.st%inside(i)) cycle
+            call get_atom(mol, i, atom)
+            call get_symbol(atom, sym)
+            write(str_g, '(2f12.4,f16.4,3x,a,1x,i0)') st%nuc(:,i), &
+                au2si(st%psinuc(i)), sym, i
+            call msg_out(str_g)
         end do
         call nl
     end subroutine

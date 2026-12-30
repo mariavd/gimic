@@ -89,8 +89,11 @@ height_spacing=0.1
     Average distance of the points of the integration along the field (bohr).
 
 The run time grows with 1/spacing\ :sup:`2` and 1/height_spacing. In benzene
-the defaults are converged to 0.03 nA/T. Heavier nuclei and spin currents need
-smaller values: compare two runs.
+the defaults are converged to 0.03 nA/T. Close to the nuclei, where the current
+varies fast, GIMIC uses shorter steps by itself. For CH with all spins parallel
+in a field of 1 B\ :sub:`0` the defaults give 1.652 nA/T (orbital) and
+−17.974 nA/T (spin) from the carbon nucleus to the outside, and half planes give
+1.651 and −17.967 nA/T. For heavy atoms compare two runs.
 
 The current can come from any density that GIMIC reads: ``XDENS`` (for open
 shells the total, alpha, beta and spin-density currents each get a map),
@@ -102,8 +105,11 @@ periodic systems are not covered: the current has to vanish at both ends.
 Output and errors
 -----------------
 
-The output lists the vortices of **K** with their positions and strengths. The
-map is written to ``streamfunction.txt`` and, for ParaView, to
+The output lists the vortices of **K** with their positions and strengths, as
+interpolated between the points of the map, and the stream function at the
+nuclei, which is integrated up to the nucleus. The spin current has its
+strongest vortices there, with a sharp peak of :math:`\psi`: take the value at
+the nucleus. The map is written to ``streamfunction.txt`` and, for ParaView, to
 ``streamfunction.vts`` (see :doc:`output`). The vector **K** has the direction
 of the vectors in ``jvec.vti``.
 
@@ -112,8 +118,8 @@ no function reproduces **K** exactly. :math:`\psi` is the least-squares
 solution for the currents through all edges of the grid, so it averages over
 the directions of the half planes. GIMIC prints the largest difference that
 arises when :math:`\psi` is summed up along two different paths. This is an
-upper estimate of the error: 0.6 nA/T for the benzene map, where
-:math:`\psi` at the centre is 11.96 nA/T and ``calc=integral`` along the x axis
+upper estimate of the error: 0.4 nA/T for the benzene map, where
+:math:`\psi` at the centre is 11.95 nA/T and ``calc=integral`` along the x axis
 gives 11.81 nA/T. Features weaker than that are not significant. With a common
 gauge origin and a small basis set the difference can exceed the current
 itself, and GIMIC warns. The output also holds the current that is left at the
