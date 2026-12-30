@@ -117,6 +117,63 @@ def time_reversal_defect(mf):
     return float(np.sqrt(max(num, 0.) / den))
 
 
+def check_occupations(mf):
+    """The response equations are those of one determinant: occupations 0
+    and 1 only, as many occupied spinors as electrons, and no density
+    fitting, whose derivative with the field is not implemented. A
+    time-reversal symmetric ensemble with fractional occupations passes
+    every other check."""
+    if getattr(mf, 'with_df', None) is not None:
+        raise NotImplementedError('xdens2c: a density-fitted reference: the response would be that of the '
+                                  'exact two-electron integrals, for another Fock matrix')
+    occ = np.asarray(mf.mo_occ)
+    if occ.ndim != 1 or not np.isfinite(occ).all() or not np.isin(occ, (0., 1.)).all():
+        raise NotImplementedError('xdens2c: occupations other than 0 and 1 (fractional occupations or '
+                                  'smearing): not one determinant')
+    if int(occ.sum()) != mf.mol.nelectron:
+        raise RuntimeError('xdens2c: %d occupied spinors for %d electrons' % (int(occ.sum()), mf.mol.nelectron))
+    if not np.isfinite(np.asarray(mf.mo_coeff)).all():
+        raise RuntimeError('xdens2c: the orbital coefficients are not finite')
+
+
+def model_fingerprint(mol, xc=None, grid=None):
+    """What the X2C core and the response depend on: the nuclei with their
+    charges and nuclear models, the basis set, the charge, the speed of
+    light, and the functional with its grid level."""
+    import hashlib
+    from pyscf import lib
+    h = hashlib.sha256()
+    for x in (mol._atm, mol._bas, mol._env):
+        h.update(np.ascontiguousarray(x).tobytes())
+    return {'integrals': h.hexdigest(), 'nelectron': int(mol.nelectron), 'cart': bool(mol.cart),
+            'light_speed': float(lib.param.LIGHT_SPEED), 'xc': None if xc is None else str(xc).upper(),
+            'grid': None if xc is None else grid}
+
+
+def check_x2c_giao(mf):
+    """The reference must be the one x2c_scf() made: its core, the field
+    derivative of the core and the decoupling are those of one molecule,
+    one basis set, one speed of light and one functional, and none of them
+    follows a later change of the object (mf.reset(other_mol), mf.xc = ...,
+    lib.param.LIGHT_SPEED = ...)."""
+    made = getattr(mf, 'x2c_giao_model', None)
+    if made is None:
+        raise NotImplementedError('xdens2c: not a reference of x2c_scf()')
+    grid = mf.grids.level if hasattr(mf, 'xc') else None
+    now = model_fingerprint(mf.mol, getattr(mf, 'xc', None), grid)
+    changed = [k for k in made if made[k] != now[k]]
+    if changed:
+        raise RuntimeError('xdens2c: the molecule or the model was changed after x2c_scf() (%s): the X2C core '
+                           'is that of the first one. Call x2c_scf() again for every geometry and every '
+                           'model' % ', '.join(changed))
+
+
+def _refuse(what):
+    def refuse(*args, **kwargs):
+        raise NotImplementedError('xdens2c: %s is not implemented for the X2C Hamiltonian of x2c_scf()' % what)
+    return refuse
+
+
 def check_closed_shell(mf):
     """The response equations of this module are those of a closed shell,
     which means a time-reversal symmetric reference and not only spin = 0
@@ -125,6 +182,7 @@ def check_closed_shell(mf):
     defect."""
     if not mf.converged:
         raise RuntimeError('xdens2c: the SCF did not converge')
+    check_occupations(mf)
     defect = time_reversal_defect(mf)
     if not defect <= MAX_TIME_REVERSAL_DEFECT:      # written so that a NaN fails
         raise RuntimeError('xdens2c: the reference is not time-reversal symmetric (relative time-odd part '
@@ -378,6 +436,12 @@ def _screen_spin_orbit(mol, h, h1):
     return h, h1
 
 
+def check_all_electron(mol, who='xdens2c'):
+    if mol.has_ecp() or getattr(mol, '_pseudo', None):
+        raise NotImplementedError('%s: all-electron calculations only, no effective core potentials or '
+                                  'pseudopotentials' % who)
+
+
 def primitive_basis(mol):
     """The molecule with its basis set uncontracted, and the contraction
     matrix c with chi(contracted) = chi(primitive) @ c in the real spherical
@@ -395,7 +459,17 @@ def primitive_basis(mol):
         basis[key] = [[l, [e, 1.0]] for l in sorted(exps) for e in sorted(exps[l], reverse=True)]
     pmol = gto.M(atom=mol._atom, unit='Bohr', basis=basis, charge=mol.charge, spin=mol.spin,
                  nucmod=mol.nucmod, cart=mol.cart, verbose=0)
+    # the nuclear model of every atom as it is in mol now (mol.nucmod does
+    # not know of a later mol.set_nuc_mod or of nucprop)
+    for ia in range(mol.natm):
+        pmol._atm[ia, gto.NUC_MOD_OF] = mol._atm[ia, gto.NUC_MOD_OF]
+        pmol._env[pmol._atm[ia, gto.PTR_ZETA]] = mol._env[mol._atm[ia, gto.PTR_ZETA]]
+        pmol._env[pmol._atm[ia, gto.PTR_FRAC_CHARGE]] = mol._env[mol._atm[ia, gto.PTR_FRAC_CHARGE]]
     c = np.linalg.solve(pmol.intor('int1e_ovlp'), gto.intor_cross('int1e_ovlp', pmol, mol))
+    v = c.T @ pmol.intor('int1e_nuc') @ c
+    if abs(v - mol.intor('int1e_nuc')).max() > 1e-7:
+        raise RuntimeError('xdens2c: the nuclear attraction of the primitive molecule is not that of the '
+                           'contracted one (%.1e): another nuclear model?' % abs(v - mol.intor('int1e_nuc')).max())
     s = c.T @ pmol.intor('int1e_ovlp') @ c
     if abs(s - mol.intor('int1e_ovlp')).max() > 1e-8:
         raise RuntimeError('xdens2c: the primitive functions do not span the contracted basis set (%.1e)'
@@ -419,6 +493,7 @@ def x2c_core(mol, spin_free=False, screening='none', with_decoupling=False):
     from scipy.linalg import eigh
     if screening not in SCREENINGS:
         raise ValueError('xdens2c: screening must be one of %s' % (SCREENINGS,))
+    check_all_electron(mol)
     pmol, ctr = primitive_basis(mol)
     h, s, h1, s1 = _dirac_one_electron(pmol)
     if screening == 'snso':
@@ -453,16 +528,30 @@ def x2c_scf(mol, xc=None, grid=5, spin_free=False, screening=DEFAULT_SCREENING, 
     from pyscf import dft, scf
     if mol.spin != 0 or mol.nelectron % 2:
         raise NotImplementedError('xdens2c: closed-shell molecules only')
-    if mol.has_ecp():
-        raise NotImplementedError('xdens2c: X2C is an all-electron method, no effective core potentials')
+    check_all_electron(mol)
     core, core1, decoupling = x2c_core(mol, spin_free, screening, with_decoupling=True)
     mf = scf.GHF(mol) if xc is None else dft.GKS(mol)
     if xc is not None:
         mf.xc = xc
         mf.grids.level = grid
-    mf.get_hcore = lambda *args, **kwargs: core
+    model = model_fingerprint(mol, xc, grid)
+
+    def get_hcore(other=None):
+        # the core of this molecule only: after mf.reset(other_mol) or a
+        # geometry scan it would give the energy of a mixture of two molecules
+        now = model_fingerprint(mf.mol if other is None else other)
+        if any(model[k] != now[k] for k in ('integrals', 'nelectron', 'cart', 'light_speed')):
+            raise RuntimeError('xdens2c: the molecule or the speed of light was changed after x2c_scf(): '
+                               'call x2c_scf() again for every geometry')
+        return core
+    mf.get_hcore = get_hcore
+    for name in ('nuc_grad_method', 'Gradients', 'Hessian', 'as_scanner', 'density_fit', 'x2c', 'x2c1e',
+                 'sfx2c1e'):
+        if hasattr(mf, name):
+            setattr(mf, name, _refuse(name))
     mf._keys = set(mf._keys) | {'x2c_giao_core1', 'x2c_giao_spin_free', 'x2c_giao_screening',
-                                'x2c_giao_decoupling'}
+                                'x2c_giao_decoupling', 'x2c_giao_model'}
+    mf.x2c_giao_model = model
     mf.x2c_giao_core1, mf.x2c_giao_spin_free, mf.x2c_giao_screening = core1, spin_free, screening
     mf.x2c_giao_decoupling = decoupling
     mf.conv_tol, mf.conv_tol_grad, mf.max_cycle = 1e-11, 1e-8, 200
@@ -569,6 +658,7 @@ def x2c_giao_response(mf, tol=1e-10):
     from pyscf import lib, scf
     from pyscf.prop.nmr import dhf
     mol = mf.mol
+    check_x2c_giao(mf)
     defect = check_closed_shell(mf)
     nao = mol.nao
     d0 = mf.make_rdm1()
@@ -645,6 +735,7 @@ def x2c_giao_response_spinors(mf, tol=1e-10):
     from pyscf.prop.nmr import dhf, dks
     from pyscf.scf import _vhf
     mol = mf.mol
+    check_x2c_giao(mf)
     defect = check_closed_shell(mf)
     n = mol.nao_2c()
     sph = np.vstack(mol.sph2spinor_coeff())
@@ -729,6 +820,7 @@ def x2c_giao_fourc(mf, d0, d1):
     if mf.x2c_giao_spin_free:
         raise NotImplementedError('xdens2c: no four-component form without spin-orbit coupling: the spin-dependent '
                                   'part was removed after the decoupling')
+    check_x2c_giao(mf)
     pmol, ctr, u, du = mf.x2c_giao_decoupling
     back = dagger(np.vstack(pmol.sph2spinor_coeff())) @ np.kron(np.eye(2), ctr)
     p0 = back @ d0 @ dagger(back)

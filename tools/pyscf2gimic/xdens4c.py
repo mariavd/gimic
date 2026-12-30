@@ -119,6 +119,9 @@ def check_reference(mf):
     closed-shell response equations give nonsense for it."""
     from pyscf import lib, scf
     mol = mf.mol
+    if mol.has_ecp() or getattr(mol, '_pseudo', None):
+        raise NotImplementedError('xdens4c: all-electron calculations only: the Dirac-Coulomb Hamiltonian '
+                                  'has no effective core potentials or pseudopotentials')
     if not isinstance(mf, scf.dhf.DHF):
         raise NotImplementedError('xdens4c: Dirac-Hartree-Fock (scf.dhf.DHF) or '
                                   'Dirac-Kohn-Sham (dft.dks.DKS) only')
