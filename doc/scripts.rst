@@ -421,7 +421,7 @@ the outermost nuclei (6 bohr), ``--spacing`` the distance of its points
 (0.2 bohr), ``--height`` how far beyond the outermost nuclei the current
 density is integrated along the field (8 bohr), and ``--step`` the current
 between neighbouring lines in nA/T (by default a round number that gives about
-twelve lines). Densities in ``XDENS4C`` and ``XDENS_2C`` work with the same
+twelve lines, not below the error of the map). Densities in ``XDENS4C`` and ``XDENS_2C`` work with the same
 options as in ``--mode 3d``. For a finite-field density (``xdensff``) write the
 input by hand.
 

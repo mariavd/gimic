@@ -31,7 +31,9 @@
 ! four edges of a grid cell do not add up to zero. psi is the least-squares
 ! solution for all edges. The matrix of these equations is the Laplacian of
 ! the grid with free borders, which cosines diagonalise, so that they are
-! solved directly. What is left over is reported.
+! solved directly. What is left over is reported, and if it is too large
+! (see reliable) nothing is written: a map drawn from such a stream function
+! looks as good as a correct one.
 !
 module streamfunction_module
     use globals_module
@@ -52,6 +54,12 @@ module streamfunction_module
     integer(I4), parameter :: NPIECE = 5, MAX_PIECES = 200
     ! extrema of psi below this are not listed (nA/T)
     real(DP), parameter :: PSI_MIN = 1.d-2
+    ! no map when two paths differ by more than this fraction of the range of
+    ! psi. In the test densities with London orbitals, minimal basis sets
+    ! included, they differ by 0 to 45 percent, with a common gauge origin
+    ! by 200 to 370 percent. There the error is systematic, and a smaller one
+    ! hides in a map with a strong spin current: hence the lower limit
+    real(DP), parameter :: MAX_ERROR = 0.5d0, MAX_ERROR_ORIGIN = 0.1d0
 
     type stream_t
         ! the frame and the quadrature along the field, vxn: near the nuclei
@@ -98,11 +106,21 @@ contains
         call setup(st, input, mol, .not.present(spin))
         if (settings%dryrun) return
 
+        ! no map of an earlier run may be left if this one is refused
+        call remove_file('streamfunction' // trim(tag) // '.txt')
+        call remove_file('streamfunction' // trim(tag) // '.vts')
         allocate(g1(st%n(1)-1,st%n(2)), g2(st%n(1),st%n(2)-1))
         call edge_currents(st, mol, xdens, trim(op), g1, g2)
         call near_nuclei(st, mol, xdens, trim(op), g1, g2)
         call solve(st, g1, g2)
         call check_errors(st, g1, g2)
+        call report_errors(st)
+        if (.not.reliable(st, xdens)) then
+            ! the maps of alpha, beta and the spin density come after that of
+            ! the total current, which stands
+            if (present(spin)) return
+            stop 1
+        end if
         call psi_at_nuclei(st, mol, xdens, trim(op))
         call report(st, mol)
         call write_text(st, mol, 'streamfunction' // trim(tag) // '.txt')
@@ -551,18 +569,76 @@ contains
             maxval(sum(st%k(:,1,:)**2, 1)), maxval(sum(st%k(:,n1,:)**2, 1))))
     end subroutine
 
-    subroutine report(st, mol)
-        type(stream_t) :: st
-        type(molecule_t) :: mol
+    subroutine remove_file(fname)
+        character(*), intent(in) :: fname
 
-        type(atom_t), pointer :: atom
-        character(2) :: sym
+        integer(I4) :: fd
+        logical :: there
+
+        inquire(file=fname, exist=there)
+        if (.not.there) return
+        open(newunit=fd, file=fname, status='old')
+        close(fd, status='delete')
+    end subroutine
+
+    ! false, with an explanation, if the stream function means nothing
+    function reliable(st, xdens) result(ok)
+        type(stream_t), intent(in) :: st
+        type(dens_t), intent(in) :: xdens
+        logical :: ok
+
+        real(DP) :: error
+        logical :: origin
+
+        origin=common_origin(xdens)
+        error=st%path_err/max(maxval(st%psi)-minval(st%psi), tiny(1.d0))
+        ok=error <= merge(MAX_ERROR_ORIGIN, MAX_ERROR, origin) .or. &
+            au2si(st%path_err) < PSI_MIN
+        if (ok) then
+            if (error > 0.1d0) then
+                call msg_warn('The current is far from divergence free, the &
+                    &stream function is a rough')
+                call msg_warn('approximation. Use a larger basis set, or a &
+                    &smaller spacing if that lowers the error')
+                call nl
+            end if
+            return
+        end if
+        call msg_error('calc=streamfunction: no map is written, it would be &
+            &wrong.')
+        write(str_g, '(a,i0,a)') 'The current is not divergence free: the &
+            &error is ', nint(100.d0*error), ' percent of the range of'
+        call msg_error(str_g)
+        call msg_error('the stream function, so its lines are not flow lines.')
+        if (origin) then
+            call msg_error('The density has a common gauge origin. Compute it &
+                &with London orbitals (GIAOs).')
+        else
+            call msg_error('Use a larger basis set, or a smaller &
+                &Streamfunction.spacing if that lowers the error.')
+        end if
+        call nl
+    end function
+
+    function common_origin(xdens) result(origin)
+        type(dens_t), intent(in) :: xdens
+        logical :: origin
+
+        if (settings%finite_field) then
+            origin=.not.xdens%londonff
+        else if (settings%two_c) then
+            origin=.not.xdens%london2c
+        else if (settings%four_c) then
+            origin=.not.xdens%london4c
+        else
+            origin=.not.settings%use_giao
+        end if
+    end function
+
+    subroutine report_errors(st)
+        type(stream_t) :: st
 
         character(16) :: unit
-        character(10) :: sense
-        real(DP), dimension(2) :: q, d
-        real(DP) :: p, curv, floor
-        integer(I4) :: i, j
 
         unit=' ' // trim(current_unit)
         write(str_g, '(a,2f12.4,a)') &
@@ -592,18 +668,24 @@ contains
             call msg_warn('is arbitrary, only differences are currents. Use &
                 &a larger Streamfunction.margin')
         end if
-        if (st%path_err > 0.1d0*(maxval(st%psi)-minval(st%psi))) then
-            call msg_warn('The current is far from divergence free, the &
-                &stream function is a rough')
-            call msg_warn('approximation. Use a smaller spacing or a larger &
-                &basis set' // ' (and gauge-including orbitals)')
-        end if
         if (st%jend > 1.d-3*st%kmax) then
             call msg_warn('The current does not vanish at the ends of the &
                 &integration along the field:')
             call msg_warn('use a larger Streamfunction.height')
         end if
         call nl
+    end subroutine
+
+    subroutine report(st, mol)
+        type(stream_t) :: st
+        type(molecule_t) :: mol
+
+        type(atom_t), pointer :: atom
+        character(2) :: sym
+        character(10) :: sense
+        real(DP), dimension(2) :: q, d
+        real(DP) :: p, curv, floor
+        integer(I4) :: i, j
 
         call msg_out('Vortices of the field-integrated current: the strength &
             &is the net current')

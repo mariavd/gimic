@@ -17,7 +17,8 @@ stream function.
    the Curie part of an open-shell two-component current.
 4. The .vts file holds the numbers of the text file.
 5. streamfunction-plot.py draws the map (skipped without matplotlib).
-6. Bad input stops the run.
+6. An unreliable map (a common gauge origin) is not written, and bad input
+   stops the run.
 
 Usage: test --binary-dir=DIR --work-dir=DIR
 """
@@ -52,7 +53,7 @@ def check(ok, text):
 
 def gimic(name, text, stops=False):
     d = os.path.join(a.work_dir, name)
-    os.makedirs(d)
+    os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, 'gimic.inp'), 'w') as f:
         f.write(text)
     r = subprocess.run([os.path.join(bindir, 'gimic'), 'gimic.inp'], cwd=d, stdout=subprocess.PIPE,
@@ -224,6 +225,25 @@ else:
           os.path.exists(os.path.join(d, 'streamfunction.png')), 'streamfunction-plot.py: ' + r.stdout.strip())
 
 # 6. errors
+# a common gauge origin: the integrated current is meaningless, and no map may
+# be left, not even one of an earlier run
+ORIGIN = 'calc=streamfunction\nbasis="%s"\nxdens4c="%s"\nmagnet=[0.0, 0.0, 1.0]\n' % files('four-component/hof', 'MOL', 'XDENS4C')
+d = os.path.join(a.work_dir, 'origin')
+os.makedirs(d)
+for n in ('streamfunction.txt', 'streamfunction.vts'):
+    open(os.path.join(d, n), 'w').close()
+_, out = gimic('origin', ORIGIN + 'Streamfunction {\n    spacing=0.4\n}\n', stops=True)
+check('common gauge origin' in out and 'no map is written' in out and
+      not [n for n in os.listdir(d) if n.startswith('streamfunction')], 'no map with a common gauge origin')
+d = os.path.join(a.work_dir, 'prepare')
+os.makedirs(d)
+for n in files('four-component/hof', 'MOL', 'XDENS4C'):
+    shutil.copy(n, d)
+r = subprocess.run([sys.executable, os.path.join(bindir, 'gimic-prepare'), '--mode', 'streamfunction', '--spacing', '0.4', '--yes'],
+                   cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+left = os.listdir(os.path.join(d, 'streamfunction'))
+check(r.returncode != 0 and 'No map was made' in r.stdout and 'common gauge origin' in r.stdout and
+      not [n for n in left if n.startswith(('streamfunction', 'paraview'))], 'gimic-prepare makes no picture of it')
 for name, more in (('axis', 'xaxis=[0.0, 0.0, 1.0]'), ('range', 'xrange=[1.0, -1.0]'), ('spacing', 'spacing=-0.1')):
     _, out = gimic('bad-' + name, 'calc=streamfunction\n%smagnet=[0.0, 0.0, 1.0]\nStreamfunction {\n    %s\n}\n'
                    'Advanced {\n    spherical=off\n}\n'

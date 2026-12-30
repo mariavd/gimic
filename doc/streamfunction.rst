@@ -143,9 +143,16 @@ the directions of the half planes. GIMIC prints the largest difference that
 arises when :math:`\psi` is summed up along two different paths. This is an
 upper estimate of the error: 0.4 nA/T for the benzene map, where
 :math:`\psi` at the centre is 11.95 nA/T and ``calc=integral`` along the x axis
-gives 11.81 nA/T. Features weaker than that are not significant. With a common
-gauge origin and a small basis set the difference can exceed the current
-itself, and GIMIC warns. The output also holds the current that is left at the
+gives 11.81 nA/T. Features weaker than that are not significant.
+
+GIMIC stops without a map if this difference is larger than half the range of
+:math:`\psi`, or, with a common gauge origin, larger than a tenth of it. Such a
+map would look like a good one and mean nothing. In the test densities with
+London orbitals the difference is almost always below 45 % of the range, even
+in minimal basis sets; with a common gauge origin it is 200 to 370 % for a
+closed shell. Use London orbitals (GIAOs). For an open-shell ``XDENS`` only
+the affected alpha, beta or spin-density map is left out if that of the total
+current is sound. Above a tenth of the range GIMIC warns. The output also holds the current that is left at the
 border of the map and at the ends of the integration along the field.
 
 Plotting
@@ -162,7 +169,9 @@ darker where **K** is stronger. The arrowheads show the direction of the charge
 current, clockwise for a diatropic vortex. This is opposite to the vectors in
 the files. The lines lie at odd multiples of half the step (0.5, 1.5, ...
 nA/T), so that none lies at zero, where :math:`\psi` far from the molecule is
-only noise. ``--step`` is chosen for about twelve lines if it is not given;
+only noise. ``--step`` is chosen for about twelve lines if it is not given, but
+never below the error above, which is written under the picture (in red if it is
+more than a tenth of the range);
 several files are drawn side by side with a common step and colour scale.
 ``--kmax`` fixes the colour scale for comparisons between figures.
 

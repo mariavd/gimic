@@ -1950,7 +1950,8 @@ Advanced {{
 PARAVIEW_STREAMFUNCTION = """# ParaView script written by gimic-prepare: paraview --script={name}
 # Flow lines of the current density integrated along the field: contour lines
 # of the stream function psi (nA/T, coordinates in bohr), the same current
-# between any two neighbouring lines. The surface shows the magnitude of the
+# between any two neighbouring lines, a step not below the error of psi that
+# GIMIC prints. The surface shows the magnitude of the
 # integrated current K. The view is against the field: it points to the reader.
 import math
 import os
@@ -1961,14 +1962,20 @@ view = GetActiveViewOrCreate('RenderView')
 field = {field}
 up = {up}
 step = {step}      # current between neighbouring lines in nA/T; None: about 12 lines
+error = 0.0        # the largest difference between two paths
+for line in open(os.path.join(here, 'streamfunction.txt')):
+    if line.startswith('# path_difference'):
+        error = float(line.split()[2])
+    if not line.startswith('#'):
+        break
 
 plane = XMLStructuredGridReader(registrationName='integrated current', FileName=[os.path.join(here, 'streamfunction.vts')])
 plane.UpdatePipeline()
 low, high = plane.PointData['psi'].GetRange()
 if step is None:
-    x = (high - low) / 12.0
+    x = max((high - low) / 12.0, error)
     p = 10.0 ** math.floor(math.log10(x))
-    step = min((f * p for f in (1, 2, 5, 10)), key=lambda s: abs(math.log(s / x)))
+    step = min((f * p for f in (1, 2, 5, 10) if f * p >= error), key=lambda s: abs(math.log(s / x)))
 rep = Show(plane, view)
 rep.SetRepresentationType('Surface')
 ColorBy(rep, ('POINTS', 'K', 'Magnitude'))
@@ -2087,8 +2094,11 @@ def main_streamfunction(args, ask, atoms, rec):
         return
     if not os.path.exists(os.path.join(dirname, 'streamfunction.txt')):
         with open(os.path.join(dirname, 'gimic.out')) as f:
-            sys.stdout.write(''.join(f.readlines()[-15:]))
-        sys.exit('GIMIC wrote no streamfunction.txt: see %s/gimic.out' % dirname)
+            rows = f.readlines()
+        errors = [l for l in rows if 'ERROR' in l]
+        sys.stdout.write(''.join(errors or rows[-15:]))
+        os.remove(script)               # it would show a map that is not there
+        sys.exit('No map was made')
     # errors, vortices and the values at the nuclei; for an open shell first those of the total current
     with open(os.path.join(dirname, 'gimic.out')) as f:
         show = False
@@ -3122,7 +3132,8 @@ def parse_args():
     ap.add_argument('--xaxis', nargs=3, type=float, metavar='X',
                     help='streamfunction: direction of the horizontal axis of the map [the Cartesian axis most perpendicular to the field]')
     ap.add_argument('--step', type=float, metavar='I',
-                    help='streamfunction: current between neighbouring flow lines of the picture in nA/T [about 12 lines]')
+                    help='streamfunction: current between neighbouring flow lines of the picture in nA/T '
+                         '[about 12 lines, not below the error]')
     ap.add_argument('--planes', nargs='+', type=str, metavar='X',
                     help='stagnation: heights of the seed planes normal to the field, relative to the centre [nine planes]')
     ap.add_argument('--no-strengths', action='store_true', help='stagnation: do not integrate the current strengths of the lines')

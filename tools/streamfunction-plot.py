@@ -17,6 +17,10 @@ around it; lines weaker than the error of the stream function (the largest
 difference between two paths, printed by GIMIC) do not count for the colour.
 Dots: nuclei.
 
+The figure states the error of the stream function (the largest difference
+between two paths). Without --step the lines are not closer than this error.
+GIMIC writes no map at all if the error is too large for one.
+
 The levels are the odd multiples of half the step, so that no line lies at
 zero, where the stream function far from the molecule is only numerical noise.
 
@@ -170,17 +174,18 @@ def draw(ax, m, step, kmax):
     return count
 
 
-def nice_step(span):
-    """1, 2 or 5 times a power of ten, for about 12 lines"""
-    x = span / 12.0
+def nice_step(span, noise):
+    """1, 2 or 5 times a power of ten, for about 12 lines, not below the noise"""
+    x = max(span / 12.0, noise)
     p = 10.0 ** np.floor(np.log10(x))
-    return float(min((f * p for f in (1, 2, 5, 10)), key=lambda s: abs(np.log(s / x))))
+    steps = [f * p for f in (1, 2, 5, 10) if f * p >= noise]
+    return float(min(steps, key=lambda s: abs(np.log(s / x))))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('files', nargs='*', default=['streamfunction.txt'], metavar='FILE')
-    ap.add_argument('--step', type=float, help='current between neighbouring lines, in nA/T [about 12 lines]')
+    ap.add_argument('--step', type=float, help='current between neighbouring lines, in nA/T [about 12 lines, not below the error]')
     ap.add_argument('--titles', nargs='+', help='one title per file')
     ap.add_argument('--kmax', type=float, help='integrated current (nA/T per bohr) at the darkest colour [99 %% quantile]')
     ap.add_argument('-o', '--output', default='streamfunction.png', help='.png, .pdf or .svg [streamfunction.png]')
@@ -196,7 +201,8 @@ def main():
     span = max(np.ptp(m.psi) for m in maps)
     if not span > 0:
         sys.exit('the stream function is constant: no current')
-    step = a.step or nice_step(span)
+    noise = max(m.noise for m in maps)
+    step = a.step or nice_step(span, noise)
     if span / step > 500:
         sys.exit('--step %g gives %d lines, take a larger one' % (step, span / step))
     kmax = a.kmax or max(np.quantile(m.k, 0.99) for m in maps)
@@ -208,8 +214,9 @@ def main():
             ax.set_title(a.titles[i])
         print('%s: %d closed lines, %g %s between neighbouring lines' % (a.files[i], n, step, m.unit))
     axes[0][0].set_ylabel('y / bohr')
-    fig.supxlabel('%g %s between neighbouring lines; field towards the reader; blue diatropic, red paratropic'
-                  % (step, maps[0].unit), fontsize=9)
+    fig.supxlabel('%g %s between neighbouring lines; field towards the reader; blue diatropic, red paratropic\n'
+                  'error of the stream function up to %.2g %s' % (step, maps[0].unit, noise, maps[0].unit),
+                  fontsize=9, color='#b00000' if noise > 0.1 * span else 'black')
     fig.savefig(a.output, dpi=200)
     print('written %s' % a.output)
 
