@@ -160,7 +160,9 @@ contains
         real(DP) :: x
 
         x=dot_product(dir, mag)
-        if (x > 0.d0) then
+        ! a component along the normal that is zero to rounding (1e-14
+        ! from an input of sines and cosines) must not decide the sign
+        if (x > 1.d-10*sqrt(dot_product(dir, dir)*dot_product(mag, mag))) then
             mag=-mag
             call msg_info('Left handed coordinate system,&
                 & reversing magnetic field')

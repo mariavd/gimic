@@ -574,6 +574,19 @@ def x2c_driver(mol, screening=x2c.DEFAULT_SCREENING, xc=None, grid=None, colline
     return _x2c_classes()[1](mol, screening, xc, grid, collinear)
 
 
+def _check_same_molecule(mol, other):
+    """The densities are those of the driver and the spin, the charge and
+    the geometry written to the files those of mol: they must be one
+    molecule (a doublet driver with a quartet mol scales the Curie term by
+    5/3)."""
+    same = (mol.spin == other.spin and mol.nelectron == other.nelectron
+            and all(np.array_equal(a, b) for a, b in ((mol._atm, other._atm), (mol._bas, other._bas),
+                                                       (mol._env, other._env))))
+    if not same:
+        raise ValueError('xdens2c_open: the driver was set up for another molecule (geometry, basis set, '
+                         'charge or spin) than the one to export')
+
+
 def export_x2c(mol, outdir='.', screening=x2c.DEFAULT_SCREENING, driver=None, xc=None, grid=None):
     """Files for generalised Hartree-Fock or Kohn-Sham (xc, grid)
     determinants with the one-electron spin-orbit X2C Hamiltonian and London
@@ -582,6 +595,7 @@ def export_x2c(mol, outdir='.', screening=x2c.DEFAULT_SCREENING, driver=None, xc
     from pyscf.prop.nmr import dhf_ku
     if driver is None:
         driver = x2c_driver(mol, screening, xc, grid)
+    _check_same_molecule(mol, driver.mol)
     driver.kernel()
     x4o.check_soft_modes(driver, 'xdens2c_open')
     p0 = np.array([x2c.pauli_parts(mf.make_rdm1()) for mf in driver.mfs])
@@ -636,6 +650,7 @@ def export_4c(mol, outdir='.', gauge=None, balance='RMB', temperature=298.15, pn
     pnmr.mb, pnmr.gauge_orig, pnmr.temperature = balance, gauge, temperature
     pnmr.kernel()
     x4o.check_soft_modes(pnmr, 'xdens2c_open')
+    _check_same_molecule(mol, pnmr.mol)
     p0, p1, err = fourc_determinants(pnmr)
     if not err <= 1e-6:
         raise RuntimeError('xdens2c_open: the two-component densities do not reproduce the '

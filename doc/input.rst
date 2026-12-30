@@ -321,7 +321,9 @@ A grid of this type has no basis vectors, so the magnetic field has to be
 given with ``magnet=[Bx,By,Bz]`` or ``magnet_axis=x,y,z``; it is used exactly
 as given. Note that for base and bond grids GIMIC reverses the field if it
 has a positive component along the third basis vector of the grid, which
-changes the sign of the current density and of its divergence.
+changes the sign of the current density and of its divergence. A component
+below 1e-10 of the length of the field counts as zero, so that rounding
+errors in the input do not decide the sign.
 
 Density decomposition section
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -656,3 +656,37 @@ for extra, word in ((['--hyperfine'], '--hyperfine needs an open-shell density')
         sys.exit('gimic-prepare --mode shielding %s: not refused\n%s' % (' '.join(extra), r.stdout))
 print('gimic-prepare --openshell --hyperfine --gtensor: hyperfine tensors within %.1e MHz of PySCF, g shifts within '
       '%.1e ppm, orbital shieldings within %.1e ppm' % (worst_a, worst_g, max(abs(sorb[k] - ref_orb[k]) for k in range(3))))
+
+# a coord file that is not the geometry of MOL (left from another run, atoms
+# exchanged, molecule moved) must be refused: the planes would be placed in
+# another molecule than the one the current belongs to
+ds = os.path.join(a.work_dir, 'stale')
+lines = open(os.path.join(a.work_dir, 'coord')).read().split('\n')
+atoms_c = [l for l in lines if len(l.split()) == 4]
+
+
+def stale(what, rows):
+    if os.path.isdir(ds):
+        shutil.rmtree(ds)
+    os.makedirs(ds)
+    for n in ('MOL', 'XDENS'):
+        shutil.copy(os.path.join(a.work_dir, n), os.path.join(ds, n))
+    with open(os.path.join(ds, 'coord'), 'w') as f:
+        f.write('$coord\n' + '\n'.join(rows) + '\n$end\n')
+    r = subprocess.run(cmd, cwd=ds, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    if r.returncode == 0 or 'MOL' not in r.stdout or os.path.isdir(os.path.join(ds, 'current_profile_1.2')):
+        sys.exit('gimic-prepare with a coord file that has %s: not refused\n%s' % (what, r.stdout))
+
+
+elements = [l.split()[3] for l in atoms_c]
+i, j = 0, next(k for k, e in enumerate(elements) if e != elements[0])
+swapped = list(atoms_c)
+swapped[i], swapped[j] = swapped[j], swapped[i]
+stale('two atoms exchanged', swapped)
+same = next(k for k, e in enumerate(elements) if k > 0 and e == elements[0])
+swapped = list(atoms_c)
+swapped[0], swapped[same] = swapped[same], swapped[0]
+stale('two atoms of one element exchanged', swapped)
+stale('one atom less', atoms_c[:-1])
+w = atoms_c[0].split()
+stale('one atom moved by 0.01 bohr', ['%.8f %s %s %s' % (float(w[0]) + 0.01, w[1], w[2], w[3])] + atoms_c[1:])

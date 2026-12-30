@@ -234,6 +234,78 @@ def check_contracted(a):
     return check_frame(mf, a, 1e-7 if a.xc is None else 1e-4, basis) and ok
 
 
+def refused(what, call, error=(RuntimeError, NotImplementedError)):
+    try:
+        call()
+    except error as e:
+        print('%-58s refused: %s' % (what, str(e)[:60]))
+        return
+    raise AssertionError(what + ': was not refused')
+
+
+def check_refusals():
+    """Inputs that would give a plausible result for another molecule or
+    model must stop with an error, and the valid calculation next to each
+    of them must still run."""
+    from pyscf import gto, lib
+    water = [['O', (0, 0, 0)], ['H', (0.76, 0.59, 0)], ['H', (-0.76, 0.59, 0)]]
+    mol = gto.M(atom=water, basis='unc-sto-3g', verbose=0)
+    mf = x2c.x2c_scf(mol)
+    x2c.x2c_giao_response(mf)                       # the valid calculation
+
+    moved = gto.M(atom=[water[0], water[1], ['H', (-1.2, 0.8, 0)]], basis='unc-sto-3g', verbose=0)
+    refused('core for another geometry', lambda: mf.get_hcore(moved))
+    other = x2c.x2c_scf(mol)
+    other.reset(moved)
+    refused('SCF after reset to another geometry', other.kernel)
+    refused('response after reset to another geometry', lambda: x2c.x2c_giao_response(other))
+    refused('nuclear gradient', mf.nuc_grad_method)
+    refused('geometry scanner', mf.as_scanner)
+    refused('density fitting', mf.density_fit)
+
+    ks = x2c.x2c_scf(mol, 'PBE0', 1)
+    ks.xc = 'PBE'
+    refused('functional changed after the SCF', lambda: x2c.x2c_giao_response(ks))
+    ks.xc = 'PBE0'
+    x2c.x2c_giao_response(ks)
+
+    light = lib.param.LIGHT_SPEED
+    try:
+        lib.param.LIGHT_SPEED = 100.
+        refused('speed of light changed after the SCF', lambda: x2c.x2c_giao_response(mf))
+    finally:
+        lib.param.LIGHT_SPEED = light
+
+    occ = mf.mo_occ.copy()
+    try:
+        last = np.flatnonzero(occ > 0)[-2:]
+        mf.mo_occ = occ.copy()
+        mf.mo_occ[last] = 0.
+        refused('one Kramers pair emptied', lambda: x2c.x2c_giao_response(mf))
+        mf.mo_occ = occ.copy()
+        mf.mo_occ[last], mf.mo_occ[last + 2] = 0.9, 0.1
+        refused('fractional occupations of two Kramers pairs', lambda: x2c.x2c_giao_response(mf))
+    finally:
+        mf.mo_occ = occ
+    x2c.x2c_giao_response(mf)
+
+    ecp = gto.M(atom='Na 0 0 0; H 0 0 1.9', basis={'Na': 'lanl2dz', 'H': 'sto-3g'}, ecp={'Na': 'lanl2dz'},
+                verbose=0)
+    refused('effective core potential, core', lambda: x2c.x2c_core(ecp))
+    refused('effective core potential, SCF', lambda: x2c.x2c_scf(ecp))
+
+    # a nuclear model set after the molecule was built must reach the
+    # primitive molecule of a contracted calculation
+    hbr = gto.M(atom='Br 0 0 0; H 0 0 1.414', basis='sto-3g', verbose=0)
+    point = x2c.x2c_core(hbr)[0]
+    hbr.set_nuc_mod(0, 5e7)
+    finite = x2c.x2c_core(hbr)[0]
+    pmol = x2c.primitive_basis(hbr)[0]
+    report('nuclear model follows into the primitive basis (must change)',
+           -abs(finite - point).max(), -1e-4)
+    assert pmol._env[pmol._atm[0, gto.PTR_ZETA]] == 5e7
+
+
 def check_limit(mol, a):
     from pyscf import dft, lib, scf
     ref = scf.RHF(mol) if a.xc is None else dft.RKS(mol)
@@ -274,6 +346,7 @@ def main():
     ok.append(check_time_reversal(a))
     if a.xc is None:
         ok.append(check_picture_change(mf))
+        check_refusals()
     if not all(ok):
         raise SystemExit('FAILED')
     print('passed')

@@ -65,6 +65,8 @@ current density tensor (jtrace.txt, jtrace.vtu).
 
 Needs MOL and XDENS (or XDENS4C, four-component, or XDENS_2C, two-component; both experimental) in the working directory. The geometry is taken from
 coord (Turbomole, bohr), coord.xyz (Angstrom) or, failing both, from MOL.
+A coord or coord.xyz that is there must have the atoms of MOL, in the same
+order and at the same places.
 """
 
 import argparse
@@ -511,6 +513,28 @@ def four_c_input(text):
     return text.replace('    GIAO=on\n', '', 1)
 
 
+def check_against_mol(atoms, name, tol=2e-4):
+    """The planes are placed with the atoms of coord or coord.xyz and the
+    current is that of the molecule in MOL: they must be the same atoms in
+    the same order at the same places. A coord file left from another
+    geometry, or with two atoms exchanged, gives a plausible profile through
+    the wrong bond. tol in bohr: coord.xyz is often written with five
+    decimals in angstrom."""
+    mol = read_mol()
+    if not mol:
+        print('%s: no coordinates recognised in MOL, so it is not verified that they are the same geometry' % name)
+        return
+    if len(mol) != len(atoms):
+        sys.exit('%s has %d atoms and MOL has %d: they are not the same molecule. Remove %s (and coord.xyz) '
+                 'to take the geometry from MOL' % (name, len(atoms), len(mol), name))
+    for i, (a, b) in enumerate(zip(atoms, mol), 1):
+        d = max(abs(a[k] - b[k]) for k in (1, 2, 3))
+        if a[0] != b[0] or d > tol:
+            sys.exit('atom %d is %s at (%.5f, %.5f, %.5f) bohr in %s and %s at (%.5f, %.5f, %.5f) in MOL: '
+                     'not the same geometry or not the same order of the atoms. Remove %s (and coord.xyz) '
+                     'to take the geometry from MOL' % ((i, a[0]) + a[1:] + (name, b[0]) + b[1:] + (name,)))
+
+
 def load_geometry(need_xdens=True, four_c=False):
     dens = ('XDENS_2C' if TWO_C else 'XDENS4C') if four_c else 'XDENS'
     for name in ('MOL', dens) if need_xdens else ('MOL',):
@@ -518,8 +542,10 @@ def load_geometry(need_xdens=True, four_c=False):
             sys.exit('%s not found: run gimic-prepare in the directory with MOL and %s' % (name, dens))
     if os.path.exists('coord'):
         atoms = read_coord()
+        check_against_mol(atoms, 'coord')
     elif os.path.exists('coord.xyz'):
         atoms = read_xyz()
+        check_against_mol(atoms, 'coord.xyz')
         write_coord(atoms)
         print('coord (bohr) created from coord.xyz')
     else:
