@@ -6,7 +6,9 @@ the command runs, writes its files, records its settings, and that the total
 current agrees with the bond-grid reference (11.802 nA/T for this plane),
 and that --tropicity writes a consistent tropicity profile. Then --mode 3d:
 the box around the molecule, jvec.vti on that box, the molecule as CML in
-bohr, and the ParaView script of the profile.
+bohr, and the ParaView script of the profile. Then the other modes: the
+stagnation graph, the field-integrated current, the Lorentz force density
+and the shieldings.
 
 Usage: test --binary-dir=DIR --work-dir=DIR
 """
@@ -176,6 +178,45 @@ r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=
 if r.returncode != 0 or 'strengths=off' not in open(os.path.join(a.work_dir, 'stagnation_plain', 'gimic.inp')).read():
     sys.exit(r.stdout + 'gimic-prepare --rerun of a stagnation run with --no-strengths failed')
 print('gimic-prepare --mode stagnation: axis of benzene %.3f nA/T' % opens[0])
+
+# --mode streamfunction: the current density integrated along the field; the
+# ring current of benzene is the stream function at its centre
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'streamfunction', '--field', 'molecule',
+       '--margin', '5', '--spacing', '0.6', '--height', '5', '--step', '2', '--threads', '2', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+if a.verbose or r.returncode != 0:
+    print(r.stdout)
+if r.returncode != 0:
+    sys.exit('gimic-prepare --mode streamfunction failed')
+dk = os.path.join(a.work_dir, 'streamfunction')
+for n in ('gimic.inp', 'gimic.out', 'streamfunction.txt', 'streamfunction.vts', 'mol-bohr.cml', 'settings.json',
+          'paraview_streamfunction.py'):
+    if not os.path.exists(os.path.join(dk, n)):
+        sys.exit('missing %s' % os.path.join(dk, n))
+# the picture needs matplotlib; without it the command says how to draw it later
+if os.path.exists(os.path.join(dk, 'streamfunction.png')) == ('no picture' in r.stdout):
+    sys.exit('gimic-prepare --mode streamfunction: neither a picture nor a message, or both\n' + r.stdout)
+pv = open(os.path.join(dk, 'paraview_streamfunction.py')).read()
+compile(pv, 'paraview_streamfunction.py', 'exec')
+if '\nstep = 2.0 ' not in pv or '\nfield = [0.0, 0.0, 1.0]\n' not in pv.replace('-0.0', '0.0'):
+    sys.exit('paraview_streamfunction.py: the step or the field is not that of the run')
+with open(os.path.join(dk, 'settings.json')) as f:
+    reck = json.load(f)
+if reck['mode'] != 'streamfunction' or [reck[k] for k in ('margin', 'spacing', 'height', 'step')] != [5.0, 0.6, 5.0, 2.0]:
+    sys.exit('streamfunction/settings.json does not record the settings')
+if 'Density file: XDENS\n' not in r.stdout:
+    sys.exit('gimic-prepare --mode streamfunction does not name the density file')
+middle = [float(l.split()[2]) for l in r.stdout.splitlines()
+          if l.endswith('paratropic') and abs(float(l.split()[0])) + abs(float(l.split()[1])) < 0.05]
+if len(middle) != 1 or abs(middle[0] - 11.9) > 0.3:
+    sys.exit('gimic-prepare --mode streamfunction: expected about 11.9 nA/T at the centre, got %s' % middle)
+cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--rerun', os.path.join('streamfunction', 'settings.json'),
+       '--spacing', '0.5', '--xaxis', '0', '1', '0', '--suffix', 'turned', '--dry-run', '--yes']
+r = subprocess.run(cmd, cwd=a.work_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+text = open(os.path.join(a.work_dir, 'streamfunction_turned', 'gimic.inp')).read() if r.returncode == 0 else ''
+if 'spacing=0.5000' not in text or 'margin=5.0000' not in text or 'xaxis=[0.000000, 1.000000' not in text:
+    sys.exit(r.stdout + 'gimic-prepare --rerun of a streamfunction run failed')
+print('gimic-prepare --mode streamfunction: centre of benzene %.3f nA/T' % middle[0])
 
 # --mode lorentz: the critical points of the isotropically averaged Lorentz
 # force density; benzene has 18 + 36 + 31 + 14 of them

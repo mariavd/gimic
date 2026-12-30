@@ -1,5 +1,5 @@
 The current density integrated along the field
-=============================================
+==============================================
 
 A cut through the current density rarely shows closed flow lines: current
 leaves the plane upwards or downwards, and a line of the vector field in the
@@ -44,6 +44,9 @@ outside, whichever way one goes, if a line that is crossed uphill counts +1
 and one crossed downhill −1: this is the net ring-current strength of
 12 nA/T. It is made up of 16 nA/T diatropic current outside and 4 nA/T
 paratropic current inside the vortex centres next to the C–C bonds.
+
+``gimic-prepare --mode streamfunction`` writes the input, runs GIMIC and draws
+the picture (see :doc:`scripts`).
 
 Input
 -----
@@ -94,6 +97,26 @@ varies fast, GIMIC uses shorter steps by itself. For CH with all spins parallel
 in a field of 1 B\ :sub:`0` the defaults give 1.652 nA/T (orbital) and
 −17.974 nA/T (spin) from the carbon nucleus to the outside, and half planes give
 1.651 and −17.967 nA/T. For heavy atoms compare two runs.
+
+The relativistic currents were checked in the same way, against the mean of
+four half planes that start at the nucleus. These small test densities are far
+from divergence free, and the single half planes scatter accordingly:
+
+=====================================  ==============  =================  ================
+nA/T                                   :math:`\psi`    mean of 4 planes   their range
+=====================================  ==============  =================  ================
+HOF, O, four-component (RMB, London)   −2.10           −2.09              −1.10 to −2.93
+HOF, O, two-component, orbital + spin  6.54            6.71               6.03 to 7.54
+HOF, O, two-component, spin only       −0.0461         −0.0462            −0.0462 to −0.0463
+NH\ :sub:`2`, N, four-component         −3061.7         −3061.4            −3058.0 to −3064.5
+NH\ :sub:`2`, N, two-component          −3062.0         −3061.7            −3058.3 to −3065.0
+=====================================  ==============  =================  ================
+
+NH\ :sub:`2` has an open shell; almost all of its current is the paramagnetic
+(Curie) part at 298.15 K. When you compare with ``calc=integral``, let the
+reference centre (``towards_coord``) lie a little beyond the end of the half
+plane: if the plane ends exactly there, the diatropic sense is undefined and the
+sign is that of the grid normal.
 
 The current can come from any density that GIMIC reads: ``XDENS`` (for open
 shells the total, alpha, beta and spin-density currents each get a map),

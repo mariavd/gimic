@@ -39,6 +39,12 @@ ParaView). The options are --field, --ring or --fixcoord (centre of the
 searched region), --radius, --height, --planes, --direction,
 --no-strengths, --separatrices, --streamlines and --domains.
 
+--mode streamfunction integrates the current density along the field and
+draws its closed flow lines, with the same current between neighbouring
+lines (directory streamfunction: streamfunction.png, streamfunction.txt,
+streamfunction.vts and mol-bohr.cml for ParaView). It needs no bond: the
+options are --field, --xaxis, --margin, --spacing, --height and --step.
+
 --mode lorentz finds and classifies the critical points of the
 isotropically averaged Lorentz force density (directory lorentz:
 lorentz_cp.txt, lorentz_cp.vtp and mol-bohr.cml for ParaView). It needs no
@@ -1455,17 +1461,18 @@ def size_string(nbytes):
     return '%d bytes' % nbytes
 
 
-def choose_field(args, ask, atoms, rec, p):
+def choose_field(args, ask, atoms, rec, p, up=False):
     """the magnetic field of the 3D and the shielding mode: three components,
     or the normal of the mean plane of the molecule or of the ring. Records
-    the choice in p and returns the unit vector."""
+    the choice in p and returns the unit vector. up: along +z rather than
+    -z, for maps that are seen with the field towards the reader."""
     natoms = len(atoms)
     # the field
     ring = args.ring or (rec and rec.get('ring'))
     field = args.field or (rec and rec.get('field_spec'))
     if not field:
         field = ask.ask('Magnetic field: three components, or "molecule" for the normal of the mean plane of all atoms',
-                        '0 0 -1', str).split()
+                        '0 0 1' if up else '0 0 -1', str).split()
     p['field_spec'] = field
     p['ring'] = ring
     word = field[0].lower() if len(field) == 1 else ''
@@ -1475,7 +1482,8 @@ def choose_field(args, ask, atoms, rec, p):
         B = plane_normal(atoms, ring if word == 'ring' else list(range(1, natoms + 1)))
         if B is None:
             sys.exit('the atoms do not define a plane: give the field as three components')
-        if B[2] > 0:                    # of the two normals, the one GIMIC does not reverse (see below)
+        # of the two normals, the one GIMIC does not reverse (see below)
+        if (B[2] < 0) if up else (B[2] > 0):
             B = [-x for x in B]
         print('Field: normal of the %s (%.4f, %.4f, %.4f)'
               % ('ring plane' if word == 'ring' else 'mean plane of the molecule', B[0], B[1], B[2]))
@@ -1910,6 +1918,207 @@ def main_stagnation(args, ask, atoms, rec):
         if os.path.exists(os.path.join(dirname, n)):
             print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
     print('ParaView: paraview --script=%s (paratropic red, diatropic green, saddle blue)' % script)
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
+# -------------------------------------------------------------- field-integrated current
+
+INPUT_STREAMFUNCTION = """# GIMIC input written by gimic-prepare {version} on {date}
+# the current density integrated along the field and its stream function
+
+calc=streamfunction
+title="field-integrated current"
+basis="../MOL"
+xdens="../XDENS"
+debug=1
+openshell={openshell}
+magnet=[{bx:.6f}, {by:.6f}, {bz:.6f}]
+
+Streamfunction {{
+{keywords}}}
+
+Advanced {{
+    lip_order=5
+    spherical=off
+    diamag=on
+    paramag=on
+    GIAO=on
+    screening=on
+    screening_thrs=1.d-8
+}}
+"""
+
+PARAVIEW_STREAMFUNCTION = """# ParaView script written by gimic-prepare: paraview --script={name}
+# Flow lines of the current density integrated along the field: contour lines
+# of the stream function psi (nA/T, coordinates in bohr), the same current
+# between any two neighbouring lines. The surface shows the magnitude of the
+# integrated current K. The view is against the field: it points to the reader.
+import math
+import os
+from paraview.simple import *
+
+here = os.path.dirname(os.path.abspath(__file__))
+view = GetActiveViewOrCreate('RenderView')
+field = {field}
+up = {up}
+step = {step}      # current between neighbouring lines in nA/T; None: about 12 lines
+
+plane = XMLStructuredGridReader(registrationName='integrated current', FileName=[os.path.join(here, 'streamfunction.vts')])
+plane.UpdatePipeline()
+low, high = plane.PointData['psi'].GetRange()
+if step is None:
+    x = (high - low) / 12.0
+    p = 10.0 ** math.floor(math.log10(x))
+    step = min((f * p for f in (1, 2, 5, 10)), key=lambda s: abs(math.log(s / x)))
+rep = Show(plane, view)
+rep.SetRepresentationType('Surface')
+ColorBy(rep, ('POINTS', 'K', 'Magnitude'))
+lut = GetColorTransferFunction('K')
+lut.ApplyPreset('X Ray', True)
+rep.SetScalarBarVisibility(view, True)
+
+# odd multiples of half the step: no line at zero, where psi is only noise
+levels = [(n + 0.5) * step for n in range(math.floor(low / step), math.ceil(high / step))]
+lines = Contour(registrationName='flow lines', Input=plane)
+lines.ContourBy = ['POINTS', 'psi']
+lines.Isosurfaces = [v for v in levels if low < v < high]
+lrep = Show(lines, view)
+ColorBy(lrep, None)
+lrep.DiffuseColor = [0.0, 0.0, 0.0]
+lrep.AmbientColor = [0.0, 0.0, 0.0]
+lrep.LineWidth = 2.0
+
+mol = os.path.join(here, 'mol-bohr.cml')
+if os.path.exists(mol):
+    molecule = CMLMoleculeReader(registrationName='molecule', FileName=mol)
+    Show(molecule, view)
+
+view.CameraFocalPoint = [0.0, 0.0, 0.0]
+view.CameraPosition = [50.0 * c for c in field]
+view.CameraViewUp = up
+view.ResetCamera()
+Render()
+"""
+
+
+def main_streamfunction(args, ask, atoms, rec):
+    """the current density integrated along the field and its closed flow
+    lines (calc=streamfunction)"""
+    p = {'mode': 'streamfunction', 'openshell': args.openshell or bool(rec and rec.get('openshell'))}
+    if args.tropicity:
+        sys.exit('--tropicity does not go with --mode streamfunction')
+    p['four_component'] = four_c_setting(args, rec, quiet=True)
+    print('Density file: %s' % (('XDENS_2C' if TWO_C else 'XDENS4C') if p['four_component'] else 'XDENS'))
+    B = choose_field(args, ask, atoms, rec, p, up=True)
+    p['field'] = B
+
+    def positive(text):
+        x = ask.length(text)
+        if x <= 0:
+            raise ValueError('must be positive')
+        return x
+
+    def setting(name, given, default):
+        try:
+            if given is not None:
+                return positive(given)
+        except ValueError as e:
+            sys.exit('--%s: %s' % (name, e))
+        return rec[name] if rec and rec.get(name) else default
+
+    if args.margin and len(args.margin) != 1:
+        sys.exit('--margin: one number with --mode streamfunction')
+    p['margin'] = setting('margin', args.margin[0] if args.margin else None, 6.0)
+    p['spacing'] = setting('spacing', args.spacing, 0.2)
+    p['height'] = setting('height', args.height, 8.0)
+    p['xaxis'] = args.xaxis or (rec and rec.get('xaxis')) or None
+    p['step'] = args.step if args.step is not None else (rec and rec.get('step')) or None
+    if p['step'] is not None and p['step'] <= 0:
+        sys.exit('--step: a positive number (nA/T)')
+    keywords = ['    margin=%.4f' % p['margin'], '    spacing=%.4f' % p['spacing'], '    height=%.4f' % p['height']]
+    if p['xaxis']:
+        keywords.append('    xaxis=[%.6f, %.6f, %.6f]' % tuple(p['xaxis']))
+
+    dirname = 'streamfunction' + (('_' + args.suffix) if args.suffix else '')
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+    text = INPUT_STREAMFUNCTION.format(version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'),
+                                       openshell='true' if p['openshell'] else 'false',
+                                       bx=B[0], by=B[1], bz=B[2], keywords='\n'.join(keywords) + '\n')
+    if p['four_component']:
+        p.update(FOUR_C_OPEN)
+        p.update(TWO_C)
+        text = four_c_input(text)
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    yaxis = [0.0, 1.0, 0.0]
+    for l in full.splitlines():
+        if re.search(r'Field direction|Horizontal axis|Vertical axis|Range of|Integrated along|Points in space|WARN|ERROR', l):
+            print('  ' + l.strip())
+        if 'Vertical axis' in l:
+            yaxis = [float(x) for x in l.split(':')[1].split()]
+    script = os.path.join(dirname, 'paraview_streamfunction.py')
+    with open(script, 'w') as f:
+        f.write(PARAVIEW_STREAMFUNCTION.format(name=script, field=[float(x) for x in B], up=yaxis, step=p['step']))
+
+    p['dirname'] = dirname
+    p['angstrom'] = args.angstrom
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+
+    drawing = ['streamfunction-plot.py'] + (['--step', '%g' % p['step']] if p['step'] else [])
+    if args.dry_run:
+        print('Input and settings.json written; not running (--dry-run)')
+        return
+    if not run_gimic(args, ask, p, dirname, result='sed -n "/Smallest and largest/,/Written to/p" gimic.out'):
+        print('The picture, once GIMIC has finished: cd %s && %s' % (dirname, ' '.join(drawing)))
+        return
+    if not os.path.exists(os.path.join(dirname, 'streamfunction.txt')):
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC wrote no streamfunction.txt: see %s/gimic.out' % dirname)
+    # errors, vortices and the values at the nuclei; for an open shell first those of the total current
+    with open(os.path.join(dirname, 'gimic.out')) as f:
+        show = False
+        for l in f:
+            show = show or 'Smallest and largest' in l
+            if 'Written to' in l:
+                break
+            if show:
+                sys.stdout.write(l)
+    print('written %s/streamfunction.txt, streamfunction.vts and mol-bohr.cml (all in bohr)' % dirname)
+    if not args.no_plot:
+        spin = [n for n in ('streamfunctionalpha.txt', 'streamfunctionbeta.txt', 'streamfunctionspindens.txt')
+                if os.path.exists(os.path.join(dirname, n))]
+        plots = [drawing + ['streamfunction.txt']]
+        if spin:
+            plots.append(drawing[:1] + spin + ['--titles', 'alpha', 'beta', 'alpha - beta', '-o', 'streamfunction_spin.png'])
+        for c in plots:
+            # matplotlib may be in the python3 of the PATH or in the Python that runs this script
+            for python in ([], [sys.executable]):
+                r = subprocess.run(python + [os.path.join(os.path.dirname(GIMIC), c[0])] + c[1:], cwd=dirname,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+                if r.returncode == 0:
+                    break
+            if r.returncode != 0:
+                print('no picture: %s' % (r.stdout.strip().splitlines() or ['streamfunction-plot.py failed'])[-1])
+                print('  later: cd %s && %s' % (dirname, ' '.join(c)))
+                break
+            for l in r.stdout.splitlines():
+                print(l.replace('written ', 'written %s/' % dirname, 1) if l.startswith('written ') else '  ' + l)
+    print('ParaView: paraview --script=%s' % script)
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
 
 # -------------------------------------------------------------- Lorentz force density
@@ -2875,10 +3084,11 @@ def main_shielding(args, ask, rec):
 
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'stagnation', 'lorentz', 'shielding'], default=None,
+    ap.add_argument('--mode', choices=['current', 'vertical', 'squares', 'integral', '3d', 'stagnation', 'streamfunction', 'lorentz', 'shielding'], default=None,
                     help='slices along the width (current), the height (vertical), both (squares), or no slices (integral); '
                          '3d: the current density in a box around the molecule (jvec.vti for ParaView); '
-                         'stagnation: the stagnation graph and the current strengths of its lines')
+                         'stagnation: the stagnation graph and the current strengths of its lines; '
+                         'streamfunction: the flow lines of the current density integrated along the field')
     ap.add_argument('--bond', nargs=2, type=int, metavar=('A1', 'A2'), help='the two atoms of the bond (1-based)')
     ap.add_argument('--ring', nargs='+', type=int, metavar='ATOM',
                     help='atoms whose centroid is the start of the integration and the reference centre')
@@ -2895,15 +3105,24 @@ def parse_args():
     ap.add_argument('--slice', type=str, metavar='X', help='slice thickness [0.02; squares 0.25]')
     ap.add_argument('--spacing', type=str, metavar='X', help='grid spacing along the height [from the slice thickness]; '
                                                              '3d: distance between the grid points [0.5; 1 above 100 atoms]; '
+                                                             'streamfunction: distance between the points of the map [0.2]; '
                                                              'lorentz: spacing of the starting points of the search [0.1]')
     ap.add_argument('--field', nargs='+', metavar='B', help='magnetic field: three components, "ring" (normal of the ring plane) or "X" (magnet_axis=X) [0 0 -1]; '
-                                                            '3d: three components, "molecule" (normal of the mean plane of all atoms) or "ring"')
+                                                            '3d, streamfunction: three components, "molecule" (normal of the mean plane of all atoms) '
+                                                            'or "ring"')
     ap.add_argument('--margin', nargs='+', type=str, metavar='X',
                     help='3d: space between the outermost atoms and the faces of the box, one value or three (x y z) '
                          '[8, and 4 along the field when it is along x, y or z]; '
+                         'streamfunction: one value, the map reaches this far beyond the outermost nuclei [6]; '
                          'lorentz: one value, the searched box reaches this far beyond the outermost nuclei [4]')
     ap.add_argument('--radius', type=str, metavar='X', help='stagnation: radius of the searched cylinder around the centre [the atoms plus 3.5 bohr]')
-    ap.add_argument('--height', type=str, metavar='X', help='stagnation: half height of the cylinder along the field [6 bohr]')
+    ap.add_argument('--height', type=str, metavar='X', help='stagnation: half height of the cylinder along the field [6 bohr]; '
+                                                                    'streamfunction: the integration along the field reaches this far '
+                                                                    'beyond the outermost nuclei [8 bohr]')
+    ap.add_argument('--xaxis', nargs=3, type=float, metavar='X',
+                    help='streamfunction: direction of the horizontal axis of the map [the Cartesian axis most perpendicular to the field]')
+    ap.add_argument('--step', type=float, metavar='I',
+                    help='streamfunction: current between neighbouring flow lines of the picture in nA/T [about 12 lines]')
     ap.add_argument('--planes', nargs='+', type=str, metavar='X',
                     help='stagnation: heights of the seed planes normal to the field, relative to the centre [nine planes]')
     ap.add_argument('--no-strengths', action='store_true', help='stagnation: do not integrate the current strengths of the lines')
@@ -3063,6 +3282,8 @@ def main():
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
     if nuc_wanted and mode == 'stagnation':
         sys.exit('--nucleus does not go with --mode stagnation (the field of a nuclear moment has no single direction)')
+    if nuc_wanted and mode == 'streamfunction':
+        sys.exit('--nucleus does not go with --mode streamfunction (the current of a nuclear moment is not covered)')
     if nuc_wanted and mode == 'lorentz':
         sys.exit('--nucleus does not go with --mode lorentz (the Lorentz force density is for a uniform magnetic field)')
     if nuc_wanted and mode != '3d':
@@ -3083,6 +3304,8 @@ def main():
         return main_3d(args, ask, atoms, rec)
     if mode == 'stagnation':
         return main_stagnation(args, ask, atoms, rec)
+    if mode == 'streamfunction':
+        return main_streamfunction(args, ask, atoms, rec)
     if mode == 'lorentz':
         return main_lorentz(args, ask, atoms, rec)
     p = {'mode': mode, 'openshell': args.openshell or bool(rec and rec.get('openshell')),

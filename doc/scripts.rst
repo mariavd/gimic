@@ -11,7 +11,8 @@ current through an integration plane resolved into thin slices) are its
 default; ``--mode integral`` integrates over the plane without slices, and
 ``--mode 3d`` computes the current density in a box around the molecule (see
 the section on the current density in 3D below), ``--mode stagnation`` traces
-the stagnation graph, ``--mode lorentz`` finds the critical points of the
+the stagnation graph, ``--mode streamfunction`` draws the closed flow lines
+of the current density integrated along the field, ``--mode lorentz`` finds the critical points of the
 isotropically averaged Lorentz force density, and ``--mode shielding``
 the nuclear magnetic shieldings and the magnetizability with their spatial
 contributions (see the section on shielding densities below). GIMIC computes all slices of a profile in
@@ -400,6 +401,39 @@ the table of current strengths. The directory holds ``stagnation.txt``,
 bohr, and ``paraview_stagnation.py``, which opens them in ParaView with the
 lines as tubes coloured by type: paratropic red, diatropic green, saddle
 blue (``paraview --script=stagnation/paraview_stagnation.py``).
+
+The current density integrated along the field
+----------------------------------------------
+
+``gimic-prepare --mode streamfunction`` runs ``calc=streamfunction`` (see
+:doc:`streamfunction`) in the directory ``streamfunction`` and draws the flow
+lines::
+
+   gimic-prepare --mode streamfunction
+   gimic-prepare --mode streamfunction --field molecule --step 1 --threads 8 --yes
+   gimic-prepare --mode streamfunction --field 0 1 0 --xaxis 1 0 0 --slurm --time 1
+   gimic-prepare --rerun streamfunction/settings.json --spacing 0.1 --suffix fine
+
+It needs no bond. ``--field`` is the magnetic field as in ``--mode 3d``, by
+default 0 0 1; it points towards the reader in the picture. ``--xaxis`` sets the
+direction of the horizontal axis, ``--margin`` how far the map reaches beyond
+the outermost nuclei (6 bohr), ``--spacing`` the distance of its points
+(0.2 bohr), ``--height`` how far beyond the outermost nuclei the current
+density is integrated along the field (8 bohr), and ``--step`` the current
+between neighbouring lines in nA/T (by default a round number that gives about
+twelve lines). Densities in ``XDENS4C`` and ``XDENS_2C`` work with the same
+options as in ``--mode 3d``. For a finite-field density (``xdensff``) write the
+input by hand.
+
+The script prints the errors, the vortices with their strengths and the stream
+function at the nuclei. The directory holds ``streamfunction.png``,
+``streamfunction.txt``, ``streamfunction.vts``, ``mol-bohr.cml`` and
+``paraview_streamfunction.py``, which shows the flow lines in ParaView
+(``paraview --script=streamfunction/paraview_streamfunction.py``). With
+``--openshell`` the files of the alpha, beta and spin-density currents are there
+too, drawn side by side in ``streamfunction_spin.png``. The pictures need
+matplotlib and SciPy; without them, or after a batch job, run
+``streamfunction-plot.py`` in the directory later.
 
 Critical points of the Lorentz force density
 --------------------------------------------
