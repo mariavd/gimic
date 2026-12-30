@@ -246,8 +246,10 @@ for n in files('four-component/hof', 'MOL', 'XDENS4C'):
     shutil.copy(n, d)
 r = subprocess.run([sys.executable, os.path.join(bindir, 'gimic-prepare'), '--mode', 'streamfunction', '--spacing', '0.4', '--yes'],
                    cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-left = os.listdir(os.path.join(d, 'streamfunction'))
-check(r.returncode != 0 and 'No map was made' in r.stdout and 'common gauge origin' in r.stdout and
+# gimic-prepare refuses the density before it makes the directory, or
+# GIMIC refuses the map
+left = os.listdir(os.path.join(d, 'streamfunction')) if os.path.isdir(os.path.join(d, 'streamfunction')) else []
+check(r.returncode != 0 and ('No map was made' in r.stdout or 'GIMIC refuses it' in r.stdout) and 'common gauge origin' in r.stdout and
       not [n for n in left if n.startswith(('streamfunction', 'paraview'))], 'gimic-prepare makes no picture of it')
 for name, more in (('axis', 'xaxis=[0.0, 0.0, 1.0]'), ('range', 'xrange=[1.0, -1.0]'), ('spacing', 'spacing=-0.1')):
     _, out = gimic('bad-' + name, 'calc=streamfunction\n%smagnet=[0.0, 0.0, 1.0]\nStreamfunction {\n    %s\n}\n'

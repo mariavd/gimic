@@ -146,6 +146,9 @@ def parse_keywords(args):
     adv.add_kw('check_electrons', 'BOOL', (True,))
     # run with a density for a common gauge origin (xdens4c, xdens2c, xdensff)
     adv.add_kw('allow_common_origin', 'BOOL', (False,))
+    # names of the testing-only switches the input means to use:
+    # diamag, paramag, giao, common_origin
+    adv.add_kw('testing', 'STR', ('',))
 
     ess=getkw.Section('Essential')
     ess.add_kw('acid', 'BOOL', (False,))
