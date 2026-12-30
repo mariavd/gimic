@@ -318,7 +318,9 @@ runs the DHF calculation (SCF thresholds 1e-12 and 1e-7), solves the response
 equations, checks the matrices against the four-component trace at the
 reference points and writes `MOL`, `XDENS4C` and `xdens4c.json` into a new
 directory. The default is RMB with London orbitals. `--gauge` gives a common
-gauge origin (bohr) instead of London orbitals. RKB with a common origin is
+gauge origin (bohr) instead of London orbitals; GIMIC then stops unless the
+input has `Advanced.allow_common_origin=on`, because integrated currents of
+such a density can be completely wrong. RKB with a common origin is
 written as version 1, everything else as version 2. From Python,
 `xdens4c.export(mf, outdir, gauge=None, balance='RMB')` does the same for a
 converged `scf.dhf.DHF` object. (Before version 2 the default was RKB with the

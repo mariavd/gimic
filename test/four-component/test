@@ -67,6 +67,8 @@ SIGMA = {
 TOL_SIGMA = 1e-2     # ppm, the grid
 TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
 
+# allow_common_origin: some of the test densities are for a common gauge
+# origin, to compare the current point by point with PySCF
 POINTS = """calc=cdens
 title="four-component current at points"
 basis="MOL"
@@ -77,6 +79,7 @@ Grid(file) {{
 }}
 Advanced {{
     vtu_format=ascii
+    allow_common_origin=on
     screening={screening}
 {extra}}}
 {more}
@@ -92,6 +95,7 @@ Grid(file) {
 }
 Advanced {
     spherical=off
+    allow_common_origin=on
     screening=on
     screening_thrs=1.d-8
 }
@@ -276,6 +280,23 @@ def check_refusals(args):
         print('unsupported inputs and bad files are refused')
 
 
+def check_common_origin(args):
+    """a density for a common gauge origin stops the run unless the input
+    allows it; one for London orbitals does not need the keyword"""
+    text = POINTS.format(magnet=[0.0, 0.0, 1.0], screening='off', extra='', more='').replace('    allow_common_origin=on\n', '')
+    for case, stops in (('hof', True), ('hof-rmb-origin-sto3g', True), ('hof-rmb-london', False)):
+        work = os.path.join(args.work_dir, 'origin-' + case)
+        setup(work, text, ('MOL', 'XDENS4C'), case)
+        with open(os.path.join(work, 'points.grd'), 'w') as f:
+            f.write('0.1 0.2 0.3\n')
+        rc, out = gimic(args.binary_dir, work)
+        if (rc != 0) != stops or ('is for a common gauge origin' in out) != stops:
+            fail('common gauge origin, {0}: exit code {1}\n{2}'.format(case, rc, out[-1500:]))
+        if stops and [n for n in os.listdir(work) if n.startswith('jvec')]:
+            fail('common gauge origin, {0}: the run wrote a current density'.format(case))
+    print('a common gauge origin stops the run unless allow_common_origin=on')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--binary-dir', required=True)
@@ -288,6 +309,7 @@ def main():
     for case in SIGMA:
         check_shielding(args, case)
     check_refusals(args)
+    check_common_origin(args)
     print('passed')
 
 

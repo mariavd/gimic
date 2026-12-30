@@ -60,6 +60,7 @@ Grid(file) {{
 }}
 Advanced {{
     vtu_format=ascii
+    allow_common_origin=on
 {extra}}}
 """
 

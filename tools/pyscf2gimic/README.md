@@ -149,8 +149,9 @@ current operator to the X2C state. `gimic-prepare` recognises `XDENS_2C`.
 ## Finite magnetic fields (experimental)
 
 `xdensff.py` runs the calculation in a finite magnetic field (complex
-orbitals, with a common gauge origin or, with `--london` and the
-`pyscf.london` module of https://github.com/mariavd/pyscf, London orbitals)
+orbitals; London orbitals with the `pyscf.london` module of
+https://github.com/mariavd/pyscf, or a common gauge origin with
+`--common-origin`, for tests)
 and writes the density matrix of that state; GIMIC then gives the current in
 the field itself instead of its derivative at zero field. What GIMIC reports
 is that current divided by the field strength, j/|B|; nothing else is

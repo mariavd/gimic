@@ -37,6 +37,8 @@ CASES = {
 }
 TOL_POINT = 1e-8     # au; the vtu file has 10 significant digits
 
+# allow_common_origin: some of the test densities are for a common gauge
+# origin, to compare the current point by point with PySCF
 INPUT = """calc=cdens
 title="two-component current at points"
 basis="MOL"
@@ -48,6 +50,7 @@ Grid(file) {{
 }}
 Advanced {{
     vtu_format=ascii
+    allow_common_origin=on
     screening={screening}
 {extra}}}
 {sections}
@@ -262,6 +265,22 @@ def check_refusals(args):
         print('unsupported inputs and bad files are refused')
 
 
+def check_common_origin(args):
+    """a density for a common gauge origin stops the run unless the input
+    allows it; one for London orbitals does not need the keyword"""
+    global INPUT
+    saved, INPUT = INPUT, INPUT.replace('    allow_common_origin=on\n', '')
+    try:
+        for case, stops in (('hbr-x2c', True), ('hof-4c', False)):
+            files = {n: ('path', os.path.join(HERE, case, n)) for n in ('MOL', 'XDENS_2C')}
+            rc, text, v = run(args, 'origin-' + case, [[0.1, 0.2, 0.3]], files)
+            if (rc != 0) != stops or ('is for a common gauge origin' in text) != stops or (v is not None) == stops:
+                fail('common gauge origin, {0}: exit code {1}\n{2}'.format(case, rc, text[-1500:]))
+    finally:
+        INPUT = saved
+    print('a common gauge origin stops the run unless allow_common_origin=on')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--binary-dir', required=True)
@@ -273,6 +292,7 @@ def main():
     check_analytic_curl(args)
     check_scalar(args)
     check_refusals(args)
+    check_common_origin(args)
     print('passed')
 
 
