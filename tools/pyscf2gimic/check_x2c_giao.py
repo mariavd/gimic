@@ -289,6 +289,16 @@ def check_refusals():
         mf.mo_occ = occ
     x2c.x2c_giao_response(mf)
 
+    # PySCF drops nearly dependent combinations of basis functions without a
+    # word; the X2C core is that of the full basis set
+    near = gto.M(atom='He 0 0 0; He 0 0 1.5', verbose=0,
+                 basis={'He': [[0, [3.0, 1.0]], [0, [1.0, 1.0]], [0, [1.0003, 1.0]], [1, [1.0, 1.0]]]})
+    dropped = x2c.x2c_scf(near, screening='none')
+    assert dropped.mo_coeff.shape[1] < dropped.mo_coeff.shape[0]
+    refused('orbitals dropped for near linear dependence', lambda: x2c.x2c_giao_response(dropped))
+    rank = x2c.x2c_giao_response(mf)[2]
+    assert rank['orbitals'] == rank['basis_functions'] == 2 * mol.nao
+
     ecp = gto.M(atom='Na 0 0 0; H 0 0 1.9', basis={'Na': 'lanl2dz', 'H': 'sto-3g'}, ecp={'Na': 'lanl2dz'},
                 verbose=0)
     refused('effective core potential, core', lambda: x2c.x2c_core(ecp))

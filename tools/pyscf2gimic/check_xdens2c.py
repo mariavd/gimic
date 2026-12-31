@@ -136,6 +136,11 @@ def bond_strength(mol, currents, i, j, normal, length=10.0, height=10.0, n=60):
     return res
 
 
+def model(mol, a):
+    """What the saved four-component densities belong to."""
+    return dict(x2c.model_fingerprint(mol, a.xc, a.grid), balance=a.balance.upper())
+
+
 def four_component(mol, a, outdir):
     """dm0, dm1 (4c), P^k (2c), energy and checks of one calculation"""
     from pyscf import dft, scf
@@ -154,14 +159,16 @@ def four_component(mol, a, outdir):
             cache['r'] = solve(*args, **kwargs)
         return cache['r'][0], dict(cache['r'][1])
     x4c.solve_response = solve_once
-
-    d0, d1, checks = x2c.fourc_response(mf, None, a.balance)
-    p = np.array([x2c.pauli_parts(d) for d in (d0, *d1)])
-    dm1 = cache['r'][0]
-    np.savez(outdir / 'densities.npz', p=p, dm0=mf.make_rdm1(), dm1=dm1)
-    if a.export:
-        x4c.export(mf, outdir / '4c', None, a.balance)
-        x2c.export_4c(mf, outdir / '2c', None, a.balance)
+    try:
+        d0, d1, checks = x2c.fourc_response(mf, None, a.balance)
+        p = np.array([x2c.pauli_parts(d) for d in (d0, *d1)])
+        dm1 = cache['r'][0]
+        np.savez(outdir / 'densities.npz', p=p, dm0=mf.make_rdm1(), dm1=dm1, model=json.dumps(model(mol, a)))
+        if a.export:
+            x4c.export(mf, outdir / '4c', None, a.balance)
+            x2c.export_4c(mf, outdir / '2c', None, a.balance)
+    finally:
+        x4c.solve_response = solve      # a second call in one interpreter solves again
     return mf.make_rdm1(), dm1, p, float(mf.e_tot), checks
 
 
@@ -198,8 +205,16 @@ def main():
     if a.densities:
         with np.load(a.densities) as f:
             dm0, dm1, p = f['dm0'], f['dm1'], f['p']
+            saved = json.loads(str(f['model'])) if 'model' in f else None
         if p.shape[-1] != mol.nao or dm0.shape[-1] != 2 * mol.nao_2c():
             ap.error('%s is for another basis set' % a.densities)
+        if saved is None:
+            ap.error('%s does not say which molecule and method it belongs to (written before 31 December '
+                     '2026): run the four-component calculation again' % a.densities)
+        now = model(mol, a)
+        changed = [k for k in now if saved.get(k) != now[k]]
+        if changed:
+            ap.error('%s is for another calculation (%s differ)' % (a.densities, ', '.join(changed)))
         energy, checks = None, {}
     else:
         dm0, dm1, p, energy, checks = four_component(mol, a, outdir)

@@ -132,6 +132,23 @@ contains
         call getkw(input, 'xdens2c_current', settings%xdens2c_current)
         call getkw(input, 'xdens2c_part', settings%xdens2c_part)
         settings%two_c = (len_trim(settings%xdens2c) > 0)
+        ! a selection for the other kind of file would be ignored and the
+        ! total current calculated without a word
+        if (keyword_is_set(input, 'xdens4c_part') .and. &
+            .not.settings%four_c) then
+            call msg_error('xdens4c_part selects a part of the current of &
+                &xdens4c, which is not given (for xdens2c: xdens2c_part &
+                &and xdens2c_current)')
+            stop 1
+        end if
+        if ((keyword_is_set(input, 'xdens2c_current') .or. &
+            keyword_is_set(input, 'xdens2c_part')) .and. &
+            .not.settings%two_c) then
+            call msg_error('xdens2c_current and xdens2c_part select a part &
+                &of the current of xdens2c, which is not given (for &
+                &xdens4c: xdens4c_part)')
+            stop 1
+        end if
         call getkw(input, 'xdensff', settings%xdensff)
         call getkw(input, 'xdensff_current', settings%xdensff_current)
         settings%finite_field = (len_trim(settings%xdensff) > 0)

@@ -235,6 +235,10 @@ def check_refusals(args):
     rc, text, _ = run(args, 'refuse-part', pts, case_files('hof-4c'), more='xdens2c_current=both')
     if rc == 0 or 'must be total, orbital or spin' not in text:
         fail('xdens2c_current=both: not refused\n' + text[-1500:])
+    # the selection keyword of the four-component file would be ignored
+    rc, text, _ = run(args, 'refuse-4c-part', pts, case_files('hof-4c'), more='xdens4c_part=orbital')
+    if rc == 0 or 'xdens4c_part selects a part of the current of xdens4c' not in text:
+        fail('xdens2c with xdens4c_part: not refused\n' + text[-1500:])
 
     with open(os.path.join(HERE, 'hof-4c', 'XDENS_2C')) as f:
         good = f.read().split('\n')
