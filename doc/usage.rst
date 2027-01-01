@@ -407,61 +407,97 @@ used by the present developers.
 Running CFOUR
 **************
 
-Do a normal NMR calculation and then run the ``xcpdens`` program to make the
-``XDENS`` file. Then run the ``MOL2mol.sh`` script to produce the ``MOL``
-file. ``xcpdens`` is not part of CFOUR's default compilation. CFOUR 1.0 and 2.0
+Do a normal NMR calculation with CFOUR, then run ``xcpdens`` in the same
+directory, before any CFOUR file is deleted. CFOUR writes the ``MOL`` file
+and ``xcpdens`` writes ``XDENS``. An input (``ZMAT``) for hydrogen peroxide
+at the CCSD(T)/cc-pVDZ level:
+
+::
+
+    H2O2 GIAO NMR for GIMIC
+    H 0.902593 -1.563337 -1.726149
+    H 0.902593 1.563337 1.726149
+    O 0.000000 0.000000 -1.407846
+    O 0.000000 0.000000 1.407846
+
+    *CFOUR(CALC=CCSD(T),BASIS=PVDZ,PROP=NMR
+    COORD=CARTESIAN,UNITS=BOHR,SYMMETRY=OFF
+    TREAT_PERTURBATION=SEQUENTIAL
+    FROZEN_CORE=OFF
+    MEMORY_SIZE=8,MEM_UNIT=GB
+    SCF_CONV=10
+    CC_CONV=10
+    LINEQ_CONV=10)
+
+The commands, with ``$CFOUR`` the directory of the CFOUR installation:
+
+::
+
+    $ cp $CFOUR/basis/GENBAS .
+    $ xcfour > cfour.out
+    $ xcpdens > xcpdens.out
+    $ mkdir gimic
+    $ cp XDENS gimic/XDENS
+    $ sed 's/^\([A-Z][A-Za-z]*\) *#\([0-9]*\) /\1 \2 /' MOL > gimic/MOL
+
+The last line removes the ``#`` from the atom labels of the ``MOL`` file
+(``H #1`` becomes ``H 1``). Then run GIMIC in the directory ``gimic``.
+
+This example was run with CFOUR 2.1 (14 s on one core). The shielding
+tensors that GIMIC integrates from these files (``gimic-prepare --mode
+shielding``) agree with those of CFOUR in the file ``CSHIFT`` to 0.0001 ppm,
+for example 30.7082 against 30.7083 ppm for the xx element of H. Note that
+the last table of shieldings in ``cfour.out`` is the Hartree-Fock
+contribution, not the CCSD(T) result.
+
+If the CFOUR calculation uses symmetry (``SYMMETRY=ON``), the ``MOL`` file
+is symmetry adapted and must be converted with the script ``MOL2mol.sh``,
+which runs ``xjoda`` again without symmetry and writes the file ``mol``.
+
+Getting ``xcpdens``
+...................
+
+``xcpdens`` is not part of CFOUR's default compilation. CFOUR 1.0 and 2.0
 contain its source in the directory ``cpdens`` and build it only when CFOUR
 is configured with ``--enable-gimic``. In CFOUR 2.1 that directory is no
 longer there, and ``cpdens`` has to be added to the CFOUR source tree and to
 its list of program directories by hand. The source is in GIMIC as
 ``src/fgimic/xcpdens.F90``; it needs the CFOUR libraries and is not built in
-a default build of GIMIC. Check that ``xcpdens`` is among the programs of
-your CFOUR installation.
-  
+a default build of GIMIC.
+
+.. warning::
+
+   The ``xcpdens`` source that came with CFOUR 1.0 and 2.0 calls the
+   single-precision BLAS routines ``scopy``, ``sscal`` and ``saxpy`` on
+   double-precision data. Built unchanged with gfortran it finished without
+   any error message but wrote a wrong ``XDENS`` file. The source in GIMIC
+   calls ``dcopy``, ``dscal`` and ``daxpy``. ``xcpdens`` must also be built
+   with the same integer size as CFOUR (4 or 8 bytes), otherwise it crashes.
+   After building ``xcpdens``, compare the shieldings from GIMIC with those
+   in ``CSHIFT`` once, as above.
+
 Running ACES2
 **************
 
 ACES2 is the predecessor of CFOUR; this section is kept for existing
-installations. Using ACES2, the special driver script ``tools/xgimic2.sh`` must be used
-to run the NMR shielding calculation. Modify the script to suit your
-needs (and set the paths correctly). If the NMR calculation is done with
-symmetry, the MOL file must be converted to C1 symmetry using the script
-``MOL2mol.sh``, prior to running GIMIC.
-
-Example ZMAT:
-
-::
-
-    CO2
-    O    2.14516685791074   0.00000000000000      0.00000000000000
-    C    0.00000000000622   0.00000000000000      0.00000000000000
-    O   -2.14516685791393   0.00000000000000      0.00000000000000
-
-    *ACES2(CALC=CCSD,BASIS=tzp,UNITS=BOHR
-    COORD=CARTESIAN
-    MEMORY=250000000
-    REFERENCE=RHF
-    SYMMETRY=ON
-    PROPERTY=NMR
-    MULTIPLICITY=1
-    CHARGE=0
-    SCF_MAXCYC=200,CC_MAXCYC=150,CC_EXPORDER=40
-    CC_CONV=10,SCF_CONV=10,LINEQ_CONV=10,CONV=10
-    LINEQ_EXPAN=30)
-
-Run ACES2 via ``xgimic2.sh`` to produce the ``XDENS`` file:
+installations and has not been run by the present developers. The ``ZMAT``
+file has the same form as for CFOUR above, with ``*ACES2(`` in place of
+``*CFOUR(`` (CFOUR 2.1 accepts both). With ACES2, the driver script
+``tools/xgimic2.sh`` must be used to run the NMR shielding calculation; edit
+the script to set the paths. It produces the ``XDENS`` file:
 
 ::
 
     $ xgimic2.sh --cc >aces2.out &
 
-Convert the symmetry-adapted ``MOL`` file to C1 symmetry:
+If the calculation is done with symmetry, convert the symmetry-adapted
+``MOL`` file to C1 symmetry before running GIMIC:
 
 ::
 
     $ MOL2mol.sh
 
-The new ``MOL`` file is now called ``mol``.
+The new ``MOL`` file is called ``mol``.
 
 
 Running PySCF
