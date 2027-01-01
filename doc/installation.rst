@@ -215,9 +215,10 @@ and 67.6 s for the same three calculations on the GPU.
 
 Small molecules such as benzene gain nothing from a GPU.
 
-The streamlines of the tropicity (``tropicity=on``) are followed on the GPU
-by the CUDA code, for closed-shell molecules; the OpenMP offload code leaves
-them to the CPU. The same molecule and node:
+With ``tropicity=on`` GIMIC follows the streamlines of the current density
+to tell diatropic from paratropic currents. The CUDA code follows them on
+the GPU, for closed-shell molecules; the OpenMP offload code leaves them to
+the CPU. The same molecule and node:
 
 ======================================  ===========  =======  ======
 Calculation with ``tropicity=on``       Grid points  CPU      GPU,
