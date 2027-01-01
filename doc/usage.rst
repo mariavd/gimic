@@ -353,16 +353,14 @@ files with:
 Note that for open-shell cases you need to add "gfprint pop=regular iop(10/33=2)"
 and use the Gaussian ``*.log`` file instead of the ``*.fchk`` file. 
 
-.. warning::
-
-   With Gaussian 16 C.02 the open-shell route through the ``.log`` file
-   gives wrong currents with the present script: that version prints the
-   perturbed densities in the log file with the opposite sign to the
-   ``.fchk`` file. For the example below the ring current came out as
-   56.6 nA/T, and as 8.27 nA/T with the sign corrected, when the shieldings
-   from GIMIC also agree with those of Gaussian to 0.001 ppm. A correction of
-   the script is in preparation. Until then, compare the shieldings from
-   GIMIC with those in the Gaussian output before using open-shell results.
+The open-shell route was tested with Gaussian 16 C.02 on the example below:
+the ring current is 8.27 nA/T, and the shieldings that GIMIC integrates agree
+with those of Gaussian to 0.001 ppm. Gaussian 16 prints the perturbed
+densities in the log file with the opposite sign to the ``.fchk`` file; the
+script takes this into account. Earlier versions of the script did not and
+gave wrong currents from such a log file (56.6 nA/T for this example).
+Other versions of Gaussian have not been tested: compare the shieldings from
+GIMIC with those in the Gaussian output once.
 
 Example input for the triplet dication of benzene:
 
@@ -399,8 +397,8 @@ When the calculation completes, run in the terminal:
    Gaussian2gimic.py --input=file.log 
 
 Run GIMIC with ``openshell=true`` (``gimic-prepare --openshell``). For the
-present example, a current strength susceptibility of 8.4 nA/T was
-obtained when the example was written. The log file has only five
+present example, the current strength susceptibility is 8.27 nA/T
+(8.4 nA/T was obtained when the example was first written). The log file has only five
 decimals, so the electron count that GIMIC checks can be slightly off (40.0002
 in one test) and stop the run.
 
