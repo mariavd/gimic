@@ -101,7 +101,7 @@ component is positive.
     height=[-5.0, 5.0]
 
 grid(bond):
-~~~~~~~~~~
+~~~~~~~~~~~
 
 type=gauss\|lobatto
     Use uneven distribution of grid points for quadrature

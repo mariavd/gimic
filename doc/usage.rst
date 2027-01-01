@@ -17,6 +17,11 @@ The ``XDENS`` and ``MOL`` files are obtained externally using other quantum
 chemistry programs which support an interface to gimic. Details are 
 presented below. 
 
+The common calculations are set up, run and plotted by ``gimic-prepare``,
+which writes the input file itself; see :doc:`quick-start` and
+:doc:`scripts`. This chapter describes how ``gimic`` is run on an input file
+and how the ``MOL`` and ``XDENS`` files are obtained.
+
 Before doing the actual calculation with GIMIC, it might be a good 
 idea to check if the grid is correctly defined. The ``dryrun`` flag
 produces the ``grid.xyz`` file which can be examined in any molecular
@@ -39,7 +44,12 @@ by default.
 Interfaces to GIMIC
 ####################
 
-The following sections explains how to obtain the ``XDENS`` and the ``MOL`` files.
+The following sections explain how to obtain the ``XDENS`` and the ``MOL``
+files. The tests of GIMIC use files from TURBOMOLE and PySCF. The converters
+for Gaussian, CFOUR, ACES2, Q-Chem, FermiONs++ and LSDalton are provided as
+they were contributed and are not run by the tests; check the electron count
+that GIMIC prints at start-up (:ref:`basis-check`) and a known result before
+relying on them.
 
 Running TURBOMOLE
 *******************
@@ -192,7 +202,7 @@ Running GAUSSIAN
 The nuclear shielding calculation on Gaussian needs to be performed by
 including the keyword ``IOp(10/33=2)`` in order to print the perturbed density matrices
 in the output file. Explicitly specifying ``NMR=GIAO`` is not necessary since
-using GIAO's is the default in G09. The keyword ``Int=NoBasisTransform`` is
+using GIAOs is the default in Gaussian. The keyword ``Int=NoBasisTransform`` is
 needed in order to prevent Gaussian from transforming the generalized
 contraction basis sets. It ensures that the results will match with the ones
 obtained in Turbomole. 
@@ -277,9 +287,9 @@ For example, for a calculation on paranitroaniline with HF/6-311G(2df,2pd), the 
 
 For the same molecule but with HF/cc-pVTZ, the maximum errors are: 4.8e-5, 2.5e-2, 5.4e-2, 7.8e-2.
 
-The ``MOL`` file produced by ``Gaussian2gimic`` is slightly different from the one obtained by turbo2gimic.`
+The ``MOL`` file produced by ``Gaussian2gimic`` is slightly different from the one obtained by ``turbo2gimic.py``.
 
-Indeed, ``turbo2gimic.py`` gives the basis set exactly as obtained on https://bse.pnl.gov/bse/portal with "optimized general contractions" checked.
+Indeed, ``turbo2gimic.py`` gives the basis set exactly as obtained on the Basis Set Exchange (https://www.basissetexchange.org) with "optimized general contractions" checked.
 However, the coefficients are not normalized with  "optimized general contractions" checked. They are normalized when "optimized general contractions" is unchecked.
 
 For example, the first atomic orbital in the cc-pVTZ basis set for carbon with  "optimized general contractions" checked consist of a contraction of 8 GTOs, while there are 10 GTOs in the contraction if "optimized general contractions" is unchecked.
@@ -359,46 +369,48 @@ When the calculation completes, run in the terminal:
 
 ::
 
-   mv file.out > file.log
+   mv file.out file.log
    Gaussian2gimic.py --input=file.log 
 
 For the present example, a current strength susceptibility of 8.4 nA/T
 was calculated. 
 
 
-Running QChem and FERMION++
-****************************
+Running Q-Chem and FermiONs++
+*****************************
 
-The scripts/input needed can be found in ``/tools/qchem``. 
+The converter ``qc2tm`` is in ``tools/qchem``. It was written by J. Kussmann,
+University of Munich, jkupc@cup.uni-muenchen.de, and converts the output of
+Q-Chem or FermiONs++ to the ``MOL`` and ``XDENS`` format. It is not built with
+GIMIC; compile it in that directory::
 
-Written by J. Kussmann, University of Munich, jkupc@cup.uni-muenchen.de.
+    g++ -std=c++11 qc2tm.cpp -o qc2tm
 
-Convert Output of Q-Chemor FermiONs++ for GIMIC (TURBOMOLE format)
+With recent compilers (GCC 13) the line ``#include <cmath>`` has to be added
+at the top of ``qc2tm.cpp`` first. The options are::
 
-For a list of options, type:
+    qc2tm -t fermions -qcout <output-file> -scr <scratch-directory> [-s2c] [-openshell]
+    qc2tm -t qchem -qcout <output-file> -dens <density-file> -xdens <perturbed-density-file> [-s2c]
 
-:: 
-
-    qc2tm -h
-    
-which prints
-
-::
-
-    USAGE: qc2tm -t <qchem or fermions> -qcout <output-file> -scr
-             <scratch-directory> -s2c (opt.) -openshell (opt.)
+``-s2c`` transforms from spherical to Cartesian basis functions. For Q-Chem
+the two density files are binary files of the NMR calculation; ``qc2tm -h``
+mentions only ``-scr``, which is for FermiONs++. This interface has not been
+used by the present developers.
 
 Running CFOUR
 **************
 
-Do a normal NMR calculation and then run the ``xcpdens`` program
-distributed with GIMIC to make the ``XDENS`` file. Then run the ``MOL2mol.sh``
-script to produce the ``MOL`` file.
+Do a normal NMR calculation and then run the ``xcpdens`` program to make the
+``XDENS`` file. Then run the ``MOL2mol.sh`` script to produce the ``MOL``
+file. The source of ``xcpdens`` is ``src/fgimic/xcpdens.F90``; it has to be
+linked against the ``libr`` library of CFOUR and is not built in a default
+build of GIMIC.
   
 Running ACES2
 **************
 
-Using ACES2, the special driver script ’\ ``xgimic2.sh``\ ’ must be used
+ACES2 is the predecessor of CFOUR; this section is kept for existing
+installations. Using ACES2, the special driver script ``tools/xgimic2.sh`` must be used
 to run the NMR shielding calculation. Modify the script to suit your
 needs (and set the paths correctly). If the NMR calculation is done with
 symmetry, the MOL file must be converted to C1 symmetry using the script

@@ -15,8 +15,13 @@ need to provide this program with a density matrix in atomic-orbital (AO) basis
 and three (effective) magnetically perturbed AO density matrices in the proper
 format.
 
-Currently ACES2, Turbomole, G09, QChem, FERMION++, LSDalton and PySCF (see
-[tools/pyscf2gimic](tools/pyscf2gimic)) can produce these matrices.
+Currently Turbomole, PySCF (see [tools/pyscf2gimic](tools/pyscf2gimic)),
+Gaussian, CFOUR, ACES2, Q-Chem, FermiONs++ and LSDalton can produce these
+matrices.
+
+The command `gimic-prepare`, installed with `gimic`, sets up, runs and plots
+the common calculations; see the quick start in the documentation
+([doc/quick-start.rst](doc/quick-start.rst)).
 
 
 ## Example
@@ -26,7 +31,7 @@ There is an annotated example input in the [examples](examples) directory.
 
 ## Citation
 
-For a **recommended code citation**, please check the at the bottom-right of
+For a **recommended code citation**, please check the bottom-right of
 https://zenodo.org/record/8180434 (on that page, search for "Cite as").
 Also the DOI badge on top of the README links to that page.
 
@@ -48,11 +53,11 @@ ACID:
 
 * H. Fliegl, J. Jusélius, D. Sundholm, Gauge-Origin Independent Calculations of the Anisotropy of the Magnetically Induced Current Densities, J. Phys. Chem. A, 120, 2016, 5658-5664  
 
-When using the G09 interface:
+When using the Gaussian interface:
 
-* M. Rauhalahti, S. Taubert, D. Sundholm, V. Liegeois, Calculations of current densities for neutral and doubly charged persubstituted benzenes using ective core potentials. Phys. Chem. Chem. Phys. 2017, 19, 7124-7131
+* M. Rauhalahti, S. Taubert, D. Sundholm, V. Liegeois, Calculations of current densities for neutral and doubly charged persubstituted benzenes using effective core potentials. Phys. Chem. Chem. Phys. 2017, 19, 7124-7131
 
-When using the NumGrid libary:
+When using the NumGrid library:
 
 * https://github.com/dftlibs/numgrid#citation
 

@@ -5,20 +5,28 @@ GIMIC: gauge-including magnetically induced currents
 
 .. toctree::
    :maxdepth: 2
+   :caption: Getting started
 
    intro.rst
    installation.rst
    quick-start.rst
-   testing.rst
-   formula.rst
-   development.rst
    usage.rst
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Running calculations
+
+   scripts.rst
    input.rst
    grids.rst
    output.rst
-   scripts.rst
    visualization.rst
    interpretation.rst
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Analyses and properties
+
    streamfunction.rst
    stagnation.rst
    anapole.rst
@@ -26,3 +34,11 @@ GIMIC: gauge-including magnetically induced currents
    hyperfine.rst
    gtensor.rst
    nuclear-moment.rst
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Background and development
+
+   formula.rst
+   testing.rst
+   development.rst

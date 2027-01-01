@@ -26,7 +26,7 @@ All commands can be called with `apptainer exec gimic.sif <command>` calls, e.g.
 
 ```bash
 apptainer exec gimic.sif gimic gimic.inp > gimic.out
-apptainer exec gimic.sif 3D-run.sh
+apptainer exec gimic.sif gimic-prepare --mode 3d
 ```
 
 This includes all executables that are located in
@@ -38,15 +38,13 @@ This includes all executables that are located in
 For mode detailed ways to call Gimic from the container refer
 to [Apptainer documentation](https://apptainer.org/docs/user/main/quick_start.html).
 
-### Note Certain Jobscripts Do not Work
+### Submitting Jobs Does Not Work From the Container
 
-Some jobscripts call external programs like `sbatch`.
-These wont work with the container.
-Because container by definition cannot access external programs.
-
-These scripts are all located in `jobscripts` folder
-and include `cluster` in their names like `current-profile-cluster.sh`.
-But `local` versions of the commands work.
+`gimic-prepare --slurm --submit` calls `sbatch`, which the container cannot
+reach. Run the calculations directly instead (without `--slurm`), for example
+inside a batch job that starts the container. The same holds for the old
+script names with `cluster` in them, such as `current-profile-cluster.sh`,
+which now call `gimic-prepare --slurm`.
 
 ## Aliases for Gimic Commands
 
@@ -54,7 +52,7 @@ Consider also adding aliases, to make calling Gimic from the container easier, e
 
 ```bash
 alias gimic="path_to/gimic.sif"
-alias 3D-run.sh="apptainer exec path_to/gimic.sif 3D-run.sh"
+alias gimic-prepare="apptainer exec path_to/gimic.sif gimic-prepare"
 # etc.
 ```
 ## Containerised conda (CSC Tykky)

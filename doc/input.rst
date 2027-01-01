@@ -209,9 +209,11 @@ Definition
 A grid can be defined in the following manner:
 
 
-Grid(type) {
-  ...
-}
+::
+
+    Grid(type) {
+      ...
+    }
 
 
 Bond grid
@@ -310,9 +312,11 @@ Grid from a file
 
 An arbitrary set of points can be read from a file with
 
-Grid(file) {
-  file=points.grd
-}
+::
+
+    Grid(file) {
+      file=points.grd
+    }
 
 file=points.grd
     Name of a text file with one grid point per line, given as the three
@@ -494,7 +498,7 @@ XDENS files are expected **only** in subdirectories inside the folder defined by
 three parameters ``max_angle``, ``step``, and ``nsteps`` must be specified. Optionally, scanning can also be performed
 on the total (non-decomposed) densities via ``add_total_to_scan``.
 
-After the scan, average values per group are printed to stdout, and *_scan.dat files are generated containing current
+After the scan, average values per group are printed to stdout, and ``*_scan.dat`` files are generated containing current
 dependencies (dia, para, total).
 
 Because the contribution of orbitals to the magnetically induced ring current in general depends on the orientation
@@ -534,9 +538,11 @@ Advanced section
 
 The keywords are given in the section:
 
-Advanced {
-   ...
-}
+::
+
+    Advanced {
+       ...
+    }
 
 The available keywords are:
 
@@ -665,15 +671,17 @@ leakage) is calculated in every point of the grid. All grids can be used:
 evenly spaced base and bond grids as well as a list of points read from
 a file with ``Grid(file)``. For example:
 
-calc=divj
+::
 
-Grid(file) {
-  file=points.grd
-}
+    calc=divj
 
-Advanced {
-  divj_step=1.0e-3
-}
+    Grid(file) {
+      file=points.grd
+    }
+
+    Advanced {
+      divj_step=1.0e-3
+    }
 
 The divergence is obtained with central differences. For each grid point
 **r** the current density is calculated in the six points displaced by
@@ -722,11 +730,13 @@ the divergence. With ``vorticity=on`` in the Essential section a
   antisymmetric parts of :math:`\mathbf{G}`. Q is positive where rotation
   dominates over strain, that is, inside vortices.
 
-calc=divj
+::
 
-Essential {
-  vorticity=on
-}
+    calc=divj
+
+    Essential {
+      vorticity=on
+    }
 
 The quantities are the same as those of ParaView's Gradient filter
 ("Compute Vorticity", "Compute QCriterion"), but the derivatives come from

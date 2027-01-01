@@ -3,61 +3,98 @@
 Installation
 ============
 
-Before compiling GIMIC you need to make sure that you have installed
-ideally all of the packages collected in
-the ``requirements.txt`` file.
-To build and run GIMIC you need Python 3 with ``pyparsing >= 3.0`` and
-``pyyaml``; the tests need ``runtest``; ``numpy`` is used by some of the
-tools. ``setup`` stops with an error when ``pyparsing`` is missing or older
-than 3.0 for the Python that will run ``gimic``, and says how to install it.
-``gimic`` checks again each time it starts, since the Python that runs it can
-differ from the one seen at build time (a container or environment that is
-not loaded), and then stops with the same advice instead of a traceback.
-``gimic-prepare --mode shielding`` alone needs ``numgrid`` (version 2
-or later) and ``scipy``; everything else works without them. On systems
-older than glibc 2.34 (for example RHEL 8 and Rocky 8) ``pip install
-numgrid`` compiles the package, which needs a Rust toolchain; the option
-``--grid-from`` of that mode takes a grid made on another machine instead. Cython and the Python development headers are no longer needed
-(the experimental Python backend that used them was removed).
+GIMIC is built from source. It needs:
 
-A convenient way to install the packages listed in ``requirements.txt``
-is to install the 
-Anaconda2 (https://www.anaconda.com/distribution/) Python distribution
-first. 
-Then you can simply install all the packages listed in the file
-``requirements.txt`` by using:: 
+* a Fortran compiler and a C/C++ compiler (GCC is the one the tests run with),
+* CMake 3.12 or newer,
+* Python 3 with ``pyparsing >= 3.0`` and ``pyyaml``,
+* optionally a BLAS library (OpenBLAS, MKL), which makes the calculations
+  several times faster, see `Using BLAS routines`_.
 
-  $ conda install name-of-package
+The Python packages are listed in ``requirements.txt``. Not all of them are
+needed to run GIMIC:
 
-GIMIC requires CMake to configure and build. CMake is invoked via a front-end script called ``setup``::
+=========================  ====================================================
+Package                    Needed for
+=========================  ====================================================
+``pyparsing >= 3.0``       ``gimic`` itself (reading the input)
+``pyyaml``                 ``gimic`` itself
+``numpy``                  the converters and some of the tools
+``matplotlib``             the plots of ``gimic-prepare`` (optional)
+``numgrid >= 2.0``         ``gimic-prepare --mode shielding`` only
+``scipy``                  ``gimic-prepare --mode shielding`` and the pictures
+                           of ``--mode streamfunction``
+``runtest``                the tests
+``sphinx``,                building this documentation
+``sphinx_rtd_theme``
+=========================  ====================================================
+
+Install them into a virtual environment or a conda environment of your own,
+so that they do not depend on the Python of the system::
+
+  $ python3 -m venv ~/gimic-env
+  $ source ~/gimic-env/bin/activate
+  $ pip install -r requirements.txt
+
+or, with conda (Miniforge, https://conda-forge.org/download/)::
+
+  $ conda create -n gimic python numpy scipy pyparsing pyyaml matplotlib
+  $ conda activate gimic
+  $ pip install numgrid runtest==2.3.4
+
+The same environment has to be active when GIMIC is built and when it runs.
+``setup`` stops with an error when ``pyparsing`` is missing or older than 3.0
+for the Python that will run ``gimic``, and says how to install it. ``gimic``
+checks again each time it starts, since the Python that runs it can differ
+from the one seen at build time (a container or environment that is not
+loaded), and then stops with the same advice instead of a traceback.
+
+On systems older than glibc 2.34 (for example RHEL 8 and Rocky 8)
+``pip install numgrid`` compiles the package, which needs a Rust toolchain.
+Leave ``numgrid`` out there: only ``gimic-prepare --mode shielding`` uses it,
+and its option ``--grid-from`` takes a grid made on another machine instead.
+
+Building
+--------
+
+CMake is invoked via a front-end script called ``setup``::
 
   $ ./setup
   $ cd build
   $ make
   $ make install
 
-``make install`` also installs ``gimic-prepare`` and the interactive scripts
-of the ``jobscripts`` directory (``current-profile-local.sh``, ``3D-run.sh``
-and the others), configured for the installation, into the same ``bin``
-directory as ``gimic``; ``jobscripts/setup.sh`` is not needed any more.
+``make install`` is needed: it puts ``gimic``, ``gimic-prepare`` and the
+converters (``turbo2gimic.py``, ``Gaussian2gimic.py``, ``pyscf2gimic.py`` and
+the others) into ``build/bin``. Add that directory to your ``PATH``::
+
+  $ export PATH=/path/to/gimic/build/bin:$PATH
+
+The installation always goes into the build directory. To have it elsewhere,
+give the build directory as the argument of ``setup``, for example
+``./setup /opt/gimic``.
 
 To see all available options, run::
 
   $ ./setup --help
 
-Branch "master"::
-GIMIC requires CMake to configure and build.::
+``setup`` only assembles a ``cmake`` command and prints it, so CMake can also
+be called directly::
 
+  $ ./setup --show          # prints the cmake command
   $ mkdir build
   $ cd build
-  $ cmake ../
+  $ cmake ..
   $ make
   $ make install
 
-Test the installation with::
+Test the installation (after ``make install``, since the tests run
+``build/bin/gimic``)::
 
   $ cd build
   $ make test
+
+See :doc:`testing`.
 
 
 Parallelization
@@ -226,24 +263,6 @@ CSC recommends installing into the project application directory
 (``/projappl``).
 
 
-Installation on Stallo supercomputer
-------------------------------------
-
-::
-
-  $ git clone git@github.com:qmcurrents/gimic.git
-  $ cd gimic
-  $ module load Python/2.7.12-foss-2016b
-  $ module load CMake/3.7.2-foss-2016b
-  $ virtualenv venv
-  $ source venv/bin/activate
-  $ pip install -r requirements.txt
-  $ ./setup
-  $ cd build
-  $ make
-  $ make install
-
-
 Using BLAS routines
 -------------------
 
@@ -261,33 +280,15 @@ With Intel compilers and MKL use::
 
 
 Installation on a Mac
-------------------------------
+---------------------
 
-The main problem with installing GIMIC on a Mac is setting the
-correct paths and force the program to find all libraries. 
-Here we share some recommendations but 
-can not guaratee that GIMIC will for sure work on your Mac. GIMIC has
-been developed on a Ubuntu/Linux operating system. 
-Note, there are for sure more elegant ways to get GIMIC installed
-on a Mac. If you figure them out, please share. 
+GIMIC is developed and tested on Linux. On a Mac it builds with the GNU
+compilers, not with Apple's ``clang`` alone, which has no Fortran compiler.
+With Homebrew (https://brew.sh)::
 
-*   Install git and cmake. 
-*   Install Anaconda2 then you should be able to install most of the
-    recommended packages listed in "requirements.txt". 
-*   For installing the C++ (gcc) and Fortran (gfortran) compilers you
-    can use Xcode, Brew or MacPorts. You just need to make sure that
-    GIMIC is able to find them. A way to solve this is editing the
-    ".bashrc" file. 
-*   Check if you have the following paths in your ".bashrc". If not
-    add them. 
-        * export PATH=/Users/your_username:/Users/your_username/anaconda/bin:$PATH 
-        * PATH="/Applications/CMake.app/Contents/bin":"$PATH"
-        * export PATH=/Users/your_username/gimic/build/bin:$PATH
-        * export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  $ brew install gcc cmake
+  $ ./setup --fc=gfortran
 
-
-
-
-
-
-
+and the Python packages in a virtual or conda environment as above. This
+route is not part of the automatic tests, so run ``make test`` after the
+build.

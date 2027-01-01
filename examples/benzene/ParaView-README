@@ -1,19 +1,28 @@
-
     Visualizations in ParaView
 ------------------------------------------------
 
-- In order to view the sample ParaView states, it is necessary 
-  to give the path to the jvec.vti file on your computer. This 
-  can be done from the directory containing the README file in 
-  the following way:
+The easiest start is "gimic-prepare --mode 3d" (see doc/scripts.rst): it
+writes jvec.vti and mol-bohr.cml, both in bohr, and the state file
+tools/Visualization/3D-LIC.pvsm asks for the two files when it is loaded.
 
-(cd ./2D/ && JVEC=$(pwd) && sedstring="s:@JVEC@:$JVEC/jvec.vti:" && sed "$sedstring" jvec-2d-paraview.pvsm.in > jvec-2d-paraview.pvsm)
+The directory 3D holds three older ParaView state files for the files that
+"gimic > gimic.out" writes there (jvec.vti, jmod.vti, acid.vti):
 
-(cd ./3D/ && VTI=$(pwd) && for fname in acid jmod jvec; do sedstring="s:@VTI@:$VTI/$fname.vti:" && sed "$sedstring" $fname-paraview.pvsm.in > $fname-paraview.pvsm; done)
+- acid-paraview.pvsm.in and jmod-paraview.pvsm.in contain a placeholder for
+  the path of the .vti file. Put in the path on your computer, from the
+  directory of this README:
 
-NOTE: Please do not forget the brackets. They cause all the 
-commands to be exectued in the same shell.
+(cd ./3D/ && sed "s:@VTI@:$(pwd)/acid.vti:" acid-paraview.pvsm.in > acid-paraview.pvsm)
 
-NOTE 2: If your ParaView is installed under Windows, you need 
-to provide the path manually by replacing @VTI@ in the pvsm.in 
-files with C:\path\to\jvec.vti
+(cd ./3D/ && sed "s:@JMOD@:$(pwd)/jmod.vti:" jmod-paraview.pvsm.in > jmod-paraview.pvsm)
+
+NOTE: Please do not forget the brackets. They cause all the
+commands to be executed in the same shell.
+
+NOTE 2: If your ParaView is installed under Windows, replace the
+placeholder by hand with the path, C:\path\to\acid.vti
+
+- jvec-state-file.pvsm.in contains the paths of the computer it was made
+  on. Load it with File > Load State and choose "Choose File Names" as the
+  option for the data files; ParaView then asks for jvec.vti and
+  mol-bohr.cml.
