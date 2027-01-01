@@ -206,61 +206,59 @@ as second argument.
 GPU timings
 ^^^^^^^^^^^
 
-Wall times of whole runs for a molecule with 1380 basis functions on one
-node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU. Single runs.
+Wall times of whole GIMIC runs in seconds for three molecules of growing
+size, on one node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU
+with the CUDA build. Each entry is CPU / GPU.
 
-==================================  ===========  ============  =========
-Calculation                         Grid points  CPU,          GPU,
-                                                 72 threads    CUDA
-==================================  ===========  ============  =========
-3D grid, spacing 0.5 bohr           224 000      1.9 s         1.1 s
-3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s         2.0 s
-Current profile (slice_thickness)   4.16 10^6    13.3 s        3.6 s
-==================================  ===========  ============  =========
+======================================  ============  ============  =============
+Calculation                             Benzene       Porphyrin     B\ :sub:`92`
+                                        12 atoms,     38 atoms,     92 atoms,
+                                        252 basis     948 basis     1380 basis
+                                        functions     functions     functions
+======================================  ============  ============  =============
+3D grid, spacing 0.5 bohr               0.3 / 0.9     0.8 / 1.3     2.1 / 1.9
+3D grid, spacing 0.25 bohr              0.4 / 1.0     2.1 / 1.7     8.6 / 2.9
+Current profile, slices of 0.02 bohr    1.2 / 1.3     6.5 / 2.9     13.4 / 4.5
+Current profile with ``tropicity=on``,  6.6 / 17.3*   65.3 / 5.7    198 / 10.4
+slices of 0.25 bohr
+======================================  ============  ============  =============
 
 The CPU column is the ordinary build, which runs in parallel with OpenMP
-threads and needs no GPU. The OpenMP target offload build took 7.9 s, 31.0 s
-and 67.6 s for the same three calculations on the GPU.
+threads and needs no GPU. The results of the two are the same: the printed
+currents are identical and the current density on the 3D grids differs by
+at most 10\ :sup:`-12`.
 
-Small molecules such as benzene gain nothing from a GPU.
+In short: the gain from a GPU grows with the size of the molecule.
+
+* Benzene gains nothing; every GPU run starts about 0.7 s later than a CPU
+  run, which is more than its whole calculation takes.
+* For porphyrin the GPU is worth it for the tropicity (11 times faster) and
+  helps for a fine current profile.
+* For B\ :sub:`92` it is 3 times faster for a fine 3D grid and for the
+  profile, and 19 times faster with tropicity.
+
+\* The 17 s of benzene with tropicity on the GPU are not an effect of the
+size: two of the 20 412 streamlines take nearly all of that time.
 
 With ``tropicity=on`` GIMIC follows the streamlines of the current density
-to tell diatropic from paratropic currents. The CUDA code follows them on
-the GPU, for closed-shell molecules; the OpenMP offload code leaves them to
-the CPU. The same molecule and node:
+to tell diatropic from paratropic currents, which takes much longer than
+the current density itself. The CUDA code follows them on the GPU, for
+closed-shell molecules. More timings of this kind for B\ :sub:`92` on the
+same kind of node, from single runs with an earlier version:
 
 ======================================  ===========  =======  ======
 Calculation with ``tropicity=on``       Grid points  CPU      GPU,
                                                      72 thr.  CUDA
 ======================================  ===========  =======  ======
-Current profile, slices of 0.25 bohr    31 100       211 s    11 s
 Current profile, slices of 0.1 bohr     167 000      740 s    37 s
 Current profile, slices of 0.02 bohr    834 000      --       233 s
 3D grid, 0.5 bohr, ``capture=0.5``      232 000      317 s    31 s
 3D grid, 0.5 bohr, ``capture=0``        232 000      1271 s   66 s
 ======================================  ===========  =======  ======
 
-
-For a molecule of everyday size, free-base porphyrin (38 atoms, B3LYP/def2-TZVP,
-948 basis functions), on the same kind of node:
-
-=============================================  ===========  ============  =========
-Calculation                                    Grid points  CPU,          GPU,
-                                                            72 threads    CUDA
-=============================================  ===========  ============  =========
-3D grid, spacing 0.5 bohr                      93 300       0.8 s         1.1 s
-3D grid, spacing 0.25 bohr                     695 000      2.2 s         1.5 s
-Current profile, slices of 0.02 bohr           4.08 10^6    6.9 s         2.9 s
-Current profile with ``tropicity=on``,         27 200       66.8 s        5.6 s
-slices of 0.25 bohr
-=============================================  ===========  ============  =========
-
-The results of the two are the same: the printed profiles are identical and
-the current density on the 3D grid differs by at most 3 10\ :sup:`-14`.
-
-In short: for a molecule of this size a GPU is worth it for the tropicity
-(twelve times faster) and helps for a fine current profile. A 3D grid takes
-a second or two either way, so it needs no GPU.
+The OpenMP target offload build is much slower than CUDA: for the first
+three calculations of B\ :sub:`92` in the table above it took 7.9 s, 31.0 s
+and 67.6 s on the GPU, and it leaves the streamlines to the CPU.
 
 
 .. _csc-tykky:
