@@ -45,11 +45,13 @@ Interfaces to GIMIC
 ####################
 
 The following sections explain how to obtain the ``XDENS`` and the ``MOL``
-files. The tests of GIMIC use files from TURBOMOLE and PySCF. The converters
-for Gaussian, CFOUR, ACES2, Q-Chem, FermiONs++ and LSDalton are provided as
-they were contributed and are not run by the tests; check the electron count
-that GIMIC prints at start-up (:ref:`basis-check`) and a known result before
-relying on them.
+files. The automatic tests of GIMIC use files from TURBOMOLE and PySCF. The
+interface to CFOUR is not part of those tests, since they cannot run CFOUR,
+but it is in regular use for coupled-cluster current densities. The
+converters for ACES2, Q-Chem, FermiONs++ and LSDalton are provided as they
+were contributed and have not been run by the present developers. For any
+interface, check the electron count that GIMIC prints at start-up
+(:ref:`basis-check`) and a known result before relying on it.
 
 Running TURBOMOLE
 *******************
@@ -402,9 +404,9 @@ Running CFOUR
 
 Do a normal NMR calculation and then run the ``xcpdens`` program to make the
 ``XDENS`` file. Then run the ``MOL2mol.sh`` script to produce the ``MOL``
-file. The source of ``xcpdens`` is ``src/fgimic/xcpdens.F90``; it has to be
-linked against the ``libr`` library of CFOUR and is not built in a default
-build of GIMIC.
+file. ``xcpdens`` comes with CFOUR (directory ``cpdens`` of its source) and is
+built together with it. A copy of its source is in GIMIC as
+``src/fgimic/xcpdens.F90``; it is not built in a default build of GIMIC.
   
 Running ACES2
 **************
