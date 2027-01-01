@@ -93,6 +93,7 @@ BOHR = 0.52917721          # Angstrom per bohr
 # the gimic launcher of this installation, so that the profile scripts work
 # without gimic on the PATH; fall back to the PATH (e.g. an uninstalled copy)
 GIMIC = '@CMAKE_INSTALL_FULL_BINDIR@/gimic'
+OPENMP = '@GIMIC_OPENMP@' != 'False'     # False: GIMIC was built without OpenMP and runs on one core
 if not os.path.isfile(GIMIC):
     GIMIC = shutil.which('gimic') or 'gimic'
 HOME = os.path.expanduser('~')
@@ -1405,13 +1406,19 @@ def run_gimic(args, ask, p, dirname, result='grep "Induced current (nA/T)" gimic
             submit_job(cmd)
         return False
 
+    if not OPENMP:
+        p['threads'] = 1
     if not args.yes:
-        p['threads'] = ask.ask('OpenMP threads', p['threads'], int)
+        if OPENMP:
+            p['threads'] = ask.ask('OpenMP threads', p['threads'], int)
         if ask.ask('Run now?', 'y', str).lower() != 'y':
             print('Not running. Later: cd %s && OMP_NUM_THREADS=%d gimic gimic.inp > gimic.out' % (dirname, p['threads']))
             return False
     env = dict(os.environ, OMP_NUM_THREADS=str(p['threads']))
-    print('\nRunning GIMIC with %d threads (progress below)...' % p['threads'])
+    if OPENMP:
+        print('\nRunning GIMIC with %d threads (progress below)...' % p['threads'])
+    else:
+        print('\nRunning GIMIC on one core: this GIMIC was built without OpenMP (progress below)...')
     t0 = time.time()
     with open(os.path.join(dirname, 'gimic.out'), 'w') as out:
         rc = subprocess.call([GIMIC, 'gimic.inp'], cwd=dirname, env=env, stdout=out)

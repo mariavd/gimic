@@ -43,6 +43,16 @@ if(ENABLE_OPENMP)
         endif()
     endif()
 
+    # GIMIC: the OpenMP code is Fortran. If only the C or C++ compiler lacks
+    # OpenMP (Apple clang with gfortran on a Mac), find_package(OpenMP) fails
+    # as a whole; use OpenMP for Fortran all the same.
+    if(NOT OPENMP_FOUND AND OpenMP_Fortran_FOUND)
+        add_definitions(-DHAVE_OPENMP)
+        set(CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} ${OpenMP_Fortran_FLAGS}")
+        set(OPENMP_FOUND TRUE)
+        message(STATUS "OpenMP: used for Fortran; the C/C++ compiler has none, which GIMIC does not need")
+    endif()
+
     if(DEFINED CMAKE_Fortran_COMPILER_ID AND NOT DEFINED OpenMP_Fortran_FLAGS)
         # we do this in a pedestrian way because the Fortran support is relatively recent
         if(CMAKE_Fortran_COMPILER_ID MATCHES GNU)
@@ -69,4 +79,15 @@ if(ENABLE_OPENMP)
         endif()
         set(OPENMP_FOUND TRUE)
     endif()
+
+    if(NOT OPENMP_FOUND)
+        message(WARNING "OpenMP was not found for this Fortran compiler: GIMIC will run on ONE core.")
+    endif()
+endif()
+
+# GIMIC: gimic-prepare reports whether this build can run in parallel
+if(ENABLE_OPENMP AND OPENMP_FOUND)
+    set(GIMIC_OPENMP True)
+else()
+    set(GIMIC_OPENMP False)
 endif()

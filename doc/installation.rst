@@ -78,6 +78,15 @@ The installation always goes into the build directory. To have it elsewhere,
 give the build directory as the argument of ``setup``, for example
 ``./setup /opt/gimic``.
 
+``setup`` takes ``gfortran``, ``gcc`` and ``g++`` unless other compilers are
+named with ``--fc``, ``--cc`` and ``--cxx``. The C and C++ compilers may also
+be ``clang``; on a Mac the commands ``gcc`` and ``g++`` are in fact Apple's
+``clang``, see :ref:`mac`. GIMIC runs in parallel with OpenMP, which it needs
+from the Fortran compiler only. If OpenMP is not found for it, ``setup``
+prints a warning that GIMIC will run on one core, and ``gimic-prepare`` says
+so before each run. A parallel ``gimic`` prints a line ``OpenMP threads: N``
+at the start of its output.
+
 To see all available options, run::
 
   $ ./setup --help
@@ -320,6 +329,8 @@ With Intel compilers and MKL use::
   $ ./setup --fc=ifort --cc=icc --cxx=icpc --cmake-options="-D ENABLE_MKL_FLAG=ON"
 
 
+.. _mac:
+
 Installation on a Mac
 ---------------------
 
@@ -335,10 +346,8 @@ GNU compilers from Homebrew (https://brew.sh) for Fortran, C and C++::
   $ make install
 
 Name the C and C++ compilers with their version number as shown. On a Mac
-the plain commands ``gcc`` and ``g++`` are Apple's ``clang``, with which
-CMake does not find OpenMP. ``setup`` then still succeeds, but GIMIC is built
-without OpenMP and runs on one core. Check that the output of ``setup``
-contains ``Found OpenMP: TRUE``, and not ``Could NOT find OpenMP``.
+the plain commands ``gcc`` and ``g++`` are Apple's ``clang``, which has no
+OpenMP. The output of ``setup`` should contain ``Found OpenMP: TRUE``.
 
 The Python packages go into a virtual environment as described above. No
 BLAS library has to be installed: CMake finds Apple's Accelerate. Warnings
