@@ -56,27 +56,23 @@ interface, check the electron count that GIMIC prints at start-up
 Running TURBOMOLE
 *******************
 
-As of TURBOMOLE 5.10, the GIMIC interface is part of the
-official distribution. To produce the necessary files to run GIMIC, you
-first need to optimize the wavefunction/density of the molecule, before
-running the ``mpshift`` program which produces the perturbed density matrices.
-Before you run ``mpshift``, you need to edit the ``control`` file and add
-the ``$gimic`` keyword. When the calculation has finished, TURBOMOLE
-writes two files called ``CAODENS`` (AO density data) and
-``XCAODENS`` (perturbed density data). In case either of them is 
-missing, the ``mpshift`` calculation has not converged. It is necessary to add the 
-``$csmaxiter N`` keyword to the control file, where ``N`` is larger than 
-the default value of 30. Afterwards, run the ``turbo2gimic.py`` script (distributed 
-with GIMIC) in the same directory to produce the ``MOL`` and ``XDENS`` files.
+The GIMIC interface is part of TURBOMOLE. First converge the SCF
+calculation, then add the ``$gimic`` keyword to the ``control`` file and run
+``mpshift``, which computes the perturbed density matrices. ``mpshift`` writes
+the ``MOL`` and ``XDENS`` files for GIMIC directly; nothing has to be
+converted. If the files are missing, the ``mpshift`` calculation has not
+converged: add the ``$csmaxiter N`` keyword to the ``control`` file, where
+``N`` is larger than the default value of 30, and run it again.
 
-::
+Check the electron count that GIMIC prints at start-up for these files, see
+:ref:`basis-check`.
+
+TURBOMOLE versions older than about V7.5 wrote the files ``CAODENS`` (AO
+density) and ``XCAODENS`` (perturbed densities) instead. Only for those, run
+the ``turbo2gimic.py`` script that comes with GIMIC in the same directory to
+produce ``MOL`` and ``XDENS``::
 
     $ turbo2gimic.py > MOL
-
-Recent TURBOMOLE releases write the ``MOL`` and ``XDENS`` files directly from
-``mpshift``, and ``turbo2gimic.py`` is then not needed. Check the electron count
-that GIMIC prints at start-up for these files, in particular with older
-versions, see :ref:`basis-check`.
 
 .. _basis-check:
 
