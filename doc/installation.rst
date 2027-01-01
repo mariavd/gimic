@@ -42,6 +42,10 @@ or, with conda (Miniforge, https://conda-forge.org/download/)::
   $ conda activate gimic
   $ pip install numgrid runtest==2.3.4
 
+On clusters that do not allow a plain conda installation, such as CSC's
+Roihu, use the virtual environment, or build the conda environment into a
+container with Tykky as described in :ref:`csc-tykky`.
+
 The same environment has to be active when GIMIC is built and when it runs.
 ``setup`` stops with an error when ``pyparsing`` is missing or older than 3.0
 for the Python that will run ``gimic``, and says how to install it. ``gimic``
@@ -221,8 +225,10 @@ Current profile, slices of 0.02 bohr    834 000      --       233 s
 ======================================  ===========  =======  ======
 
 
-Clusters with containerised conda (CSC Tykky)
----------------------------------------------
+.. _csc-tykky:
+
+CSC's Roihu and other clusters with containerised conda (Tykky)
+---------------------------------------------------------------
 
 Some clusters provide conda only inside a container, for example CSC's
 Tykky tool on Roihu (and formerly Puhti). ``conda-containerize`` builds
