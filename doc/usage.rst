@@ -251,10 +251,16 @@ If ECPs are needed, then the method specification line should like as in the exa
     #P TPSSTPSS/GenEcp nmr pop=regular Int=NoBasisTransform IOp(10/33=2)
 
 
-Add the keyword ``nosymmetry`` to the route line, as in the open-shell
-example below, so that Gaussian does not use the symmetry of the molecule.
-Only if Gaussian stops with an error because of ``nosymmetry``, use
-``Symmetry=None`` in its place.
+The keyword ``nosymmetry`` is not needed for a correct result: ``MOL`` and
+``XDENS`` are always in the same coordinate frame. Without the keyword the
+coordinates in ``MOL`` are those of Gaussian's standard orientation, with it
+those of your input. Add ``nosymmetry`` if you give coordinates or a field
+direction to GIMIC by hand, or compare with another program. (If Gaussian
+stops with an error because of it, use ``Symmetry=None`` in its place.)
+
+The closed-shell route through the ``.fchk`` file was tested with Gaussian 16
+C.02: benzene at the B3LYP/def2-TZVP level gives 42.0000 electrons and a ring
+current of 12.05 nA/T, against 11.8 nA/T with TURBOMOLE.
 
 The script ``Gaussian2gimic.py`` is installed next to ``gimic`` by ``make install``
 (source: ``tools/g092gimic``). It needs numpy.
@@ -272,7 +278,7 @@ The tool consists of two parts:
 ``Gaussian2gimic.py`` uses optionparser to sets its different options.
 Therefore, ``Gaussian2gimic.py -h`` will give you the full description.
 
-There are two options: ``-i`` and ``-t``, however the latter is optional.
+The input file is given with ``-i``.
 The command which runs the script on a formatted checkpoint file from GAUSSIAN is the following:
 
 :: 
@@ -281,11 +287,13 @@ The command which runs the script on a formatted checkpoint file from GAUSSIAN i
 
 It will produce the ``XDENS`` and ``MOL`` files
 
-The extra option ``-t`` accept the argument of the ``XDENS`` file, which matches the output of the interface to TURBOMOLE obtained with  ``turbo2gimic.py``.
+The option ``--XDENS`` takes an ``XDENS`` file from TURBOMOLE for the same
+molecule and basis set, to compare with; ``-t`` arranges the new ``XDENS``
+in the order of TURBOMOLE, as that comparison needs.
 
 :: 
     
-    Gaussian2gimic.py -i file.fchk -t XDENS_turbo
+    Gaussian2gimic.py -i file.fchk -t --XDENS XDENS_turbo
 
 In addition to creating ``XDENS`` and ``MOL`` files, the script prints to the terminal a comparison with the values obtained from GAUSSIAN and from TURBOMOLE.
 This is intended as a way to make sure that both numbers are similar.
@@ -345,6 +353,17 @@ files with:
 Note that for open-shell cases you need to add "gfprint pop=regular iop(10/33=2)"
 and use the Gaussian ``*.log`` file instead of the ``*.fchk`` file. 
 
+.. warning::
+
+   With Gaussian 16 C.02 the open-shell route through the ``.log`` file
+   gives wrong currents with the present script: that version prints the
+   perturbed densities in the log file with the opposite sign to the
+   ``.fchk`` file. For the example below the ring current came out as
+   56.6 nA/T, and as 8.27 nA/T with the sign corrected, when the shieldings
+   from GIMIC also agree with those of Gaussian to 0.001 ppm. A correction of
+   the script is in preparation. Until then, compare the shieldings from
+   GIMIC with those in the Gaussian output before using open-shell results.
+
 Example input for the triplet dication of benzene:
 
 ::
@@ -379,8 +398,11 @@ When the calculation completes, run in the terminal:
    mv file.out file.log
    Gaussian2gimic.py --input=file.log 
 
-For the present example, a current strength susceptibility of 8.4 nA/T
-was calculated. 
+Run GIMIC with ``openshell=true`` (``gimic-prepare --openshell``). For the
+present example, a current strength susceptibility of 8.4 nA/T was
+calculated with an earlier version of Gaussian. The log file has only five
+decimals, so the electron count that GIMIC checks can be slightly off (40.0002
+in one test) and stop the run.
 
 
 Running Q-Chem and FermiONs++
