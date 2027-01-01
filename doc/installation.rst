@@ -238,7 +238,7 @@ CSC's Roihu and other clusters with containerised conda (Tykky)
 ---------------------------------------------------------------
 
 Some clusters provide conda only inside a container, for example CSC's
-Tykky tool on Roihu (and formerly Puhti). ``conda-containerize`` builds
+Tykky tool on Roihu. ``conda-containerize`` builds
 the environment into a container image and puts wrapper scripts for its
 programs in ``<install dir>/bin``; running a wrapper starts the program
 inside the container.
