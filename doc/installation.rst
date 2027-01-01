@@ -137,8 +137,14 @@ Each CUDA release accepts GCC up to a certain version (CUDA 12.9: GCC 14);
 with a newer GCC the configuration stops with "unsupported GNU version".
 The density-matrix products are done by ``cublasDgemm``.
 
-OpenMP target offload. With GNU compilers and the nvptx offload back end
-installed (Debian/Ubuntu: ``gcc-<version>-offload-nvptx``)::
+OpenMP target offload is the second implementation. Here the compiler
+itself turns the marked Fortran loops into GPU code, so no CUDA toolkit is
+needed, and in principle it also works on GPUs that are not from NVIDIA. It
+is much slower than the CUDA code (see the timings below, where it is slower
+than the CPU); use it only where CUDA is not available. With the GNU
+compilers it needs GCC's offload back end for NVIDIA GPUs to be installed
+(the package ``gcc-<version>-offload-nvptx`` on Debian and Ubuntu). Then
+build GIMIC with::
 
   $ ./setup --offload
 
