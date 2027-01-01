@@ -400,7 +400,7 @@ When the calculation completes, run in the terminal:
 
 Run GIMIC with ``openshell=true`` (``gimic-prepare --openshell``). For the
 present example, a current strength susceptibility of 8.4 nA/T was
-calculated with an earlier version of Gaussian. The log file has only five
+obtained when the example was written. The log file has only five
 decimals, so the electron count that GIMIC checks can be slightly off (40.0002
 in one test) and stop the run.
 
