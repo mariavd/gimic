@@ -151,6 +151,14 @@ writes ``MOL``, ``XDENS_FF`` and ``xdensff.json`` to the new directory
 ``gimic``. The script needs numpy. In ``gimic.inp`` use ``xdensff="XDENS_FF"``
 instead of ``xdens``, without ``magnet`` and ``GIAO``; see :doc:`input`.
 
+``xdensff.json`` is a small text file that describes the other two: the
+field (in au and tesla), the gauge, the geometry, the basis set and number of
+basis functions, the checks the script made (electron count, spin,
+orthonormality of the spinors, SCF energy), any warnings, and the SHA-256
+sums of ``MOL`` and ``XDENS_FF``. GIMIC reads only the sums from it, to make
+sure that the two files belong together; the rest is a record for you. Keep
+it next to the files.
+
 * GIMIC divides the current by the field strength, so converge tightly. With
   ``$scfconv 9`` and ``$denconv 1d-9`` the currents of the test molecules were
   only good to 10\ :sup:`-4` au, with the values above to about
