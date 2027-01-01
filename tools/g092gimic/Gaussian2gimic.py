@@ -219,7 +219,10 @@ class Gaussian (object) :
                 densities.append(self.read_integrals(string=lines[iline+1:iline+1+nlines], size=size, symmetric=False))
         if len(densities) == 0:
             return None
-        return numpy.array(densities)
+        # Gaussian 16 (checked with C.02) prints P1 in the log file with the
+        # opposite sign to "Magnetic Field P1 (GIAO)" in the fchk file. Return
+        # the sign of the fchk file, which is the one the rest of the script uses.
+        return -numpy.array(densities)
 
 
     def read_integrals(self, string, size, symmetric=None):
