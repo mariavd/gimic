@@ -301,13 +301,24 @@ With Intel compilers and MKL use::
 Installation on a Mac
 ---------------------
 
-GIMIC is developed and tested on Linux. On a Mac it builds with the GNU
-compilers, not with Apple's ``clang`` alone, which has no Fortran compiler.
-With Homebrew (https://brew.sh)::
+GIMIC is developed on Linux, and it builds and passes its tests on a Mac with
+an Apple processor (tested on an M1 with macOS 26 and GCC 15). It needs the
+GNU compilers from Homebrew (https://brew.sh) for Fortran, C and C++::
 
   $ brew install gcc cmake
-  $ ./setup --fc=gfortran
+  $ ls $(brew --prefix)/bin/gcc-*          # shows the version, here gcc-15
+  $ ./setup --fc=gfortran --cc=gcc-15 --cxx=g++-15
+  $ cd build
+  $ make
+  $ make install
 
-and the Python packages in a virtual or conda environment as above. This
-route is not part of the automatic tests, so run ``make test`` after the
-build.
+Name the C and C++ compilers with their version number as shown. On a Mac
+the plain commands ``gcc`` and ``g++`` are Apple's ``clang``, with which
+CMake does not find OpenMP. ``setup`` then still succeeds, but GIMIC is built
+without OpenMP and runs on one core. Check that the output of ``setup``
+contains ``Found OpenMP: TRUE``, and not ``Could NOT find OpenMP``.
+
+The Python packages go into a virtual environment as described above. No
+BLAS library has to be installed: CMake finds Apple's Accelerate. Warnings
+about the macOS deployment version during the build are harmless. The GPU of
+a Mac is not used.
