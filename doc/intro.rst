@@ -74,8 +74,13 @@ What the program computes:
 
    -  g tensors (:doc:`gtensor`)
 
--  Experimental: relativistic two- and four-component current densities and
-   current densities in a finite magnetic field (:doc:`input`)
+-  Experimental: relativistic current densities from two-component (X2C)
+   and four-component calculations (keywords ``xdens2c`` and ``xdens4c``,
+   :doc:`input`)
+
+-  Experimental: current densities in a finite magnetic field, from a
+   calculation in that field with London orbitals (keyword ``xdensff``,
+   :doc:`input`; :ref:`turbomole-finite-field`)
 
 -  Parallel execution with OpenMP threads, and on a GPU (optional, see
    :doc:`installation`).
