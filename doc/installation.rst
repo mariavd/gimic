@@ -144,8 +144,8 @@ The density-matrix products are done by ``cublasDgemm``.
 OpenMP target offload is the second implementation. Here the compiler
 itself turns the marked Fortran loops into GPU code, so no CUDA toolkit is
 needed, and in principle it also works on GPUs that are not from NVIDIA. It
-is much slower than the CUDA code (see the timings below, where it is slower
-than the CPU); use it only where CUDA is not available. With the GNU
+is much slower than the CUDA code, and on the GH200 it was four to five
+times slower than the CPU alone; use it only where CUDA is not available. With the GNU
 compilers it needs GCC's offload back end for NVIDIA GPUs to be installed
 (the package ``gcc-<version>-offload-nvptx`` on Debian and Ubuntu). Then
 build GIMIC with::
@@ -200,19 +200,18 @@ GPU timings
 Wall times of whole runs for a molecule with 1380 basis functions on one
 node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU. Single runs.
 
-==================================  ===========  ============  =========  ===========
-Calculation                         Grid points  CPU,          GPU,       GPU, OpenMP
-                                                 72 threads    CUDA       offload
-==================================  ===========  ============  =========  ===========
-3D grid, spacing 0.5 bohr           224 000      1.9 s         1.1 s      7.9 s
-3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s         2.0 s      31.0 s
-Current profile (slice_thickness)   4.16 10^6    13.3 s        3.6 s      67.6 s
-==================================  ===========  ============  =========  ===========
+==================================  ===========  ============  =========
+Calculation                         Grid points  CPU,          GPU,
+                                                 72 threads    CUDA
+==================================  ===========  ============  =========
+3D grid, spacing 0.5 bohr           224 000      1.9 s         1.1 s
+3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s         2.0 s
+Current profile (slice_thickness)   4.16 10^6    13.3 s        3.6 s
+==================================  ===========  ============  =========
 
 The CPU column is the ordinary build, which runs in parallel with OpenMP
-threads; this is how GIMIC is normally used and it needs no GPU. The last
-column is something else, the OpenMP *target offload* build on the GPU. Only
-that build is slow, not OpenMP on the CPU.
+threads and needs no GPU. The OpenMP target offload build took 7.9 s, 31.0 s
+and 67.6 s for the same three calculations on the GPU.
 
 Small molecules such as benzene gain nothing from a GPU.
 
