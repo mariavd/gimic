@@ -400,11 +400,14 @@ Running CFOUR
 
 Do a normal NMR calculation and then run the ``xcpdens`` program to make the
 ``XDENS`` file. Then run the ``MOL2mol.sh`` script to produce the ``MOL``
-file. The source of ``xcpdens`` comes with CFOUR (directory ``cpdens``), but it
-is not part of CFOUR's default compilation: build it in that directory after
-CFOUR itself, and check that ``xcpdens`` is among the CFOUR programs. A copy
-of the source is in GIMIC as ``src/fgimic/xcpdens.F90``; it is not built in
-a default build of GIMIC either.
+file. ``xcpdens`` is not part of CFOUR's default compilation. CFOUR 1.0 and 2.0
+contain its source in the directory ``cpdens`` and build it only when CFOUR
+is configured with ``--enable-gimic``. In CFOUR 2.1 that directory is no
+longer there, and ``cpdens`` has to be added to the CFOUR source tree and to
+its list of program directories by hand. The source is in GIMIC as
+``src/fgimic/xcpdens.F90``; it needs the CFOUR libraries and is not built in
+a default build of GIMIC. Check that ``xcpdens`` is among the programs of
+your CFOUR installation.
   
 Running ACES2
 **************
