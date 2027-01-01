@@ -240,3 +240,13 @@ from a current density on a grid:
 * London orbitals: the orbital and the spin part add up to the total, the
   spin moment of a doublet is one Bohr magneton, and nothing changes with
   the gauge origin in the header of the file.
+* London orbitals against the energy (``pyscf.london``, Hartree–Fock, field
+  along (0.03, -0.02, 0.05), minus the derivative of the energy from a
+  four-point difference): the difference of the moment along the field
+  falls with the basis set, as does the integral of the current. Water at
+  0.06 au: moment -0.16524 au and difference 0.00191 au in def2-SVP (1.1 %),
+  0.00018 au in def2-TZVPP (0.1 %), 0.00006 au in uncontracted aug-cc-pVTZ
+  (0.03 %); the integral of the current is 0.0038, 0.0010 and 0.00005 au.
+  The difference is proportional to the field (0.02 to 0.06 au). In the
+  water cation it is 0.00071, 0.00007 and -0.00003 au at 0.06 au and lies in
+  the orbital part.
