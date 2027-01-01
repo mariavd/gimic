@@ -1,0 +1,242 @@
+Properties of a current in a finite magnetic field
+==================================================
+
+Experimental. For the density of a calculation in a finite magnetic field
+(``xdensff``, see ``doc/finite-field-density-format.md``) GIMIC has the
+current of that state itself, not its derivative with respect to the field.
+``Essential.prop=on`` integrates it over the molecular grid of
+``gimic-prepare --mode shielding`` to
+
+* the magnetic field of the current at the nuclei, and
+* the magnetic moment of the current.
+
+Repeated for a series of field strengths, they show how the shielding and
+the magnetizability along the field change with the field.
+
+What is computed
+----------------
+
+With the particle current :math:`\mathbf{j}` of GIMIC (minus the charge
+current), in atomic units:
+
+.. math::
+
+   \mathbf{B}_\mathrm{ind}(\mathbf{R}_K) = -\alpha^2 \int
+   \frac{(\mathbf{r} - \mathbf{R}_K) \times \mathbf{j}(\mathbf{r})}
+        {|\mathbf{r} - \mathbf{R}_K|^3}\, d^3r ,
+   \qquad
+   \mathbf{m} = -\frac{1}{2} \int \mathbf{r} \times \mathbf{j}(\mathbf{r})\, d^3r .
+
+The first is the law of Biot and Savart, the second the magnetic moment
+about the origin of the coordinates. Both are expectation values of the
+state in the field :math:`\mathbf{B}`; nothing is expanded in the field.
+They are vectors and need not be parallel to the field. GIMIC prints the
+vectors and their components along the field, divided by the field strength:
+
+.. math::
+
+   \sigma_\parallel(B) = -\frac{\mathbf{B}_\mathrm{ind}(\mathbf{R}_K) \cdot
+   \mathbf{B}}{B^2}, \qquad
+   \xi_\parallel(B) = \frac{\mathbf{m} \cdot \mathbf{B}}{B^2} .
+
+For a closed shell these become, as the field goes to zero, the shielding
+:math:`\hat{\mathbf{b}} \cdot \boldsymbol{\sigma}_K \cdot \hat{\mathbf{b}}`
+and the magnetizability :math:`\hat{\mathbf{b}} \cdot \boldsymbol{\xi} \cdot
+\hat{\mathbf{b}}` of linear response for the direction
+:math:`\hat{\mathbf{b}}` of the field. At a finite field they are secants,
+not derivatives: the field that the nucleus feels is exactly
+:math:`\mathbf{B} + \mathbf{B}_\mathrm{ind}`, so :math:`\sigma_\parallel(B)`
+is what a resonance frequency in that field measures, while the derivative
+:math:`-d B_\mathrm{ind}/dB` has three times the correction of order
+:math:`B^2`. For a closed shell away from level crossings both are even in
+the field,
+
+.. math::
+
+   \sigma_\parallel(B) = \sigma_\parallel(0) + c\, B^2 + \ldots
+
+and :math:`c` is the field dependence of the shielding that N. F. Ramsey,
+*Phys. Rev. A* **1**, 1320 (1970), pointed out (see also J. Vaara,
+P. Manninen and J. Lounila, *Chem. Phys. Lett.* (2003),
+doi:10.1016/S0009-2614(03)00502-5, for closed-shell atoms, and J. Boyd,
+G. I. Pagola, M. C. Caputo, M. B. Ferraro and P. Lazzeretti,
+*J. Chem. Theory Comput.* (2009), doi:10.1021/ct900034d). In the same way
+:math:`\xi_\parallel(B) = \xi_\parallel(0) + \eta B^2/6 + \ldots` with the
+hypermagnetizability :math:`\eta` of the energy expansion
+:math:`E = E_0 - \xi B^2/2 - \eta B^4/24`.
+
+Orbital and spin part
+---------------------
+
+When the file has the spin matrices, the orbital current and the spin
+current :math:`\frac{1}{2} \nabla \times \mathbf{s}` are integrated
+separately, and the sum is printed as the total.
+
+The field of the spin current at a nucleus is the hyperfine field of the
+spin density: the dipolar field plus the contact term
+:math:`-\frac{4\pi}{3}\alpha^2 \mathbf{s}(\mathbf{R}_K)`, which the integral
+contains (near the nucleus its integrand is the radial derivative of the
+spin density, which the grid integrates without difficulty). The moment of
+the spin current is :math:`-\frac{1}{2} \int \mathbf{s}\, d^3r`, one Bohr
+magneton for each unpaired electron with its spin against the field.
+
+The spin part is that of the state in the file, a single determinant at zero
+temperature. It is not proportional to the field, so for it "ppm" and
+"divided by \|B\|" are numbers that grow without limit as the field
+decreases: read its field in tesla and its moment in Bohr magnetons. The
+shielding of a paramagnetic molecule in an NMR experiment is a thermal
+average over the spin states; that is :doc:`hyperfine` with a
+linear-response density, not this.
+
+Input
+-----
+
+In the directory with ``MOL`` and ``XDENS_FF``::
+
+    $ gimic-prepare --mode shielding                  # asks for the nuclei
+    $ gimic-prepare --mode shielding --nuclei 1 2 --threads 8 --yes
+
+``gimic-prepare`` takes this route by itself when ``XDENS_FF`` is the only
+density file there, or with ``--finite-field``. The options ``--nuclei``,
+``--no-shielding``, ``--no-magnetizability``, ``--no-vtu``, ``--vtu-format``,
+``--angular``, ``--radial-precision``, ``--grid-from``, ``--suffix``,
+``--slurm`` and ``--rerun`` work as for a linear-response density. The field
+is that of the file. The input that it writes::
+
+    calc=cdens
+    basis="../MOL"
+    xdensff="../XDENS_FF"
+
+    Grid(file) {
+        file=gridfile.grd
+    }
+
+    Essential {
+        prop=on
+    }
+
+    Properties {
+        shielding=on          # the field at the nuclei
+        magnetizability=on    # the magnetic moment
+        nuclei=[1, 2]         # default: all
+    }
+
+``xdensff_current`` chooses the current of ``jvec.vtu`` only; the properties
+are always printed for the orbital part, the spin part and the total.
+``anapole``, ``rotational_g``, ``spin_rotation``, ``hyperfine`` and
+``gtensor`` are refused: they are derivatives with respect to the field or
+need the response to three field directions.
+
+Output
+------
+
+For every nucleus the vector :math:`\mathbf{B}_\mathrm{ind}/|B|` in ppm with
+its component along the field, the shielding along the field, and the
+induced field in tesla. Then the magnetic moment in atomic units
+(:math:`e\hbar/m_e`, two Bohr magnetons), in Bohr magnetons and in J/T, and
+its component along the field divided by \|B\| in atomic units and in
+J/T\ :sup:`2`. The same numbers with all digits are in
+``ff_properties.json``, and ``gimic-prepare`` writes its table to
+``shieldings.txt``.
+
+``sigma_<N>.vtu`` holds ``sigma_par``, the integrand of
+:math:`\sigma_\parallel` at nucleus *N* in ppm per bohr\ :sup:`3`, and
+``intchi.vtu`` holds ``intchi_par``, the integrand of
+:math:`\xi_\parallel`; with spin matrices also their orbital and spin parts
+(``_orbital``, ``_spin``).
+
+The last lines give the integral of the current itself, divided by \|B\|.
+It vanishes for a current without sources that stays inside the molecule.
+The current of a finite basis set is not quite free of sources, also with
+London orbitals, and the moment then depends on the origin: about the point
+:math:`\mathbf{a}` it is larger by :math:`\frac{1}{2} \mathbf{a} \times \int
+\mathbf{j}\, d^3r`. For water in def2-SVP (London orbitals, 0.06 au) the
+integral is 0.06 au, so that :math:`\xi_\parallel = -2.75` au changes by up
+to 0.03 au for each bohr that the origin moves. The field at the nuclei has
+no such freedom. Treat the size of this integral as a measure of the basis
+set error of the moment; molecules with a centre of inversion have none.
+
+A series of field strengths
+---------------------------
+
+One ``XDENS_FF`` file is one field. For a series, make one directory per
+field strength, all with the field along the same direction, and collect
+the results::
+
+    $ for b in 0.01 0.02 0.05 0.10; do
+          xdensff.py molecule.xyz B$b --basis aug-cc-pvtz --field 0 0 $b
+          (cd B$b && gimic-prepare --mode shielding --yes --no-vtu)
+      done
+    $ finite-field-table.py B0.01 B0.02 B0.05 B0.10 --csv series.csv
+
+``finite-field-table.py`` prints the shieldings along the field and the
+moment divided by the field against the field strength and, with three or
+more fields, fits :math:`a + c B^2` to each (``--fit 4`` adds a term
+:math:`d B^4`): :math:`a` is the value at zero field, which a
+linear-response calculation gives directly, and :math:`c` the first
+correction. For neon (Hartree–Fock, aug-cc-pVTZ; the nucleus is the gauge
+origin, which is the same as London orbitals for an atom):
+
+.. code-block:: text
+
+          B / a.u.      B / T   sigma Ne1 / ppm   m/B / a.u.
+              0.01     2350.5         552.07367   -1.5674485
+              0.02     4701.0         552.07555   -1.5673499
+              0.05    11752.6         552.08868   -1.5666621
+              0.10    23505.2         552.13530   -1.5642356
+              0.20    47010.4         552.31791   -1.5549624
+
+    a + c B^2 + d B^4:   sigma  552.07305 + 6.261 B^2 - 3.47 B^4
+                         m/B     -1.56748 + 0.328 B^2 - 0.39 B^4
+
+The coefficient 0.328 corresponds to :math:`\eta = 1.97` au, which is also
+what the energies of the five calculations give. The fit means something
+only while the state stays the same: at a level crossing or a change of the
+spin state the curves break. The small fields need a tightly converged
+calculation, because the current is divided by the field
+(``doc/finite-field-density-format.md``). With the laboratory fields of NMR
+(below :math:`10^{-4}` au) the correction is far below the precision of any
+calculation: the series is for strong fields.
+
+Limits
+------
+
+* The field at the nucleus and the moment are those of the electrons of the
+  state in the file, non-relativistic, with a point nucleus.
+* London orbitals are needed for results that do not depend on a gauge
+  origin. A file for a common gauge origin is refused unless
+  ``Advanced.allow_common_origin=on`` (``gimic-prepare
+  --allow-common-origin``), which is for tests.
+* With London orbitals the moment from the current is the expectation value
+  of the moment operator. It is not exactly minus the derivative of the
+  energy with respect to the field, because the basis functions depend on
+  the field; the two agree in a complete basis set.
+* No atomic contributions and no positive and negative parts are printed,
+  and the offload to a GPU is not used.
+* With spin matrices the current is evaluated twice on the grid.
+
+Validation
+----------
+
+``test/finite-field-properties`` and
+``tools/pyscf2gimic/check_ff_properties.py``, with numbers that do not come
+from a current density on a grid:
+
+* Weak field: for water at 0.001 au, :math:`-\mathbf{B}_\mathrm{ind}/|B|`
+  agrees with the shielding tensors of coupled linear response contracted
+  with the field direction to :math:`1.5 \cdot 10^{-4}` ppm, and the
+  difference grows with the square of the field (ratio 4.1 between 0.010
+  and 0.005 au).
+* For a common gauge origin the basis set does not depend on the field or on
+  a nuclear moment, so the Hellmann–Feynman theorem holds. Water and the
+  water cation in a field of 0.06 au at an angle to all axes (6-31G*, gauge
+  origin off the atoms): the moment about the gauge origin equals minus the
+  derivative of the self-consistent energy with respect to the field to
+  :math:`10^{-8}` au, with and without spin; the orbital and the spin part
+  of the field at the nuclei equal the expectation values from the analytic
+  integrals of PySCF to :math:`10^{-8}` (relative) at oxygen and
+  :math:`10^{-5}` at hydrogen, where the grid of GIMIC limits the precision.
+  The spin part at oxygen in the cation is a field of 17 T.
+* London orbitals: the orbital and the spin part add up to the total, the
+  spin moment of a doublet is one Bohr magneton, and nothing changes with
+  the gauge origin in the header of the file.

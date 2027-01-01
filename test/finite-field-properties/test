@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""
+Properties of a current in a finite magnetic field (xdensff with
+Essential.prop=on, gimic-prepare --mode shielding with an XDENS_FF file): the
+magnetic field of the current at the nuclei and its magnetic moment. The
+densities are those of test/finite-field.
+
+  * Weak field (0.001 au): -B_ind/|B| against the shielding tensors of
+    coupled linear response (XDENS_2C) contracted with the direction of the
+    field, on the same grid; the difference at 0.010 and 0.005 au falls with
+    the square of the field.
+  * Water cation in a strong field, with spin: the orbital and the spin part
+    of the field at the nuclei against the expectation values from analytic
+    integrals, the moment against minus the derivative of the energy with
+    respect to the field and the spin moment against -1/2 <sigma>
+    (reference.json, written by reference.py with PySCF).
+  * The same numbers whatever part of the current xdensff_current asks for.
+  * London orbitals: orbital + spin = total, a spin moment of one Bohr
+    magneton for the doublet, nothing changes with the gauge origin of the
+    header, and the .vtu files with their arrays.
+  * --nuclei and --no-magnetizability; the properties that need a tensor
+    stop the run.
+
+Needs numgrid (and scipy for the .vtu part); without them the test is skipped.
+
+Usage: test --binary-dir=DIR --work-dir=DIR [--verbose]
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CASES = os.path.join(HERE, '..', 'finite-field')
+# 86 to 302 angular points, the default of gimic-prepare: the integrals are
+# good to 1e-5 of their value at the hydrogen atoms and better at oxygen
+TOL_REL = 5e-5
+# -B_ind/|B| at 0.001 au against linear response, ppm: terms of order B^2
+TOL_WEAK = 1e-3
+RATIO_LOW, RATIO_HIGH = 3.2, 4.8
+
+
+def fail(msg):
+    print('FAILED: ' + msg)
+    sys.exit(1)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary-dir', required=True)
+    ap.add_argument('--work-dir', required=True)
+    ap.add_argument('--verbose', action='store_true')
+    a = ap.parse_args()
+    try:
+        import numgrid  # noqa: F401
+    except ImportError as e:
+        print('SKIPPED (%s): pip install numgrid' % e)
+        sys.exit(77)
+    try:
+        import scipy.spatial  # noqa: F401
+        have_scipy = True
+    except ImportError:
+        have_scipy = False
+    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    env['PATH'] = a.binary_dir + os.pathsep + env['PATH']
+    if os.path.isdir(a.work_dir):
+        shutil.rmtree(a.work_dir)
+    os.makedirs(a.work_dir)
+
+    def case(name, src=None):
+        d = os.path.join(a.work_dir, name)
+        shutil.copytree(os.path.join(CASES, src or name), d)
+        return d
+
+    def prepare(d, *options, ok=True):
+        cmd = [sys.executable, os.path.join(a.binary_dir, 'gimic-prepare'), '--mode', 'shielding', '--yes',
+               '--threads', '2', '--overwrite'] + list(options)
+        r = subprocess.run(cmd, cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        if a.verbose or (r.returncode != 0) == ok:
+            print(r.stdout)
+        if (r.returncode != 0) == ok:
+            fail('gimic-prepare %s in %s: exit code %d' % (' '.join(options), d, r.returncode))
+        return r.stdout
+
+    def gimic(d):
+        with open(os.path.join(d, 'gimic.out'), 'w') as out:
+            rc = subprocess.call([os.path.join(a.binary_dir, 'gimic'), 'gimic.inp'], cwd=d, env=env, stdout=out,
+                                 stderr=subprocess.STDOUT)
+        with open(os.path.join(d, 'gimic.out')) as f:
+            return rc, f.read()
+
+    def result(d, sub='shielding'):
+        with open(os.path.join(d, sub, 'ff_properties.json')) as f:
+            return json.load(f)
+
+    def vec(x, y, scale=1.0):
+        return max(abs(p - q) for p, q in zip(x, y)) / scale
+
+    def norm(x):
+        return sum(p * p for p in x) ** 0.5
+
+    def cross(p, q):
+        return [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
+
+    # ---- weak field against linear response, on the grid of the linear run
+    lin = case('weak-linear')
+    prepare(lin, '--no-vtu', '--allow-common-origin')
+    with open(os.path.join(lin, 'shielding', 'gimic.out')) as f:
+        text = f.read()
+    tensors = [[[float(x) for x in line.split()[1:4]] for line in m.group(1).splitlines()]
+               for m in re.finditer(r'Bx +By +Bz *\n((?: [xyz] .*\n){3})', text)]
+    if len(tensors) != 3:
+        fail('the linear-response run printed %d shielding tensors' % len(tensors))
+    grid = os.path.join(lin, 'shielding')
+    diff = {}
+    for name in ('weak', 'weak-005', 'weak-010'):
+        d = case(name)
+        out = prepare(d, '--no-vtu', '--allow-common-origin', '--grid-from', grid)
+        if 'Finite-field density XDENS_FF' not in out or 'Shielding along the field' not in out:
+            fail('%s: gimic-prepare did not take the finite-field route or printed no table' % name)
+        res = result(d)
+        b = res['field_strength']
+        unit = [x / b for x in res['field']]
+        diff[name] = 0.0
+        for n, t in zip(res['nuclei'], tensors):
+            linear = [sum(t[i][j] * unit[j] for j in range(3)) for i in range(3)]
+            here = [-1e6 * x / b for x in n['induced_field_total']]
+            diff[name] = max(diff[name], vec(here, linear))
+            along = -1e6 * sum(x * u for x, u in zip(n['induced_field_total'], unit)) / b
+            if abs(along - n['shielding_along_field_ppm_total']) > 1e-9:
+                fail('%s: shielding_along_field_ppm_total is not -B_ind.B/B^2' % name)
+            if norm(n['induced_field_spin']) / b > 1e-12:
+                fail('%s: a closed shell with a spin part of the field at a nucleus' % name)
+        if abs(res['moment_along_field_spin']) > 1e-12:
+            fail('%s: a closed shell with a spin moment' % name)
+    print('-B_ind/|B| against linear response (ppm): %.1e at 0.001 au, %.1e at 0.005 au, %.1e at 0.010 au'
+          % (diff['weak'], diff['weak-005'], diff['weak-010']))
+    if diff['weak'] > TOL_WEAK:
+        fail('weak field: -B_ind/|B| differs from linear response by %.1e ppm' % diff['weak'])
+    ratio = diff['weak-010'] / diff['weak-005']
+    if not RATIO_LOW < ratio < RATIO_HIGH:
+        fail('the difference from linear response does not fall with B^2: ratio %.2f' % ratio)
+
+    # ---- strong field with spin against the analytic expectation values
+    with open(os.path.join(HERE, 'reference.json')) as f:
+        ref = json.load(f)
+    d = case('h2o-cation')
+    prepare(d, '--no-vtu', '--allow-common-origin', '--grid-from', grid)
+    res = result(d)
+    worst = 0.0
+    for n, r in zip(res['nuclei'], ref['nuclei']):
+        for part in ('orbital', 'spin'):
+            key = 'induced_field_' + part
+            worst = max(worst, vec(n[key], r[key], norm(r[key])))
+        if vec([x + y for x, y in zip(n['induced_field_orbital'], n['induced_field_spin'])],
+               n['induced_field_total']) > 1e-15:
+            fail('h2o-cation: orbital + spin is not the total field')
+    moment = [m + x for m, x in zip(res['moment_total'], cross([0.5 * g for g in ref['gauge_origin']],
+                                                                res['current_integral_total']))]
+    e_moment = vec(moment, ref['moment_about_gauge_origin'], norm(ref['moment_about_gauge_origin']))
+    e_spin = vec(res['moment_spin'], ref['moment_spin'], norm(ref['moment_spin']))
+    print('h2o-cation: field at the nuclei %.1e, moment %.1e, spin moment %.1e (relative)' % (worst, e_moment, e_spin))
+    if max(worst, e_moment, e_spin) > TOL_REL:
+        fail('h2o-cation: the properties differ from reference.json')
+
+    # ---- the part of the current that the input asks for changes nothing
+    with open(os.path.join(d, 'shielding', 'gimic.inp')) as f:
+        inp = f.read()
+    for part in ('orbital', 'spin'):
+        sub = 'shielding_' + part
+        shutil.copytree(os.path.join(d, 'shielding'), os.path.join(d, sub))
+        os.remove(os.path.join(d, sub, 'ff_properties.json'))
+        with open(os.path.join(d, sub, 'gimic.inp'), 'w') as f:
+            f.write(inp.replace('debug=1', 'debug=1\nxdensff_current=%s' % part, 1))
+        rc, text = gimic(os.path.join(d, sub))
+        if rc != 0:
+            fail('xdensff_current=%s with prop=on: exit code %d' % (part, rc))
+        other = result(d, sub)
+        for n, m in zip(res['nuclei'], other['nuclei']):
+            for key in ('induced_field_orbital', 'induced_field_spin', 'induced_field_total'):
+                if vec(n[key], m[key], norm(n[key])) > 1e-10:
+                    fail('xdensff_current=%s changes %s' % (part, key))
+        for key in ('moment_orbital', 'moment_spin', 'moment_total'):
+            if vec(res[key], other[key], norm(res[key])) > 1e-10:
+                fail('xdensff_current=%s changes %s' % (part, key))
+
+    # ---- what needs the tensor is refused
+    for keyword, message in (('anapole=on', 'Properties.anapole'), ('hyperfine=on', 'Properties.hyperfine'),
+                             ('rotational_g=on', 'Properties.rotational_g'), ('gtensor=on', 'Properties.gtensor')):
+        sub = 'refused'
+        if os.path.isdir(os.path.join(d, sub)):
+            shutil.rmtree(os.path.join(d, sub))
+        shutil.copytree(os.path.join(d, 'shielding'), os.path.join(d, sub))
+        with open(os.path.join(d, sub, 'gimic.inp'), 'w') as f:
+            f.write(inp.replace('Properties {', 'Properties {\n    ' + keyword, 1))
+        rc, text = gimic(os.path.join(d, sub))
+        if rc == 0 or 'xdensff cannot be used with ' + message not in text:
+            fail('%s with xdensff: exit code %d, no message naming it' % (keyword, rc))
+
+    # ---- a choice of nuclei, no moment; a common origin needs the option
+    out = prepare(d, '--no-vtu', '--grid-from', grid, ok=False)
+    if 'common gauge origin' not in out:
+        fail('gimic-prepare ran a common-origin XDENS_FF without --allow-common-origin')
+    prepare(d, '--no-vtu', '--allow-common-origin', '--grid-from', grid, '--nuclei', '2', '--no-magnetizability',
+            '--suffix', 'h')
+    one = result(d, 'shielding_h')
+    if [n['atom'] for n in one['nuclei']] != [2] or 'moment_total' in one:
+        fail('--nuclei 2 --no-magnetizability: other properties in ff_properties.json')
+    if vec(one['nuclei'][0]['induced_field_total'], res['nuclei'][1]['induced_field_total']) > 1e-15:
+        fail('--nuclei 2: another field at atom 2 than in the full run')
+
+    # ---- London orbitals
+    d = case('london-uhf')
+    out = prepare(d, *([] if have_scipy else ['--no-vtu']))
+    res = result(d)
+    b = res['field_strength']
+    if not res['london'] or not res['spin_matrices']:
+        fail('london-uhf: not recognised as a London file with spin matrices')
+    for n in res['nuclei']:
+        if vec([x + y for x, y in zip(n['induced_field_orbital'], n['induced_field_spin'])],
+               n['induced_field_total'], norm(n['induced_field_total'])) > 1e-12:
+            fail('london-uhf: orbital + spin is not the total field')
+    # a doublet with its spin against the field: one Bohr magneton along it
+    if abs(2 * res['moment_along_field_spin'] - 1.0) > 1e-5:
+        fail('london-uhf: spin moment %.8f Bohr magnetons along the field, expected 1'
+             % (2 * res['moment_along_field_spin']))
+    if have_scipy:
+        made = sorted(n for n in os.listdir(os.path.join(d, 'shielding')) if n.endswith('.vtu'))
+        if made != ['intchi.vtu', 'jvec.vtu', 'sigma_1.vtu', 'sigma_2.vtu', 'sigma_3.vtu']:
+            fail('london-uhf: .vtu files %s' % made)
+        for name, arrays in (('sigma_1.vtu', ('sigma_par', 'sigma_par_orbital', 'sigma_par_spin')),
+                             ('intchi.vtu', ('intchi_par', 'intchi_par_orbital', 'intchi_par_spin'))):
+            with open(os.path.join(d, 'shielding', name), 'rb') as f:
+                head = f.read(4000).decode(errors='replace')
+            if re.findall(r'<DataArray Name="(\w+)"', head)[:3] != list(arrays):
+                fail('%s: arrays %s' % (name, re.findall(r'<DataArray Name="(\w+)"', head)))
+    moved = case('london-moved', 'london-uhf')
+    os.remove(os.path.join(moved, 'xdensff.json'))      # its checksum is that of the unchanged file
+    with open(os.path.join(moved, 'XDENS_FF')) as f:
+        lines = f.readlines()
+    lines[3] = '3.3 0.3 3.8\n'
+    with open(os.path.join(moved, 'XDENS_FF'), 'w') as f:
+        f.writelines(lines)
+    prepare(moved, '--no-vtu', '--grid-from', os.path.join(d, 'shielding'))
+    other = result(moved)
+    for n, m in zip(res['nuclei'], other['nuclei']):
+        if vec(n['induced_field_total'], m['induced_field_total'], norm(n['induced_field_total'])) > 1e-10:
+            fail('London orbitals: the field at a nucleus changes with the gauge origin of the header')
+    if vec(res['moment_total'], other['moment_total'], norm(res['moment_total'])) > 1e-10:
+        fail('London orbitals: the moment changes with the gauge origin of the header')
+    print('finite-field properties: passed')
+
+
+if __name__ == '__main__':
+    main()

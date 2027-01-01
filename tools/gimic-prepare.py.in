@@ -66,6 +66,9 @@ densities (without the inertia tensor and the nuclear factors) instead.
 --lorentz adds the isotropically averaged Lorentz force density
 (lorentz.txt, lorentz.vtu) and --tensor-trace a third of the trace of the
 current density tensor (jtrace.txt, jtrace.vtu).
+With XDENS_FF and no other density file, or with --finite-field, the mode
+computes instead the magnetic field of a finite-field current at the nuclei
+and its magnetic moment (experimental, doc/finite-field-properties.rst).
 
     gimic-prepare --mode shielding --nuclei 1 7 --threads 8 --yes
 
@@ -2322,6 +2325,284 @@ def main_lorentz(args, ask, atoms, rec):
     print('The set of critical points depends on the basis set; check it with a smaller --spacing.')
     print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
 
+# ------------------------------------------- properties of a finite-field current
+
+INPUT_SHIELDING_FF = """# GIMIC input written by gimic-prepare {version} on {date}
+# the magnetic field of the current at the nuclei and its magnetic moment,
+# for the density of a calculation in a finite magnetic field (XDENS_FF), by
+# integration over a molecular grid (numgrid); the integrands as .vtu files
+
+calc=cdens
+title="properties of a finite-field current"
+basis="../MOL"
+xdensff="../XDENS_FF"   # experimental; the field is that of the file
+debug=1
+
+# the grid of gimic-prepare: gridfile.grd with its weights (grid_w.grd), the
+# number of points of each atom (nelpts.info) and the nuclei (coord.au)
+Grid(file) {{
+    file=gridfile.grd
+}}
+
+Advanced {{{common}
+    lip_order=5
+    screening=on
+    screening_thrs=1.d-8
+    vtu_format={vtu_format}
+}}
+
+Essential {{
+    prop=on
+    acid=off
+    jmod=off
+}}
+
+Properties {{
+    shielding={shielding}
+    magnetizability={magnetizability}{nuclei}
+}}
+"""
+
+
+def read_xdensff_header(fname='XDENS_FF'):
+    """London orbitals or not, the gauge origin, the field (a.u.) and the
+    number of matrices of an XDENS_FF file"""
+    try:
+        with open(fname) as f:
+            head = [f.readline().split() for _ in range(6)]
+        if head[0][0] != 'GIMIC-XDENSFF':
+            raise ValueError
+        return (int(head[2][0]) == 1, [float(x) for x in head[3][:3]], [float(x) for x in head[4][:3]],
+                int(head[5][0]))
+    except (OSError, ValueError, IndexError):
+        sys.exit('%s is not an XDENS_FF file (doc/finite-field-density-format.md)' % fname)
+
+
+def finite_field_wanted(args, rec):
+    """--finite-field, or XDENS_FF without any of the other density files"""
+    if getattr(args, 'finite_field', False) or bool(rec and rec.get('finite_field')):
+        return True
+    return (os.path.isfile('XDENS_FF') and args.nucleus is None and not args.four_component
+            and not getattr(args, 'two_component', False)
+            and not any(os.path.exists(n) for n in ('XDENS', 'XDENS4C', 'XDENS_2C')))
+
+
+def main_shielding_ff(args, ask, rec):
+    """--mode shielding for the density of a calculation in a finite
+    magnetic field: the field of its current at the nuclei (Biot-Savart) and
+    its magnetic moment, on a numgrid grid"""
+    def setting(name, given, default):
+        return given if given is not None else (rec[name] if rec and rec.get(name) is not None else default)
+
+    for name in ('MOL', 'XDENS_FF'):
+        if not os.path.exists(name):
+            sys.exit('%s not found: run gimic-prepare in the directory with MOL and XDENS_FF' % name)
+    for opt, given in (('--openshell', args.openshell), ('--hyperfine', args.hyperfine), ('--gtensor', args.gtensor),
+                       ('--nucleus', args.nucleus is not None), ('--anapole', args.anapole or args.anapole_origin),
+                       ('--rotational-g', args.rotational_g), ('--spin-rotation', args.spin_rotation),
+                       ('--lorentz', args.lorentz), ('--tensor-trace', args.tensor_trace),
+                       ('--temperature', args.temperature is not None), ('--field', args.field),
+                       ('--four-component', args.four_component),
+                       ('--two-component', getattr(args, 'two_component', False))):
+        if given:
+            sys.exit('%s does not go with a finite-field density (XDENS_FF): there is one field, that of the file, '
+                     'and the spin is in its matrices' % opt)
+    london, gauge, field, nmat = read_xdensff_header()
+    strength = math.sqrt(sum(x * x for x in field))
+    if not strength > 0:
+        sys.exit('XDENS_FF: the field is zero')
+    batoms = read_mol_basis()
+    natoms = len(batoms)
+    atoms = [(a['element'],) + a['xyz'] for a in batoms]
+    print('%d atoms from MOL (coordinates in bohr)' % natoms)
+    print('Finite-field density XDENS_FF (experimental): field (%g, %g, %g) a.u., |B| = %g a.u. = %g T, %s, %s'
+          % (field[0], field[1], field[2], strength, strength * 2.35051757077e5,
+             'London orbitals' if london else 'common gauge origin (%g, %g, %g) bohr' % tuple(gauge),
+             'with spin matrices' if nmat == 4 else 'no spin matrices'))
+    print('  The field of the current at the nuclei and its magnetic moment are computed for this field: divided by\n'
+          '  |B| they are the shielding and the magnetizability along the field only in the limit of a weak field.')
+    p = {'mode': 'shielding', 'finite_field': True, 'field_au': field, 'london': london, 'spin_matrices': nmat == 4}
+    if not london:
+        if not args.allow_common_origin:
+            sys.exit('XDENS_FF is for a common gauge origin. Its current depends on the origin and is not divergence\n'
+                     'free, so the integrals can be completely wrong: GIMIC refuses it. Compute the density with London\n'
+                     'orbitals. For tests of the code, --allow-common-origin runs it all the same.')
+    p['shielding'] = False if args.no_shielding else setting('shielding', None, True)
+    p['magnetizability'] = False if args.no_magnetizability else setting('magnetizability', None, True)
+    if not p['shielding'] and not p['magnetizability']:
+        sys.exit('--no-shielding together with --no-magnetizability leaves nothing to compute')
+
+    def nuclei(text):
+        w = text.replace(',', ' ').split()
+        if len(w) == 1 and w[0].lower() == 'all':
+            return None
+        idx = [int(x) for x in w]
+        if not idx:
+            raise ValueError('atom numbers, or "all"')
+        for i in idx:
+            if not 1 <= i <= natoms:
+                raise ValueError('atom numbers between 1 and %d' % natoms)
+        return sorted(set(idx))
+    p['nuclei'] = None
+    if p['shielding']:
+        try:
+            if args.nuclei:
+                p['nuclei'] = nuclei(' '.join(args.nuclei))
+            elif rec and 'nuclei' in rec:
+                p['nuclei'] = rec['nuclei'] and nuclei(' '.join(str(i) for i in rec['nuclei']))
+            else:
+                print('Atoms: ' + '  '.join('%d %s' % (i, a['element']) for i, a in enumerate(batoms, 1)))
+                p['nuclei'] = ask.ask('Nuclei at which the field of the current is computed (atom numbers, or all)',
+                                      'all', nuclei)
+        except ValueError as e:
+            sys.exit('--nuclei: %s' % e)
+    chosen = (p['nuclei'] or list(range(1, natoms + 1))) if p['shielding'] else []
+
+    if args.no_vtu:
+        p['vtu'] = False
+    elif rec and 'vtu' in rec:
+        p['vtu'] = rec['vtu']
+    else:
+        p['vtu'] = ask.ask('Write the .vtu files for ParaView (the integrands as contours or slices)?', 'y',
+                           str).lower() == 'y'
+    p['vtu_format'] = setting('vtu_format', args.vtu_format, 'binary')
+
+    grid_from = args.grid_from and os.path.abspath(args.grid_from)
+    if grid_from and not os.path.isdir(grid_from):
+        sys.exit('--grid-from: %s is not a directory' % args.grid_from)
+    if not grid_from and rec and rec.get('grid_from') and args.angular is None and args.radial_precision is None \
+            and os.path.isdir(rec['grid_from']):
+        grid_from = rec['grid_from']
+    if grid_from and (args.angular is not None or args.radial_precision is not None):
+        sys.exit('--grid-from takes the grid as it is: --angular and --radial-precision do not go with it')
+    p['grid_from'] = grid_from or None
+    if grid_from:
+        made = {}
+        try:
+            with open(os.path.join(grid_from, 'settings.json')) as f:
+                made = json.load(f)
+        except (OSError, ValueError):
+            pass
+        p['angular'], p['radial_precision'] = made.get('angular'), made.get('radial_precision')
+    else:
+        p['angular'] = setting('angular', args.angular, [86, 302])
+        p['radial_precision'] = setting('radial_precision', args.radial_precision, 1.0e-12)
+        if p['angular'][0] > p['angular'][1] or p['angular'][0] < 1:
+            sys.exit('--angular: the fewest and the most angular points per shell, MIN not above MAX')
+        if p['radial_precision'] <= 0:
+            sys.exit('--radial-precision must be positive')
+
+    dirname = 'shielding' + (('_' + args.suffix) if args.suffix else '')
+    if grid_from and os.path.abspath(dirname) == grid_from:
+        sys.exit('--grid-from: %s is the directory of this run; give it another name with --suffix' % dirname)
+    if os.path.isdir(dirname):
+        if not args.overwrite and ask.ask('%s exists; overwrite?' % dirname, 'n', str).lower() != 'y':
+            sys.exit('stopped')
+        shutil.rmtree(dirname)
+    os.makedirs(dirname)
+
+    mesh = None
+    if grid_from:
+        counts, copied = copy_grid(grid_from, dirname, batoms, p['vtu'])
+        print('Grid taken from %s%s' % (grid_from, ' with its mesh' if copied else ''))
+        if copied:
+            mesh = read_mesh(dirname, [a['xyz'] for a in batoms])
+    else:
+        t0 = time.time()
+        counts = build_numgrid(batoms, dirname, p['angular'], p['radial_precision'])
+        print('Grid (numgrid, %d to %d angular points per shell, radial precision %g) in %.0f s:'
+              % (p['angular'][0], p['angular'][1], p['radial_precision'], time.time() - t0))
+    for i, (a, c) in enumerate(zip(batoms, counts), 1):
+        print('  atom %3d %-2s %8d points' % (i, a['element'], c))
+    npts = sum(counts)
+    print('  %d points in total' % npts)
+    p['grid_points'] = npts
+    p['points_per_atom'] = counts
+    if p['vtu'] and not os.path.isfile(os.path.join(dirname, 'grid.1.ele')):
+        mesh = triangulate(dirname, [a['xyz'] for a in batoms])
+    if mesh:
+        p['mesh_tetrahedra'], p['mesh_points_left_out'], p['mesh_left_out_max_distance'] = mesh
+
+    text = INPUT_SHIELDING_FF.format(
+        version=VERSION, date=time.strftime('%Y-%m-%d %H:%M'), vtu_format=p['vtu_format'],
+        common='' if london else '\n    allow_common_origin=on',
+        shielding='on' if p['shielding'] else 'off', magnetizability='on' if p['magnetizability'] else 'off',
+        nuclei=('\n    nuclei=[%s]' % ', '.join(str(i) for i in p['nuclei'])) if p['nuclei'] else '')
+    with open(os.path.join(dirname, 'gimic.inp'), 'w') as f:
+        f.write(text)
+    write_cml(atoms, os.path.join(dirname, 'mol-bohr.cml'))
+
+    p['threads'] = args.threads or (rec and rec.get('threads')) or os.cpu_count() or 4
+    rc, info, full = gimic_dryrun(dirname, p['threads'])
+    if rc != 0:
+        print(full)
+        sys.exit('the dry run failed')
+    print('\nDry run of %s/gimic.inp:' % dirname)
+    for l in info:
+        print('  ' + l)
+    if nmat == 4:
+        print('  With spin matrices the current is computed twice (orbital part and total).')
+    if not p['vtu']:
+        print('  No mesh (--no-vtu): GIMIC writes no .vtu files')
+
+    p['dirname'] = dirname
+    p['gimic_prepare_version'] = VERSION
+    p['date'] = time.strftime('%Y-%m-%d %H:%M')
+    with open(os.path.join(dirname, 'settings.json'), 'w') as f:
+        json.dump(p, f, indent=2)
+    if args.dry_run:
+        print('Grid, input and settings.json written; not running (--dry-run)')
+        return
+    if not run_gimic(args, ask, p, dirname,
+                     result='sed -n "/Properties of the current in the finite field/,\\$p" gimic.out; '
+                            'ls -l *.vtu 2>/dev/null'):
+        return
+    try:
+        with open(os.path.join(dirname, 'ff_properties.json')) as f:
+            res = json.load(f)
+    except (OSError, ValueError):
+        with open(os.path.join(dirname, 'gimic.out')) as f:
+            sys.stdout.write(''.join(f.readlines()[-15:]))
+        sys.exit('GIMIC did not write the properties: see %s/gimic.out' % dirname)
+    table = finite_field_table(res)
+    print('\n' + '\n'.join(table))
+    with open(os.path.join(dirname, 'shieldings.txt'), 'w') as f:
+        f.write('\n'.join(table) + '\n')
+    print('\nTable written to %s/shieldings.txt, the numbers with all digits to %s/ff_properties.json'
+          % (dirname, dirname))
+    made = sorted(n for n in os.listdir(dirname) if n.endswith('.vtu'))
+    for n in made:
+        print('written %s/%s (%s)' % (dirname, n, size_string(os.path.getsize(os.path.join(dirname, n)))))
+    if made:
+        print('In ParaView open %s/sigma_<N>.vtu and %s/mol-bohr.cml; both are in bohr. sigma_par is the integrand of'
+              % (dirname, dirname))
+        print('the shielding along the field (ppm per bohr^3), intchi_par in intchi.vtu that of the moment along the')
+        print('field per unit field (a.u.)%s.' % ('; _orbital and _spin are their two parts' if nmat == 4 else ''))
+    print('Settings recorded in %s/settings.json (rerun with --rerun)' % dirname)
+
+
+def finite_field_table(res):
+    """the numbers of ff_properties.json as a table"""
+    b = res['field_strength']
+    unit = [x / b for x in res['field']]
+    parts = ('orbital', 'spin', 'total') if res['spin_matrices'] else ('total',)
+    out = ['Field %.6g a.u. = %.6g T along (%.6f, %.6f, %.6f)' % ((b, res['field_strength_tesla']) + tuple(unit))]
+    if res['nuclei']:
+        out += ['', 'Shielding along the field, -B_ind.B/B^2 (ppm), and the induced field at the nucleus (T)',
+                ' atom    ' + ''.join('%14s' % q for q in parts) + '      B_ind x       B_ind y       B_ind z']
+        for n in res['nuclei']:
+            out.append(' %4d %-2s ' % (n['atom'], n['element'])
+                       + ''.join('%14.4f' % n['shielding_along_field_ppm_' + q] for q in parts)
+                       + ''.join('%14.5e' % (x * 2.35051757077e5) for x in n['induced_field_total']))
+    if 'moment_total' in res:
+        out += ['', 'Magnetic moment along the field (Bohr magnetons) and divided by |B| (a.u.)',
+                '         ' + ''.join('%14s' % q for q in parts)]
+        out.append(' moment  ' + ''.join('%14.8f' % (2 * res['moment_along_field_' + q]) for q in parts))
+        out.append(' / |B|   ' + ''.join('%14.6f' % (res['moment_along_field_' + q] / b) for q in parts))
+        out.append('  divided by |B| it is the magnetizability for this direction when the field is weak (closed shells)')
+    return out
+
+
 # -------------------------------------------------------------- shielding densities
 
 INPUT_SHIELDING = """# GIMIC input written by gimic-prepare {version} on {date}
@@ -2723,6 +3004,8 @@ def main_shielding(args, ask, rec):
     def setting(name, given, default):
         return given if given is not None else (rec[name] if rec and rec.get(name) is not None else default)
 
+    if finite_field_wanted(args, rec):
+        return main_shielding_ff(args, ask, rec)
     nuc_wanted = args.nucleus is not None or bool(rec and rec.get('nucleus'))
     four_c = four_c_setting(args, rec)
     dens = ('XDENS_2C' if TWO_C else 'XDENS4C') if four_c else 'XDENS'
@@ -3252,6 +3535,10 @@ def parse_args():
                     help='experimental: two-component (spin-orbit) densities from XDENS_2C (tools/pyscf2gimic/xdens2c.py) '
                          'instead of XDENS, for the Pauli current; the default when XDENS_2C is there and XDENS and '
                          'XDENS4C are not')
+    ap.add_argument('--finite-field', action='store_true',
+                    help='shielding, experimental: the density of a calculation in a finite magnetic field from XDENS_FF '
+                         '(tools/pyscf2gimic/xdensff.py, turbo2xdensff.py): the field of its current at the nuclei and '
+                         'its magnetic moment; the default when XDENS_FF is there and no other density file')
     ap.add_argument('--allow-common-origin', action='store_true',
                     help='XDENS4C or XDENS_2C for a common gauge origin: run all the same (GIMIC refuses such densities, '
                          'because integrated currents of them can be completely wrong); for tests of the code')

@@ -402,7 +402,12 @@ def check_refusals(args):
             ('xdens4c', 'xdens4c', {'more': 'xdens4c="XDENS4C"'}),
             ('xdens2c', 'xdens2c', {'more': 'xdens2c="XDENS_2C"'}),
             ('edens', 'calc=edens', {'calc': 'edens'}),
-            ('prop', 'Essential.prop=on', {'sections': prop}),
+            # prop=on itself gives the field at the nuclei and the moment
+            # (test/finite-field-properties); what needs a tensor is refused
+            ('anapole', 'Properties.anapole', {'sections': prop + 'Properties {\n anapole=on\n}\n'}),
+            ('hyperfine', 'Properties.hyperfine', {'sections': prop + 'Properties {\n hyperfine=on\n}\n'}),
+            ('prop-integral', 'Essential.prop=on with another calc than cdens',
+             {'sections': prop, 'calc': 'integral'}),
             ('velocity', 'Essential.velocity=on', {'sections': 'Essential {\n velocity=on\n}\n'}),
             ('acid', 'Essential.acid=on', {'sections': 'Essential {\n acid=on\n}\n'})):
         rc, text, _ = run(args, 'refuse-' + name, pts, case_files('h2o-cation'), **kw)
