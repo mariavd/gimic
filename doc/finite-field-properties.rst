@@ -56,11 +56,16 @@ the field,
    \sigma_\parallel(B) = \sigma_\parallel(0) + c\, B^2 + \ldots
 
 and :math:`c` is the field dependence of the shielding that N. F. Ramsey,
-*Phys. Rev. A* **1**, 1320 (1970), pointed out (see also J. Vaara,
-P. Manninen and J. Lounila, *Chem. Phys. Lett.* (2003),
-doi:10.1016/S0009-2614(03)00502-5, for closed-shell atoms, and J. Boyd,
-G. I. Pagola, M. C. Caputo, M. B. Ferraro and P. Lazzeretti,
-*J. Chem. Theory Comput.* (2009), doi:10.1021/ct900034d). In the same way
+*Phys. Rev. A* **1**, 1320 (1970), pointed out and called :math:`\tau`
+(see also J. Vaara, P. Manninen and J. Lounila, *Chem. Phys. Lett.* **372**,
+750 (2003), doi:10.1016/S0009-2614(03)00502-5, for closed-shell atoms, and
+J. Boyd, G. I. Pagola, M. C. Caputo, M. B. Ferraro and P. Lazzeretti,
+*J. Chem. Theory Comput.* (2009), doi:10.1021/ct900034d). Vaara et al.
+define the shielding at a finite field in the same way, as a secant, and
+tabulate the derivatives of the energy :math:`\sigma^{(2)} = 3!\, c` and
+:math:`\sigma^{(4)} = 5!\, d` for :math:`\sigma(B) = \sigma(0) + c B^2 +
+d B^4`; one atomic unit of the field is :math:`2.35052 \cdot 10^5` T. In
+the same way
 :math:`\xi_\parallel(B) = \xi_\parallel(0) + \eta B^2/6 + \ldots` with the
 hypermagnetizability :math:`\eta` of the energy expansion
 :math:`E = E_0 - \xi B^2/2 - \eta B^4/24`.
@@ -240,6 +245,22 @@ from a current density on a grid:
 * London orbitals: the orbital and the spin part add up to the total, the
   spin moment of a doublet is one Bohr magneton, and nothing changes with
   the gauge origin in the header of the file.
+* Neon against the literature. Vaara et al. (reference above) give for
+  Hartree–Fock in a large uncontracted basis set :math:`\sigma(0) =
+  552.256` ppm, :math:`\sigma^{(2)} = 0.6659 \cdot 10^{-9}\
+  \mathrm{ppm/T^2}` and :math:`\sigma^{(4)} = -0.14 \cdot 10^{-18}\
+  \mathrm{ppm/T^4}`, which is :math:`c = 6.13` and :math:`d = -3.6` ppm
+  for fields in atomic units. The fit to five fields from 0.01 to 0.2 au
+  gives, for aug-cc-pVTZ and for the uncontracted aug-cc-pVTZ, aug-cc-pVQZ
+  and aug-cc-pV5Z sets, :math:`\sigma(0) = 552.073`, 552.108, 552.232 and
+  552.272 ppm, :math:`\sigma^{(2)} = 0.680`, 0.687, 0.675 and 0.670 and
+  :math:`\sigma^{(4)} = -0.137`, -0.134, -0.130 and -0.130 in the same
+  units: within 0.6 % of the published :math:`\sigma^{(2)}` in the
+  largest set.
+* Density functionals: with PBE and B3LYP (water, 6-31G*, common gauge
+  origin, 0.06 au) the moment equals minus the derivative of the energy to
+  :math:`10^{-8}` au and the field at the nuclei the expectation values as
+  for Hartree–Fock (``check_ff_properties.py --xc pbe``).
 * London orbitals against the energy (``pyscf.london``, Hartree–Fock, field
   along (0.03, -0.02, 0.05), minus the derivative of the energy from a
   four-point difference): the difference of the moment along the field

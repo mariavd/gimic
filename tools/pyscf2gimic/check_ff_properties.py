@@ -21,6 +21,8 @@ self-consistent state and
 
 Needs PySCF, numgrid and scipy, and gimic and gimic-prepare in the PATH (or
 --bin DIR). Released PySCF is enough: common gauge origin only.
+--xc NAME runs the closed-shell cases with a density functional (LDA, GGA or
+hybrid) instead of Hartree-Fock.
 
     check_ff_properties.py [--bin DIR] [--work DIR] [--basis 6-31g*]
 """
@@ -52,7 +54,7 @@ def matrices(mf):
     return xdensff.pauli_parts(c @ c.conj().T)
 
 
-def energy_derivative(mol, field, gauge, spin, h=2e-4):
+def energy_derivative(mol, field, gauge, spin, h=2e-4, xc=None):
     """-dE/dB, four-point central differences"""
     m = np.zeros(3)
     for a in range(3):
@@ -60,7 +62,7 @@ def energy_derivative(mol, field, gauge, spin, h=2e-4):
         for k in (-2, -1, 1, 2):
             b = np.array(field, dtype=float)
             b[a] += k * h
-            e[k] = xdensff.field_scf(mol, b, gauge, spin=spin, conv_tol=1e-13, conv_tol_grad=1e-9).e_tot
+            e[k] = xdensff.field_scf(mol, b, gauge, spin=spin, xc=xc, conv_tol=1e-13, conv_tol_grad=1e-9).e_tot
         m[a] = -(8 * (e[1] - e[-1]) - (e[2] - e[-2])) / (12 * h)
     return m
 
@@ -119,6 +121,8 @@ def main():
     ap.add_argument('--work', default='check_ff_properties')
     ap.add_argument('--basis', default='6-31g*')
     ap.add_argument('--angular', nargs=2, type=int, default=(194, 590))
+    ap.add_argument('--xc', help='density functional (LDA, GGA or hybrid) instead of Hartree-Fock; '
+                                 'the closed-shell cases only')
     args = ap.parse_args()
     from pyscf import gto
     water = 'O 0 0 0.117; H 0 0.757 -0.469; H 0 -0.757 -0.469'
@@ -128,12 +132,14 @@ def main():
         ('h2o-cation', dict(atom=water, charge=1, spin=1), (0.03, -0.02, 0.05), (0.4, 0.3, -0.2), True),
         ('h2o-cation-weak', dict(atom=water, charge=1, spin=1), (0.0, 0.001, 0.002), (0.0, 0.0, 0.0), True),
     ]
+    if args.xc:
+        cases = [c for c in cases if not c[4]]
     worst = 0.0
     for name, molargs, field, gauge, spin in cases:
         mol = gto.M(basis=args.basis, cart=True, verbose=0, **molargs)
         field, gauge = np.array(field), np.array(gauge)
         b = np.linalg.norm(field)
-        mf = xdensff.field_scf(mol, field, gauge, spin=spin, conv_tol=1e-13, conv_tol_grad=1e-9)
+        mf = xdensff.field_scf(mol, field, gauge, spin=spin, xc=args.xc, conv_tol=1e-13, conv_tol_grad=1e-9)
         outdir = os.path.join(args.work, name)
         if os.path.isdir(outdir):
             shutil.rmtree(outdir)
@@ -142,12 +148,12 @@ def main():
         res = run_gimic(outdir, args.bin, args.angular)
         p = matrices(mf)
         s = mol.intor('int1e_ovlp')
-        print('\n%s: |B| = %.4f au, gauge origin %s, %s' % (name, b, gauge, 'GHF with spin' if spin else 'RHF'))
+        print('\n%s: |B| = %.4f au, gauge origin %s, %s' % (name, b, gauge, 'GHF with spin' if spin else (args.xc or 'RHF')))
 
         # the moment about the gauge origin
         jint = np.array(res['current_integral_total'])
         m_gimic = np.array(res['moment_total']) + 0.5 * np.cross(gauge, jint)
-        m_ref = energy_derivative(mol, field, gauge, spin)
+        m_ref = energy_derivative(mol, field, gauge, spin, xc=args.xc)
         ms_gimic = np.array(res['moment_spin'])
         ms_ref = np.array([-0.5 * np.real(np.einsum('mn,nm->', s, p[1 + a])) for a in range(3)])
         print('  moment about G (au)  GIMIC     %s' % m_gimic)
