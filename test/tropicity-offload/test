@@ -5,9 +5,13 @@ the label that the CPU code gives it. Without a GPU the CUDA kernels run on
 the host. A small block size makes new streamlines take the place of finished
 ones, and the variants without GIAOs and without one of the two parts of the
 current cover the branches of the kernels.
+
+A streamline that gets stuck at a zero of the current must be given up early:
+on a GPU a single one of them can take longer than all the others together.
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -71,3 +75,20 @@ for name, change in (('no GIAOs', [('spherical=off', 'spherical=off\n    GIAO=of
                      ('every point followed', [('tropicity=on\n}', 'tropicity=on\n}\nTropicity {\n    capture=0.0\n}')])):
     tag = name.replace(' ', '-')
     compare(name, run(tag + '-cpu', 'off', change=change), run(tag, 'cuda', 101, change=change))
+
+# two of these twelve points are at the centre of a vortex, where the
+# streamline does not move at all
+stuck = [('debug=1', 'debug=2'),
+         ('origin=[-6.0, -6.0, -3.0]', 'origin=[9.4416, 0.0, -4.0]'),
+         ('lengths=[12.0, 12.0, 6.0]', 'lengths=[0.02, 0.1, 8.0]'),
+         ('grid_points=[21, 21, 11]', 'grid_points=[3, 2, 2]'),
+         ('tropicity=on\n}', 'tropicity=on\n}\nTropicity {\n    capture=0.0\n}')]
+labels = run('stuck', 'cuda', change=stuck)
+compare('centre of a vortex', run('stuck-cpu', 'off', change=stuck), labels)
+if labels.count(0.0) != 2:
+    sys.exit('centre of a vortex: %d points undefined, expected 2' % labels.count(0.0))
+with open(os.path.join(a.work_dir, 'stuck', 'gimic.out')) as f:
+    steps = int(re.search(r'longest streamline: (\d+) steps', f.read()).group(1))
+print('longest streamline: %d steps' % steps)
+if steps > 1000:
+    sys.exit('a streamline stuck at the centre of a vortex is followed for too long')
