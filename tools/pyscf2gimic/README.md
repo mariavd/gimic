@@ -119,6 +119,18 @@ Benzene B3LYP/def2-TZVP with the symmetric definition reproduces the
 orbital strengths from the TURBOMOLE files of `test/benzene/density-decomposition`
 to three decimals.
 
+## NICS points and the induced magnetic field
+
+    pyscf2nics.py benzene.xyz --basis def2-tzvp --ring 1-6          # NICS(0), NICS(1)
+    pyscf2nics.py benzene.xyz --basis def2-tzvp --points points.txt
+    pyscf2nics.py benzene.xyz --basis def2-tzvp --grid 0.5          # then nics2vti.py vti
+
+`pyscf2nics.py` computes the shielding tensor at points without a nucleus, as
+`mpshift` does for the `$nics` points of Turbomole, for the same methods as
+`pyscf2gimic.py` (RHF, RKS, UHF, UKS; London orbitals). It is a separate
+program and does not need GIMIC. See `doc/scripts.rst` and
+`pyscf2nics.py --help`. From Python: `pyscf2nics.nics_tensors(mf, points)`.
+
 ## Relativistic densities (experimental)
 
 `xdens4c.py` writes four-component (Dirac) densities and `xdens2c.py`

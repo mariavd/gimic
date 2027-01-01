@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""tools/pyscf2gimic/pyscf2nics.py: the NICS tensors equal those of Turbomole
+8.0.1 (mpshift, test/nics2vti: HOF, B3LYP/def2-SVP, 60 points), and at the
+nuclei the shieldings of pyscf.prop.nmr, closed and open shell. The command
+line program is run for the same points and its files go through nics2vti.py."""
+import argparse, os, shutil, subprocess, sys
+import numpy as np
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--source-dir', required=True)
+ap.add_argument('--work-dir', required=True)
+a = ap.parse_args()
+try:
+    from pyscf import dft, gto, scf
+    from pyscf.prop import nmr
+except ImportError:
+    print('skipped: needs PySCF and pyscf-properties')
+    sys.exit(77)
+src, work = os.path.abspath(a.source_dir), os.path.abspath(a.work_dir)
+ref = os.path.join(src, 'test', 'nics2vti')
+tool = os.path.join(src, 'tools', 'pyscf2gimic', 'pyscf2nics.py')
+sys.path.insert(0, os.path.dirname(tool))
+import pyscf2nics
+
+shutil.rmtree(work, ignore_errors=True)
+os.makedirs(work)
+
+
+def run(*args):
+    r = subprocess.run([sys.executable] + list(args), cwd=work, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, universal_newlines=True)
+    if r.returncode != 0:
+        sys.exit(r.stdout + '%s failed' % ' '.join(args))
+    return r.stdout
+
+
+def tensors(path):
+    return np.array([[float(x) for x in l.split()] for l in open(path) if len(l.split()) == 3]).reshape(-1, 3, 3)
+
+
+def table(path):
+    return np.array([[float(x) for x in l.split()] for l in open(path) if l.strip() and l[0] not in '$#'])
+
+
+def check(what, err, limit):
+    print('%-60s %.1e (limit %.0e)' % (what, err, limit))
+    if not err < limit:
+        sys.exit('pyscf2nics.py: %s: too large' % what)
+
+
+# the command line, with the $nics block of the Turbomole run
+BOHR = pyscf2nics.BOHR
+atoms = [('O', .1, .2, .3), ('F', 1.7, .9, .5), ('H', -.8, 1.5, -.7)]
+with open(os.path.join(work, 'hof.xyz'), 'w') as f:
+    f.write('3\n\n' + ''.join('%s %.12f %.12f %.12f\n' % (s, x * BOHR, y * BOHR, z * BOHR) for s, x, y, z in atoms))
+run(tool, 'hof.xyz', '--basis', 'def2-svp', '--xc', 'b3lyp5', '--points', os.path.join(ref, 'control'))
+t, tm = tensors(os.path.join(work, 'nicstensor_pyscf')), tensors(os.path.join(ref, 'nicstensor_dft'))
+n, nm = table(os.path.join(work, 'nics_pyscf')), table(os.path.join(ref, 'nics_dft'))
+if t.shape != tm.shape or n.shape != nm.shape or len(t) != 60:
+    sys.exit('pyscf2nics.py: expected 60 points')
+check('points', abs(n[:, :3] - nm[:, :3]).max(), 1e-10)
+check('tensors, difference from Turbomole (ppm)', abs(t - tm).max(), 2e-2)
+check('table, difference from Turbomole (ppm)', abs(n - nm).max(), 3e-2)
+run(os.path.join(src, 'tools', 'nics2vti.py'), 'vti', '--coord', 'nics.coord')
+if 'WholeExtent="0 4 0 3 0 2"' not in open(os.path.join(work, 'b_ind.vti')).read():
+    sys.exit('nics2vti.py: wrong grid')
+
+# at the nuclei: pyscf.prop.nmr ([field, moment], the transpose)
+nh2 = 'N 0 0 .1; H .8 .6 0; H -.8 .55 .1'
+for what, mf, cls in (
+        ('RHF', scf.RHF(gto.M(atom=nh2, charge=-1, basis='6-31g', verbose=0)), nmr.RHF),
+        ('UHF', scf.UHF(gto.M(atom=nh2, spin=1, basis='6-31g', verbose=0)), nmr.UHF),
+        ('UKS', dft.UKS(gto.M(atom=nh2, spin=1, basis='6-31g', verbose=0), xc='pbe'), nmr.UKS)):
+    mf.conv_tol = 1e-10
+    mf.kernel()
+    sigma = cls(mf).kernel()
+    got, para = pyscf2nics.nics_tensors(mf, mf.mol.atom_coords())
+    check('%s at the nuclei, difference from pyscf.prop.nmr (ppm)' % what,
+          abs(got + sigma.transpose(0, 2, 1)).max(), 1e-5)
+
+# the points: ring in a tilted plane, grid, input errors
+c, s = np.cos(.4), np.sin(.4)
+hexagon = np.array([[np.cos(k * np.pi / 3), np.sin(k * np.pi / 3), 0] for k in range(6)])
+rot = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+pts, normal = pyscf2nics.ring_points(hexagon @ rot.T + [1, 2, 3], list(range(6)), [0, 2])
+check('ring points', abs(pts - [[1, 2, 3], rot @ [0, 0, 2] + [1, 2, 3]]).max(), 1e-12)
+pts = pyscf2nics.grid_points(np.array([[0, 0, 0], [2., 0, 0]]), 1.0, 1.0)
+if len(pts) != 45 or abs(pts[1] - [0, -1, -1]).max() > 1e-12:
+    sys.exit('pyscf2nics.py: wrong grid')
+for bad in ('1,2', '1,2,2', '0-3', '1-7', 'x'):
+    try:
+        pyscf2nics.parse_atoms(bad, 6)
+    except ValueError:
+        continue
+    sys.exit('--ring %s was accepted' % bad)
+print('pyscf2nics.py: passed')

@@ -290,6 +290,17 @@ add_test(
            --source-dir=${PROJECT_SOURCE_DIR}
            --work-dir=${PROJECT_BINARY_DIR}/test/nics2vti
   )
+# tools/pyscf2gimic/pyscf2nics.py: NICS points from PySCF against those of
+# mpshift (skipped without PySCF and pyscf-properties)
+add_test(
+  NAME
+    pyscf2nics
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/pyscf2nics/test
+           --source-dir=${PROJECT_SOURCE_DIR}
+           --work-dir=${PROJECT_BINARY_DIR}/test/pyscf2nics
+  )
+set_tests_properties(pyscf2nics PROPERTIES SKIP_RETURN_CODE 77)
 # a serial build would pass these trivially
 if(ENABLE_OPENMP)
   gimic_thread_test(cdens-closed-shell benzene/3d 1,4,16)
