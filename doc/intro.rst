@@ -58,13 +58,21 @@ What the program computes:
    electron density
 
 -  Properties obtained by integrating the current density, with their spatial
-   contributions: nuclear magnetic shieldings and magnetizabilities
-   (:doc:`scripts`), anapole magnetizabilities (:doc:`anapole`), rotational
-   g tensors and spin-rotation constants (:doc:`rotational`), spin-spin
-   coupling constants (:doc:`nuclear-moment`)
+   contributions:
 
--  Open shells and spin currents, hyperfine couplings (:doc:`hyperfine`) and
-   g tensors (:doc:`gtensor`)
+   -  nuclear magnetic shieldings and magnetizabilities (:doc:`scripts`)
+
+   -  anapole magnetizabilities (:doc:`anapole`)
+
+   -  rotational g tensors and spin-rotation constants (:doc:`rotational`)
+
+   -  spin-spin coupling constants (:doc:`nuclear-moment`)
+
+-  Open shells and spin currents:
+
+   -  hyperfine couplings (:doc:`hyperfine`)
+
+   -  g tensors (:doc:`gtensor`)
 
 -  Experimental: relativistic two- and four-component current densities and
    current densities in a finite magnetic field (:doc:`input`)
