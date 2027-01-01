@@ -251,9 +251,10 @@ If ECPs are needed, then the method specification line should like as in the exa
     #P TPSSTPSS/GenEcp nmr pop=regular Int=NoBasisTransform IOp(10/33=2)
 
 
-It seems there is a small difference between the keywords ``nosymmetry``
-and ``Symmetry=None``. The latter should only be used if ``nosymmetry``
-generates an error. 
+Add the keyword ``nosymmetry`` to the route line, as in the open-shell
+example below, so that Gaussian does not use the symmetry of the molecule.
+Only if Gaussian stops with an error because of ``nosymmetry``, use
+``Symmetry=None`` in its place.
 
 The script ``Gaussian2gimic.py`` is installed next to ``gimic`` by ``make install``
 (source: ``tools/g092gimic``). It needs numpy.
