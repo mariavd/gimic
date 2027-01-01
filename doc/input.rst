@@ -1157,8 +1157,7 @@ grid and a converged one, while the total is already converged. Increase
 
 A streamline is left undefined when it does not make a full turn within the
 maximum path length, when it runs into a point where the current density
-vanishes or gets stuck next to one (at the centre of a vortex, for example), or
-when it circulates in a plane that contains the magnetic field.
+vanishes, or when it circulates in a plane that contains the magnetic field.
 
 Following streamlines is much more expensive than calculating the current
 density itself: expect of the order of a thousand evaluations of the current
