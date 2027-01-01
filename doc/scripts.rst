@@ -762,6 +762,49 @@ is written as ``mol-bohr.cml``. Points that do not form a regular box are
 written as ``b_ind.vtp`` (points). In ParaView, streamlines or glyphs of
 ``Bind_z`` show the field lines of the induced field for a field along z.
 
+NICS points from PySCF: pyscf2nics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``pyscf2nics.py`` does with PySCF what ``mpshift`` does with the ``$nics``
+block: an SCF calculation, the response to the magnetic field with London
+orbitals, and the shielding tensors at the chosen points. It handles
+Hartree-Fock and DFT for closed and open shells (``--spin``), and needs PySCF
+and pyscf-properties, but no other part of GIMIC. Usage::
+
+   pyscf2nics.py benzene.xyz --basis def2-tzvp --ring 1-6
+   pyscf2nics.py benzene.xyz --basis def2-tzvp --points points.txt
+   pyscf2nics.py benzene.xyz --basis def2-tzvp --grid 0.5 --margin 3
+   nics2vti.py vti --coord nics.coord --field 0 0 1
+
+``--ring ATOMS``
+    Points above the centre of a ring, on the normal of its plane: NICS(0)
+    and NICS(1), or the distances given with ``--heights``. Atoms are numbered
+    from 1 as in the xyz file (``1-6``, ``1,2,5,7``). The option can be
+    repeated for several rings. The printed table has a column for the tensor
+    component along the normal, the NICS\ :sub:`zz` of a ring in the xy plane.
+
+``--points FILE``
+    One point per line, or the ``$nics`` block of a file written by
+    ``nics2vti.py grid`` or of a ``control`` file, to repeat a Turbomole
+    calculation at the same points.
+
+``--grid H``
+    A regular box with this spacing that reaches ``--margin`` beyond the
+    nuclei. ``nics2vti.py vti`` turns the result into ``b_ind.vti``.
+
+Unlike in ``nics2vti.py``, lengths are in Ångström, like the xyz file, unless
+``--bohr`` is given; a ``$nics`` block is always in bohr. The results are
+written in the layout of Turbomole and with the same sign (minus the
+shielding): ``nics_pyscf`` (isotropic values and diagonal elements),
+``nicstensor_pyscf`` (full tensors) and the molecule as ``nics.coord``. For
+HOF with B3LYP/def2-SVP the tensors at 60 points agree with those of
+Turbomole 8.0.1 within 0.001 ppm. Use ``--xc b3lyp5`` for such a comparison,
+because PySCF's ``b3lyp`` contains another form of the VWN correlation
+functional than Turbomole's ``b3-lyp``.
+
+Conventions
+~~~~~~~~~~~
+
 Conventions, checked for Turbomole 8.0.1 (closed-shell DFT) with the
 condition that the induced field has no divergence: both files hold minus
 the shielding tensor in ppm, and in ``nicstensor_dft`` the row is the
