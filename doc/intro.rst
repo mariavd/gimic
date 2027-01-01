@@ -52,7 +52,8 @@ What the program computes:
    ``vorticity`` and ``velocity``, :doc:`input`)
 
 -  The induced magnetic field on a grid, from the shielding tensors that
-   TURBOMOLE computes (``nics2vti.py``, :doc:`scripts`)
+   TURBOMOLE or PySCF computes (``nics2vti.py`` and ``pyscf2nics.py``,
+   :doc:`scripts`)
 
 -  The divergence of the current density, for checking the basis set, and the
    electron density
@@ -91,5 +92,6 @@ Recent versions of TURBOMOLE write ``MOL`` and ``XDENS`` themselves.
 
 Also installed is ``nics2vti.py``, which sets up a grid of NICS points for
 TURBOMOLE's ``mpshift`` and turns the shielding tensors computed there into
-the induced magnetic field for ParaView (:doc:`scripts`). It works with
-TURBOMOLE only; there is no counterpart for PySCF yet.
+the induced magnetic field for ParaView (:doc:`scripts`). With PySCF,
+``pyscf2nics.py`` computes the NICS values and shielding tensors at such
+points, in the same file layout, so that ``nics2vti.py`` reads them too.
