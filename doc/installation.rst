@@ -232,6 +232,28 @@ Current profile, slices of 0.02 bohr    834 000      --       233 s
 ======================================  ===========  =======  ======
 
 
+For a molecule of everyday size, free-base porphyrin (38 atoms, B3LYP/def2-TZVP,
+948 basis functions), on the same kind of node:
+
+=============================================  ===========  ============  =========
+Calculation                                    Grid points  CPU,          GPU,
+                                                            72 threads    CUDA
+=============================================  ===========  ============  =========
+3D grid, spacing 0.5 bohr                      93 300       0.8 s         1.1 s
+3D grid, spacing 0.25 bohr                     695 000      2.2 s         1.5 s
+Current profile, slices of 0.02 bohr           4.08 10^6    6.9 s         2.9 s
+Current profile with ``tropicity=on``,         27 200       66.8 s        5.6 s
+slices of 0.25 bohr
+=============================================  ===========  ============  =========
+
+The results of the two are the same: the printed profiles are identical and
+the current density on the 3D grid differs by at most 3 10\ :sup:`-14`.
+
+In short: for a molecule of this size a GPU is worth it for the tropicity
+(twelve times faster) and helps for a fine current profile. A 3D grid takes
+a second or two either way, so it needs no GPU.
+
+
 .. _csc-tykky:
 
 CSC's Roihu and other clusters with containerised conda (Tykky)
