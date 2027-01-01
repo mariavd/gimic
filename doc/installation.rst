@@ -200,13 +200,19 @@ GPU timings
 Wall times of whole runs for a molecule with 1380 basis functions on one
 node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU. Single runs.
 
-==================================  ===========  ======  ======  ======
-Calculation                         Grid points  CPU     CUDA    OpenMP
-==================================  ===========  ======  ======  ======
-3D grid, spacing 0.5 bohr           224 000      1.9 s   1.1 s   7.9 s
-3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s   2.0 s   31.0 s
-Current profile (slice_thickness)   4.16 10^6    13.3 s  3.6 s   67.6 s
-==================================  ===========  ======  ======  ======
+==================================  ===========  ============  =========  ===========
+Calculation                         Grid points  CPU,          GPU,       GPU, OpenMP
+                                                 72 threads    CUDA       offload
+==================================  ===========  ============  =========  ===========
+3D grid, spacing 0.5 bohr           224 000      1.9 s         1.1 s      7.9 s
+3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s         2.0 s      31.0 s
+Current profile (slice_thickness)   4.16 10^6    13.3 s        3.6 s      67.6 s
+==================================  ===========  ============  =========  ===========
+
+The CPU column is the ordinary build, which runs in parallel with OpenMP
+threads; this is how GIMIC is normally used and it needs no GPU. The last
+column is something else, the OpenMP *target offload* build on the GPU. Only
+that build is slow, not OpenMP on the CPU.
 
 Small molecules such as benzene gain nothing from a GPU.
 
@@ -215,7 +221,8 @@ by the CUDA code, for closed-shell molecules; the OpenMP offload code leaves
 them to the CPU. The same molecule and node:
 
 ======================================  ===========  =======  ======
-Calculation with ``tropicity=on``       Grid points  CPU      CUDA
+Calculation with ``tropicity=on``       Grid points  CPU      GPU,
+                                                     72 thr.  CUDA
 ======================================  ===========  =======  ======
 Current profile, slices of 0.25 bohr    31 100       211 s    11 s
 Current profile, slices of 0.1 bohr     167 000      740 s    37 s
