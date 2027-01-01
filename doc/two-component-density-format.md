@@ -116,6 +116,13 @@ orbital` or `spin` selects a part of the current; for an open-shell file
 the checksums in `xdens2c.json` and refuses `--openshell`, `--mode stagnation`
 and the properties listed under "Limits".
 
+`xdens2c_current` and `xdens2c_part` are refused without `xdens2c`, and
+`xdens4c_part` without `xdens4c`: a selection for the other kind of file
+would otherwise be ignored. The JSON file of the `x2c-giao` producer records
+the number of orbitals of the SCF against the number of basis functions and
+the smallest eigenvalue of the overlap matrix; the export stops if PySCF has
+left out nearly dependent combinations of basis functions.
+
 Producers:
 
 - `x2c`: Hartree–Fock with PySCF's one-electron spin–orbit X2C core, common

@@ -150,6 +150,30 @@ def model_fingerprint(mol, xc=None, grid=None):
             'grid': None if xc is None else grid}
 
 
+def retained_rank(mf):
+    """Number of orbitals of the SCF against the number of basis functions,
+    and the smallest eigenvalue of the overlap matrix. PySCF leaves out
+    combinations of basis functions with overlap eigenvalues below its
+    threshold for linear dependence, without a word; two calculations are
+    then not in the same basis set, and the decoupling of x2c_core() is
+    that of the full one."""
+    n = mf.mol.nao
+    kept = int(np.asarray(mf.mo_coeff).shape[-1])
+    return {'basis_functions': 2 * n, 'orbitals': kept,
+            'overlap_smallest_eigenvalue': float(np.linalg.eigvalsh(mf.mol.intor('int1e_ovlp'))[0])}
+
+
+def check_full_rank(mf):
+    r = retained_rank(mf)
+    if r['orbitals'] != r['basis_functions']:
+        raise RuntimeError('xdens2c: the SCF kept %d orbitals of %d basis functions (smallest eigenvalue of '
+                           'the overlap matrix %.1e): near linear dependence. The X2C core is that of the '
+                           'full basis set, so this is refused. If the basis set is meant as it is, lower '
+                           'pyscf.scf.hf.overlap_zero_eigenvalue_threshold (default 1e-6) for all runs '
+                           'that are compared, and check that the results are stable' %
+                           (r['orbitals'], r['basis_functions'], r['overlap_smallest_eigenvalue']))
+
+
 def check_x2c_giao(mf):
     """The reference must be the one x2c_scf() made: its core, the field
     derivative of the core and the decoupling are those of one molecule,
@@ -159,6 +183,7 @@ def check_x2c_giao(mf):
     made = getattr(mf, 'x2c_giao_model', None)
     if made is None:
         raise NotImplementedError('xdens2c: not a reference of x2c_scf()')
+    check_full_rank(mf)
     grid = mf.grids.level if hasattr(mf, 'xc') else None
     now = model_fingerprint(mf.mol, getattr(mf, 'xc', None), grid)
     changed = [k for k in made if made[k] != now[k]]
@@ -723,6 +748,7 @@ def x2c_giao_response(mf, tol=1e-10):
     return d0, d1, {
         'time_reversal_defect': defect,
         'response_relative_residual': rel,
+        **retained_rank(mf),
         'idempotency_error': [float(abs(x @ s @ d0 + d0 @ s @ x + d0 @ y @ d0 - x).max())
                               for x, y in zip(d1, s1)]}
 
@@ -807,6 +833,7 @@ def x2c_giao_response_spinors(mf, tol=1e-10):
     return d0, d1, {
         'time_reversal_defect': defect,
         'response_relative_residual': rel,
+        **retained_rank(mf),
         'idempotency_error': [float(abs(x @ s @ d0 + d0 @ s @ x + d0 @ y @ d0 - x).max())
                               for x, y in zip(d1, s1)]}
 
