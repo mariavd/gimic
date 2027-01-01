@@ -88,3 +88,8 @@ What the program computes:
 The converters for the supported programs are part of the GIMIC source
 distribution (directory ``tools``) and are installed next to ``gimic``.
 Recent versions of TURBOMOLE write ``MOL`` and ``XDENS`` themselves.
+
+Also installed is ``nics2vti.py``, which sets up a grid of NICS points for
+TURBOMOLE's ``mpshift`` and turns the shielding tensors computed there into
+the induced magnetic field for ParaView (:doc:`scripts`). It works with
+TURBOMOLE only; there is no counterpart for PySCF yet.
