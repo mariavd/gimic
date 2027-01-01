@@ -43,6 +43,17 @@ What the program computes:
 -  Contributions of groups of orbitals to the current density
    (``DensityDecomposition``, :doc:`input`)
 
+-  The isotropically averaged Lorentz force density, its critical points and
+   the trace of the current density tensor (:ref:`tensor-parts`,
+   :ref:`lorentz-critical-points`)
+
+-  The vorticity of the current density and the Q criterion, and the electron
+   velocity, the current density divided by the electron density (keywords
+   ``vorticity`` and ``velocity``, :doc:`input`)
+
+-  The induced magnetic field on a grid, from the shielding tensors that
+   TURBOMOLE computes (``nics2vti.py``, :doc:`scripts`)
+
 -  The divergence of the current density, for checking the basis set, and the
    electron density
 
