@@ -225,7 +225,9 @@ contains
                 &and anapole=off: nothing to compute')
             stop 1
         end if
-        if (settings%prop .and. settings%gtensor) then
+        ! (a finite-field density refuses both with its own message)
+        if (settings%prop .and. settings%gtensor .and. &
+            .not.settings%finite_field) then
             if (.not.settings%is_uhf) then
                 call msg_error('Properties.gtensor needs an open-shell &
                     &density (openshell=true)')
@@ -236,7 +238,8 @@ contains
                 stop 1
             end if
         end if
-        if (settings%prop .and. settings%hyperfine) then
+        if (settings%prop .and. settings%hyperfine .and. &
+            .not.settings%finite_field) then
             if (.not.settings%is_uhf) then
                 call msg_error('Properties.hyperfine needs an open-shell &
                     &density (openshell=true)')
@@ -547,9 +550,25 @@ contains
         end if
         if (settings%nucleus /= 0) call finite_field_error('nucleus')
         if (settings%calc(1:5) == 'edens') call finite_field_error('calc=edens')
+        ! prop=on: the field of the current at the nuclei and its magnetic
+        ! moment (finite_field_property); the other properties are
+        ! derivatives with respect to the field or need three directions
         if (settings%prop) then
-            call finite_field_error('Essential.prop=on (the properties are &
-                &derivatives with respect to the field)')
+            if (settings%calc(1:5) /= 'cdens') then
+                call finite_field_error('Essential.prop=on with another &
+                    &calc than cdens')
+            end if
+            if (settings%anapole) call finite_field_error('Properties.anapole')
+            if (settings%rotational_g .or. settings%spin_rotation) then
+                call finite_field_error('Properties.rotational_g or &
+                    &spin_rotation')
+            end if
+            if (settings%hyperfine) then
+                call finite_field_error('Properties.hyperfine (the field of &
+                    &the spin current at the nuclei is printed with &
+                    &shielding=on)')
+            end if
+            if (settings%gtensor) call finite_field_error('Properties.gtensor')
         end if
         if (settings%acid) then
             call finite_field_error('Essential.acid=on (needs the tensor for &
@@ -1086,6 +1105,10 @@ contains
                 call hyperfine_property(jf, mol, xdens)
             end if
         endif
+        ! last: it may overwrite the tensor with another part of the current
+        if (settings%prop .and. settings%finite_field) then
+            call finite_field_property(jf, mol, xdens)
+        end if
         call del_jfield(jf)
     end subroutine
 

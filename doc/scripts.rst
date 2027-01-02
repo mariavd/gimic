@@ -479,6 +479,11 @@ ParaView::
    gimic-prepare --mode shielding --no-magnetizability --no-vtu --slurm --time 2 --submit
    gimic-prepare --rerun shielding/settings.json --nuclei 3 --suffix C3
 
+With the density of a calculation in a finite magnetic field (``XDENS_FF``
+and no other density file, or ``--finite-field``) the same mode computes the
+magnetic field of the current at the nuclei and its magnetic moment for that
+field; see :doc:`finite-field-properties`.
+
 The shielding of a nucleus is the integral over space of the current
 density induced by the field, weighted with the Biot-Savart factor
 :math:`(\mathbf{r}-\mathbf{R}_K)/|\mathbf{r}-\mathbf{R}_K|^3` of that nucleus;

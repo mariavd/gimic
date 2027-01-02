@@ -50,7 +50,7 @@ module jfield_class
     public new_jfield, del_jfield, calc_jtensors, calc_jvectors
     public jfield_t, jvector_plots, jfield_eta, compute_jvectors
     public tropicity_plots, check_property_files, hyperfine_property
-    public gtensor_property, nuclear_spin_property
+    public gtensor_property, nuclear_spin_property, finite_field_property
     private
 
 
@@ -478,7 +478,9 @@ contains
 
         ! Property densities belong to the total current. The subsequent
         ! alpha, beta and spin plots must not overwrite those files.
-        if (settings%prop .and. .not.present(tag)) then
+        ! (a finite-field density has its own routine, finite_field_property)
+        if (settings%prop .and. .not.present(tag) .and. &
+            .not.settings%finite_field) then
           call get_property(this)
         end if
 
@@ -1141,6 +1143,374 @@ contains
                 end if
             end do
         end if
+    end subroutine
+
+    ! xdensff with Essential.prop=on: what the current of a calculation in
+    ! a finite magnetic field B does, by the same integrals over the
+    ! molecular grid as get_property, but for the current itself instead of
+    ! its derivative with respect to the field.
+    !
+    ! With the particle current j of GIMIC (minus the charge current), in
+    ! atomic units (SI based, mu_0/4 pi = alpha^2):
+    !
+    !   B_ind(R_K) = -alpha^2 int (r - R_K) x j / |r - R_K|^3 d^3r
+    !
+    ! is the magnetic field of the current at nucleus K (Biot-Savart), and
+    !
+    !   m = -1/2 int r x j d^3r
+    !
+    ! the magnetic moment of the current about the origin of the
+    ! coordinates. Both are expectation values of the state in the field,
+    ! nothing is expanded in B. Divided by the field they are a secant, not
+    ! a derivative:
+    !
+    !   -B_ind.B/B^2 -> sigma(B along the field),   m.B/B^2 -> xi,
+    !
+    ! the shielding and the magnetizability for the direction of the field,
+    ! as |B| -> 0 for a closed shell.
+    !
+    ! The orbital current and the spin current (1/2 curl s, when the file
+    ! has the spin matrices) are integrated separately. The field of the
+    ! spin current at a nucleus is the hyperfine field of the spin density:
+    ! the contact term comes out of the integral, whose integrand near the
+    ! nucleus is the radial derivative of the spin density. The moment of
+    ! the spin current is -1/2 int s d^3r.
+    !
+    ! The tensor in this%tens is overwritten when another part of the
+    ! current has to be computed: call this last.
+    subroutine finite_field_property(this, mol, xdens)
+        use vtkplot_module
+        type(jfield_t) :: this
+        type(molecule_t) :: mol
+        type(dens_t) :: xdens
+
+        ! the atomic unit of the magnetic dipole moment, e hbar/m_e = 2 mu_B
+        real(DP), parameter :: AU2JT = 1.85480201566d-23
+        ! as in get_property
+        real(DP), parameter :: fac_au2simag = 7.89104d-29
+        real(DP), parameter :: a2 = 1.d0/137.0359998d0**2
+        character(len=8), dimension(3), parameter :: &
+            pname = (/ 'orbital ', 'spin    ', 'total   ' /)
+        character(len=18), dimension(3), parameter :: &
+            signames = (/ 'sigma_par         ', 'sigma_par_orbital ', &
+                          'sigma_par_spin    ' /), &
+            chinames = (/ 'intchi_par        ', 'intchi_par_orbital', &
+                          'intchi_par_spin   ' /)
+        real(DP), allocatable :: wg(:), coord(:,:), jp(:,:,:), vdata(:,:)
+        real(DP), allocatable :: bind(:,:,:)
+        integer(int32), allocatable :: cells(:,:)
+        integer, allocatable :: nuclei(:)
+        character(2), allocatable :: symbols(:)
+        real(DP), dimension(3) :: field, bhat, d, c, v
+        real(DP), dimension(3,3) :: mom, jint
+        real(DP) :: b, dd, f, along
+        integer :: i, k, n, p, npts, natoms, ncells, dummy, np, nv, fd
+        logical :: elements_exists, have_spin
+        character(16) :: saved, held
+        character(len=70) :: filename
+        type(atom_t), pointer :: atm
+
+        natoms = get_natoms(mol)
+        npts = size(this%tens, 2)
+        field = xdens%ff_field
+        b = norm2(field)
+        bhat = field/b
+        have_spin = (xdens%nff == 4)
+        np = 1
+        if (have_spin) np = 3
+
+        allocate(coord(natoms,3), wg(npts), symbols(natoms))
+        open(unit=15, file="coord.au")
+        do i=1, natoms
+            read(15,*) coord(i,1:3)
+            call get_atom(mol, i, atm)
+            symbols(i) = atm%symbol
+        end do
+        close(15)
+        open(unit=15, file="grid_w.grd")
+        do i=1, npts
+            read(15,*) wg(i)
+        end do
+        close(15)
+
+        if (allocated(settings%nuclei)) then
+            allocate(nuclei(size(settings%nuclei)))
+            nuclei = settings%nuclei
+        else
+            allocate(nuclei(natoms))
+            nuclei = (/ (i, i=1,natoms) /)
+        end if
+        if (.not.settings%shielding) then
+            deallocate(nuclei)
+            allocate(nuclei(0))
+        end if
+
+        inquire(FILE='grid.1.ele', EXIST=elements_exists)
+        if (elements_exists) then
+            open(GRIDELE, file='grid.1.ele')
+            read(GRIDELE, *) ncells, dummy, dummy
+            allocate(cells(4,ncells))
+            do i=1, ncells
+                read(GRIDELE, *) dummy, cells(1:4,i)
+            end do
+            close(GRIDELE)
+        end if
+
+        ! the current itself (atomic units) at the grid points:
+        ! jp(:,:,1) orbital, jp(:,:,2) spin, jp(:,:,3) total
+        allocate(jp(3,npts,3))
+        jp = 0.d0
+        saved = settings%xdensff_current
+        held = saved
+        if (.not.have_spin) held = 'orbital'
+        select case (trim(held))
+        case ('orbital')
+            call take(1)
+            if (have_spin) then
+                call compute('spin')
+                call take(2)
+            end if
+            jp(:,:,3) = jp(:,:,1) + jp(:,:,2)
+        case ('spin')
+            call take(2)
+            call compute('orbital')
+            call take(1)
+            jp(:,:,3) = jp(:,:,1) + jp(:,:,2)
+        case default
+            call take(3)
+            call compute('orbital')
+            call take(1)
+            jp(:,:,2) = jp(:,:,3) - jp(:,:,1)
+        end select
+        settings%xdensff_current = saved
+
+        ! the field at the nuclei
+        allocate(bind(3,3,size(nuclei)))
+        bind = 0.d0
+        do n=1, size(nuclei)
+            k = nuclei(n)
+            do p=1, 3
+                v = 0.d0
+                !$omp parallel do default(shared) private(i,d,dd,f,c) &
+                !$omp reduction(+:v)
+                do i=1, npts
+                    d = this%grid%xdata(:,i) - coord(k,:)
+                    dd = sum(d**2)
+                    if (dd < 1.d-24) cycle
+                    f = -a2*wg(i)/(dd*sqrt(dd))
+                    c = cross3(d, jp(:,i,p))
+                    v = v + f*c
+                end do
+                !$omp end parallel do
+                bind(:,p,n) = v
+            end do
+        end do
+
+        ! the moment and the integral of the current
+        mom = 0.d0
+        jint = 0.d0
+        do p=1, 3
+            do i=1, npts
+                mom(:,p) = mom(:,p) - 0.5d0*wg(i)* &
+                    cross3(this%grid%xdata(:,i), jp(:,i,p))
+                jint(:,p) = jint(:,p) + wg(i)*jp(:,i,p)
+            end do
+        end do
+
+        write(*,*) ""
+        write(*,*) "****************************************************"
+        write(*,*) "Properties of the current in the finite field (xdensff)"
+        write(*,"(A,3ES16.8)") " field (au)          ", field
+        write(*,"(A,ES16.8,A,ES16.8,A)") " |B| =", b, " au =", b*AU2TESLA, " T"
+        write(*,*) "Expectation values of the state in this field. Divided by"
+        write(*,*) "the field they are a secant, not a derivative."
+        if (have_spin) then
+            write(*,*) "spin: the part of the spin current 1/2 curl s, for the"
+            write(*,*) "spin as it is in the file (no thermal average)"
+        end if
+
+        if (size(nuclei) > 0) then
+            write(*,*) ""
+            write(*,*) "Magnetic field of the current at the nuclei"
+            write(*,*) "B_ind/|B| in ppm (x, y, z, and along the field);"
+            write(*,*) "shielding along the field = -B_ind.B/B^2"
+        end if
+        do n=1, size(nuclei)
+            k = nuclei(n)
+            write(*,*) ""
+            write(*,"(A,I0,2X,A)") " finite-field atom ", k, trim(symbols(k))
+            do p=1, 3
+                if (.not.have_spin .and. p /= 3) cycle
+                write(*,"(1X,A,A8,4F16.6)") "B_ind/|B| ", pname(p), &
+                    1.d6*bind(:,p,n)/b, 1.d6*dot_product(bind(:,p,n), bhat)/b
+            end do
+            do p=1, 3
+                if (.not.have_spin .and. p /= 3) cycle
+                write(*,"(1X,A,A8,F16.6)") "shielding along the field (ppm) ", &
+                    pname(p), -1.d6*dot_product(bind(:,p,n), bhat)/b
+            end do
+            write(*,"(1X,A,3ES16.8)") "B_ind total (T)   ", &
+                bind(:,3,n)*AU2TESLA
+        end do
+
+        if (settings%magnetizability) then
+            write(*,*) ""
+            write(*,*) "Magnetic moment of the current about the origin of the"
+            write(*,*) "coordinates (x, y, z, and along the field)"
+            do p=1, 3
+                if (.not.have_spin .and. p /= 3) cycle
+                write(*,"(1X,A,A8,4ES18.10)") "moment (au) ", pname(p), &
+                    mom(:,p), dot_product(mom(:,p), bhat)
+            end do
+            do p=1, 3
+                if (.not.have_spin .and. p /= 3) cycle
+                write(*,"(1X,A,A8,4F16.8)") "moment (Bohr magnetons) ", &
+                    pname(p), 2.d0*mom(:,p), 2.d0*dot_product(mom(:,p), bhat)
+            end do
+            write(*,"(1X,A,4ES16.8)") "moment total (J/T) ", mom(:,3)*AU2JT, &
+                dot_product(mom(:,3), bhat)*AU2JT
+            do p=1, 3
+                if (.not.have_spin .and. p /= 3) cycle
+                along = dot_product(mom(:,p), bhat)/b
+                write(*,"(1X,A,A8,F18.8,ES16.6)") &
+                    "moment along the field / |B| (au, J/T^2) ", pname(p), &
+                    along, along*fac_au2simag
+            end do
+            write(*,*) "(the magnetizability for this direction when |B| -> 0,"
+            write(*,*) " closed shells)"
+            write(*,*) ""
+            write(*,*) "Integral of the current / |B| (au); it vanishes for a"
+            write(*,*) "current without sources. About the point a instead of"
+            write(*,*) "the origin, the moment / |B| is larger by 1/2 a x this"
+            write(*,*) "vector."
+            do p=1, 3
+                if (.not.have_spin .and. p /= 3) cycle
+                write(*,"(1X,A,A8,3ES16.6)") "integral of j/|B| ", pname(p), &
+                    jint(:,p)/b
+            end do
+        end if
+        write(*,*) "****************************************************"
+
+        ! the same numbers for scripts
+        open(newunit=fd, file='ff_properties.json', status='replace')
+        write(fd,'(a)') '{'
+        write(fd,'(a)') ' "units": "atomic units (B_ind and field: 2.35051757e5 T; moment: 2 Bohr magnetons)",'
+        write(fd,'(a,3(es24.16,a))') ' "field": [', field(1), ',', field(2), &
+            ',', field(3), '],'
+        write(fd,'(a,es24.16,a)') ' "field_strength": ', b, ','
+        write(fd,'(a,es24.16,a)') ' "field_strength_tesla": ', b*AU2TESLA, ','
+        if (xdens%londonff) then
+            write(fd,'(a)') ' "london": true,'
+        else
+            write(fd,'(a)') ' "london": false,'
+        end if
+        if (have_spin) then
+            write(fd,'(a)') ' "spin_matrices": true,'
+        else
+            write(fd,'(a)') ' "spin_matrices": false,'
+        end if
+        write(fd,'(a)') ' "nuclei": ['
+        do n=1, size(nuclei)
+            k = nuclei(n)
+            write(fd,'(a,i0,a,a,a)') '  {"atom": ', k, ', "element": "', &
+                trim(symbols(k)), '",'
+            do p=1, 3
+                write(fd,'(a,a,a,3(es24.16,a))') '   "induced_field_', &
+                    trim(pname(p)), '": [', bind(1,p,n), ',', bind(2,p,n), &
+                    ',', bind(3,p,n), '],'
+            end do
+            do p=1, 3
+                write(fd,'(a,a,a,es24.16,a)') '   "shielding_along_field_ppm_', &
+                    trim(pname(p)), '": ', &
+                    -1.d6*dot_product(bind(:,p,n), bhat)/b, &
+                    merge(' ', ',', p == 3)
+            end do
+            write(fd,'(a,a)') '  }', merge(' ', ',', n == size(nuclei))
+        end do
+        write(fd,'(a)') ' ],'
+        if (settings%magnetizability) then
+            do p=1, 3
+                write(fd,'(a,a,a,3(es24.16,a))') ' "moment_', trim(pname(p)), &
+                    '": [', mom(1,p), ',', mom(2,p), ',', mom(3,p), '],'
+                write(fd,'(a,a,a,es24.16,a)') ' "moment_along_field_', &
+                    trim(pname(p)), '": ', dot_product(mom(:,p), bhat), ','
+                write(fd,'(a,a,a,3(es24.16,a))') ' "current_integral_', &
+                    trim(pname(p)), '": [', jint(1,p), ',', jint(2,p), ',', &
+                    jint(3,p), '],'
+            end do
+        end if
+        write(fd,'(a)') ' "experimental": true'
+        write(fd,'(a)') '}'
+        close(fd)
+        write(*,*) 'written ff_properties.json'
+
+        ! the integrands of the components along the field, per unit field
+        if (elements_exists) then
+            nv = 1
+            if (have_spin) nv = 3
+            allocate(vdata(npts,nv))
+            do n=1, size(nuclei)
+                k = nuclei(n)
+                do i=1, npts
+                    d = this%grid%xdata(:,i) - coord(k,:)
+                    dd = sum(d**2)
+                    f = 0.d0
+                    if (dd >= 1.d-24) f = 1.d6*a2/(dd*sqrt(dd))/b
+                    vdata(i,1) = f*dot_product(cross3(d, jp(:,i,3)), bhat)
+                    if (have_spin) then
+                        vdata(i,2) = f*dot_product(cross3(d, jp(:,i,1)), bhat)
+                        vdata(i,3) = f*dot_product(cross3(d, jp(:,i,2)), bhat)
+                    end if
+                end do
+                write (filename,'(a,i0,a)') "sigma_", k, ".vtu"
+                call write_vtk_scalars_unstructuredgrid(trim(filename), &
+                    this%grid%xdata, signames(1:nv), vdata, cells)
+                write(*,*) 'written ', trim(filename)
+            end do
+            if (settings%magnetizability) then
+                do i=1, npts
+                    c = this%grid%xdata(:,i)
+                    vdata(i,1) = -0.5d0*dot_product(cross3(c, jp(:,i,3)), bhat)/b
+                    if (have_spin) then
+                        vdata(i,2) = -0.5d0*dot_product(cross3(c, jp(:,i,1)), bhat)/b
+                        vdata(i,3) = -0.5d0*dot_product(cross3(c, jp(:,i,2)), bhat)/b
+                    end if
+                end do
+                call write_vtk_scalars_unstructuredgrid("intchi.vtu", &
+                    this%grid%xdata, chinames(1:nv), vdata, cells)
+                write(*,*) 'written intchi.vtu'
+            end if
+            deallocate(vdata, cells)
+        end if
+
+        deallocate(coord, wg, symbols, nuclei, jp, bind)
+
+    contains
+        ! the current of the tensor in this%tens: T_ab = j_a B_b/B^2
+        subroutine take(p)
+            integer, intent(in) :: p
+            integer :: i
+
+            do i=1, npts
+                jp(:,i,p) = matmul(reshape(this%tens(:,i),(/3,3/)), field)
+            end do
+        end subroutine
+
+        subroutine compute(part)
+            character(*), intent(in) :: part
+
+            settings%xdensff_current = part
+            call calc_jtensors(this, mol, xdens)
+        end subroutine
+
+        pure function cross3(p, q) result(c)
+            real(DP), dimension(3), intent(in) :: p, q
+            real(DP), dimension(3) :: c
+
+            c(1) = p(2)*q(3) - p(3)*q(2)
+            c(2) = p(3)*q(1) - p(1)*q(3)
+            c(3) = p(1)*q(2) - p(2)*q(1)
+        end function
     end subroutine
 
     ! Effective nuclear charge of the one-electron spin-orbit operator that

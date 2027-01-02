@@ -129,9 +129,11 @@ xdensff=XDENS\_FF
     its orientation). If the ``xdensff.json`` of the exporter is in the
     directory of the file, the density and the basis file are compared
     with the SHA-256 sums in it. All currents are j/\|B\|, the current in that field per unit
-    field; they are not derivatives. ``Essential.prop=on``,
-    ``Essential.acid=on``, ``openshell``, ``nucleus``, ``calc=edens``,
-    ``GIAO=on`` and ``spherical=on`` are refused. Default: empty, not used.
+    field; they are not derivatives. ``Essential.prop=on`` gives the magnetic
+    field of the current at the nuclei and its magnetic moment
+    (:doc:`finite-field-properties`). ``Essential.acid=on``, ``openshell``,
+    ``nucleus``, ``calc=edens``, ``GIAO=on`` and ``spherical=on`` are refused.
+    Default: empty, not used.
 
 xdensff\_current=total
     With ``xdensff``: ``total``, or only the ``orbital`` or the ``spin``

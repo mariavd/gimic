@@ -172,6 +172,14 @@ normalised, and the matrices in the file are those of the state. See
 with linear response for a series of field strengths, which is meaningful
 for a closed shell that is not degenerate.
 
+With `Essential.prop=on` (`gimic-prepare --mode shielding` in the directory
+of the files) GIMIC integrates the finite-field current to its magnetic
+field at the nuclei and its magnetic moment, see
+`doc/finite-field-properties.rst`; `tools/finite-field-table.py` collects a
+series of field strengths. `check_ff_properties.py` checks these numbers for
+a common gauge origin against the derivative of the energy with respect to
+the field and against expectation values from analytic integrals.
+
 `export_london()` writes only orbitals that are converged for the present
 field, geometry and functional: it recalculates the orbital gradient, whose
 norm must be below 1e-4 hartree, and asks PySCF whether anything was changed

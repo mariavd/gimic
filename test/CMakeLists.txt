@@ -281,6 +281,20 @@ add_test(
            --verbose
   )
 set_tests_properties(turbomole-finite-field PROPERTIES SKIP_RETURN_CODE 77)
+# properties of a finite-field current (xdensff with prop=on, gimic-prepare
+# --mode shielding with XDENS_FF): the field at the nuclei and the magnetic
+# moment against linear response and analytic expectation values; skipped
+# without numgrid
+add_test(
+  NAME
+    finite-field-properties
+  COMMAND
+    ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/finite-field-properties/test
+           --binary-dir=${PROJECT_BINARY_DIR}/bin
+           --work-dir=${PROJECT_BINARY_DIR}/test/finite-field-properties
+           --verbose
+  )
+set_tests_properties(finite-field-properties PROPERTIES SKIP_RETURN_CODE 77)
 # tools/nics2vti.py: the induced magnetic field from mpshift NICS points
 add_test(
   NAME

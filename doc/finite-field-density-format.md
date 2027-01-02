@@ -152,9 +152,13 @@ and in `gimic.inp`, instead of `xdens` and `magnet`:
     xdensff_current=total        # or orbital, spin
 
 `calc=cdens`, `calc=integral` (with the tropicity split) and `calc=divj`
-work. `gimic-prepare` and the profile scripts do not know the format yet:
-write the inputs by hand, or replace `xdens=...` in those that it writes and
-remove `magnet...` and `GIAO=on`.
+work. With `Essential.prop=on` GIMIC integrates the current to its magnetic
+field at the nuclei and its magnetic moment; `gimic-prepare --mode shielding`
+sets that up when `XDENS_FF` is the only density file in the directory (see
+`doc/finite-field-properties.rst`). The other modes of `gimic-prepare` and
+the profile scripts do not know the format yet: write the inputs by hand, or
+replace `xdens=...` in those that they write and remove `magnet...` and
+`GIAO=on`.
 
 ### The PySCF producer
 
@@ -294,10 +298,12 @@ linear-response density to 0.5 %.
 
 ## Limits
 
-- One field per file. ACID and everything under `Essential.prop=on`
-  (shieldings, magnetizability, rotational g, spin–rotation, anapole, g
-  tensor, hyperfine couplings) need the tensor for three directions or are
-  derivatives with respect to the field: refused.
+- One field per file. ACID and the properties that are tensors or
+  derivatives with respect to the field (rotational g, spin–rotation,
+  anapole, g tensor, hyperfine couplings) need the response to three
+  directions: refused. `Essential.prop=on` gives instead the field of the
+  current at the nuclei and its magnetic moment for the one field of the
+  file (`doc/finite-field-properties.rst`).
 - `openshell`, `nucleus`, `calc=edens`, `diamag=off`, `paramag=off`,
   `GIAO=on`, `spherical=on`, `magnet_axis=X`, an explicit `magnet=[0,0,0]`
   and `xdens2c` or `xdens4c` in the same input are refused. The spin of an
