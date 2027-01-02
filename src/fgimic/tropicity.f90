@@ -17,7 +17,8 @@
 !     streamlines that spiral and never close.
 !
 ! A streamline that does neither within the maximum path length, that runs
-! into a region of vanishing current, or that encloses no area with respect
+! into a region of vanishing current, that gets stuck at a zero of the
+! current, or that encloses no area with respect
 ! to the field (a loop in a plane containing the field) is left undefined.
 !
 ! On a grid most of this work can be saved: a classified streamline gives
@@ -64,6 +65,14 @@ module tropicity_module
     real(DP), parameter :: HMIN_FAC = 1.d-3
     ! steps (accepted or not) after which a streamline is given up
     integer(I4), parameter :: MAXITER = 20000
+    ! At a zero of the current (the centre of a vortex, for example) the
+    ! direction of the current jumps, and no step is short enough to follow
+    ! it: the streamline goes back and forth, or stays where it is, with the
+    ! smallest step until MAXITER. It is given up when NSTUCK steps in a row
+    ! were too inaccurate even with the smallest step and have together
+    ! moved it by less than STUCK_FAC times their length.
+    integer(I4), parameter :: NSTUCK = 100
+    real(DP), parameter :: STUCK_FAC = 1.d-1
 
     ! An even grid whose points take the label of a streamline that passes
     ! within radius of them, and the points collected in one call of
@@ -145,17 +154,21 @@ contains
         real(DP), parameter :: BSUM=1.7d0
 
         integer(I4) :: n, na, nmax, next, ia, ip, nfree, nsmax, ndone, nreport
+        integer(I4) :: longest
         logical :: capture, gpu
         ! Streamline ip of the active ones starts at r0(:,idx(ip)) and has
         ! made age(ip) steps. The grid points it has passed are
         ! vis(1:nvis(m),m), m=slot(ip).
+        ! The last nforced(ip) steps were inaccurate ones of the smallest
+        ! size, and began at rforced(:,ip).
         integer(I4), dimension(:), allocatable :: idx, age, slot, nvis, free
+        integer(I4), dimension(:), allocatable :: nforced
         integer(I4), dimension(:,:), allocatable :: vis, vtmp
         real(DP) :: hmax, hmin, tol, etol, maxlen
         real(DP), dimension(3) :: b
         real(DP), dimension(:), allocatable :: area, turn, h, plen
         logical, dimension(:), allocatable :: away, hasp, done
-        real(DP), dimension(:,:), allocatable :: r, rs, pold, tt
+        real(DP), dimension(:,:), allocatable :: r, rs, pold, tt, rforced
         real(DP), dimension(:,:,:), allocatable :: k
         ! what streamline i has put into cap, and the step it ended in
         integer(I4), dimension(:), allocatable :: first, many, last
@@ -178,6 +191,7 @@ contains
         allocate(idx(nmax), age(nmax), area(nmax), turn(nmax), h(nmax))
         allocate(plen(nmax), away(nmax), hasp(nmax), done(nmax))
         allocate(r(3,nmax), rs(3,nmax), pold(3,nmax), k(3,7,nmax))
+        allocate(nforced(nmax), rforced(3,nmax))
         if (gpu) then
             allocate(tt(3,nmax))
         else
@@ -202,6 +216,7 @@ contains
         na=0
         next=0
         ndone=0
+        longest=0
         nreport=max(1, n/10)
         call system_clock(t0, rate)
         call start_lines()
@@ -270,6 +285,7 @@ contains
             do ip=1,na
                 if (done(ip)) then
                     ndone=ndone+1
+                    longest=max(longest, age(ip))
                     if (gpu .and. n >= 10000 .and. mod(ndone, nreport) == 0) then
                         call system_clock(t1)
                         write(error_unit, '(a,i10,a,i10,a,f10.1,a)') &
@@ -307,6 +323,8 @@ contains
                 away(ia)=away(ip)
                 hasp(ia)=hasp(ip)
                 pold(:,ia)=pold(:,ip)
+                nforced(ia)=nforced(ip)
+                rforced(:,ia)=rforced(:,ip)
             end do
             if (capture) slot(ia+1:na)=free(1:nfree)
             na=ia
@@ -315,6 +333,10 @@ contains
             if (next < n .and. nmax-na >= max(1, nmax/16)) call start_lines()
         end do
 
+        if (gpu) then
+            write(str_g, '(a,i0,a)') 'longest streamline: ', longest, ' steps'
+            call msg_debug(str_g, 2)
+        end if
         if (capture .and. gpu) call sort_capture(cap, first, many, last)
 
     contains
@@ -334,6 +356,7 @@ contains
                 h(i)=min(hmax, 0.1d0)
                 away(i)=.false.
                 hasp(i)=.false.
+                nforced(i)=0
                 if (capture) nvis(slot(i))=0
                 na=i
             end do
@@ -456,6 +479,19 @@ contains
                 done(ip)=.true.
             end if
             if (plen(ip) > maxlen) done(ip)=.true.
+
+            ! stuck at a zero of the current?
+            if (err > etol) then
+                if (nforced(ip) == 0) rforced(:,ip)=r(:,ip)
+                nforced(ip)=nforced(ip)+1
+                if (nforced(ip) == NSTUCK) then
+                    d=sqrt(sum((rs(:,ip)-rforced(:,ip))**2))
+                    if (d < STUCK_FAC*real(NSTUCK,DP)*hmin) done(ip)=.true.
+                    nforced(ip)=0
+                end if
+            else
+                nforced(ip)=0
+            end if
             r(:,ip)=rs(:,ip)
             k(:,1,ip)=k(:,7,ip)
         end subroutine
