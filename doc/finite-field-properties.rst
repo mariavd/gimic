@@ -271,3 +271,17 @@ from a current density on a grid:
   The difference is proportional to the field (0.02 to 0.06 au). In the
   water cation it is 0.00071, 0.00007 and -0.00003 au at 0.06 au and lies in
   the orbital part.
+* The same with density functionals (PBE, PBE0 and the current-dependent
+  cTPSS of ``pyscf.london``; fields of 0.02 to 0.06 au): the difference
+  between the moment and minus the derivative of the energy is, in per cent
+  of the orbital part, for Hartree–Fock / PBE / PBE0 / cTPSS 1.14 / 0.70 /
+  0.84 / 0.73 in def2-SVP, 0.10 / 0.13 / 0.04 / 0.08 in def2-TZVPP and 0.03
+  / 0.04 / 0.04 / 0.04 in uncontracted aug-cc-pVTZ for water, and 2.9 / 3.8
+  / 3.8 / 2.8, 0.29 / 0.32 / 0.36 / 0.23 and 0.16 / 0.11 / 0.06 / 0.04 for
+  the water cation, where the orbital part is only -0.03 au beside the spin
+  part of 0.5 au. The integral of the current falls in the same way for all
+  four methods (cTPSS, water, 0.06 au: 0.0044, 0.0013 and 0.00008 au), so
+  the current-dependent term of the functional brings no error of its own.
+* With London orbitals the field at the nuclei has no independent reference
+  number: it rests on the check for a common gauge origin above, where the
+  same integration is used.
