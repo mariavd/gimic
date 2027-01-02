@@ -223,6 +223,10 @@ Current profile with ``tropicity=on``,  3.7 / 2.0     66.7 / 5.4    210 / 10.1
 slices of 0.25 bohr
 ======================================  ============  ============  =============
 
+The densities are from TURBOMOLE at the B3LYP level, with the def2-TZVP
+basis set for benzene and porphyrin and def2-SVP for B\ :sub:`92`, so the
+number of basis functions, not of atoms, is the measure of size here.
+
 The CPU column is the ordinary build, which runs in parallel with OpenMP
 threads and needs no GPU. The results of the two are the same: the printed
 currents are identical and the current density on the 3D grids differs by
