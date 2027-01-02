@@ -219,7 +219,7 @@ Calculation                             Benzene       Porphyrin     B\ :sub:`92`
 3D grid, spacing 0.5 bohr               0.3 / 0.9     0.8 / 1.3     2.1 / 1.9
 3D grid, spacing 0.25 bohr              0.4 / 1.0     2.1 / 1.7     8.6 / 2.9
 Current profile, slices of 0.02 bohr    1.2 / 1.3     6.5 / 2.9     13.4 / 4.5
-Current profile with ``tropicity=on``,  6.6 / 17.3*   65.3 / 5.7    198 / 10.4
+Current profile with ``tropicity=on``,  3.7 / 2.0     66.7 / 5.4    210 / 10.1
 slices of 0.25 bohr
 ======================================  ============  ============  =============
 
@@ -230,15 +230,13 @@ at most 10\ :sup:`-12`.
 
 In short: the gain from a GPU grows with the size of the molecule.
 
-* Benzene gains nothing; every GPU run starts about 0.7 s later than a CPU
-  run, which is more than its whole calculation takes.
-* For porphyrin the GPU is worth it for the tropicity (11 times faster) and
+* Benzene gains nothing except a little with tropicity; every GPU run
+  starts about 0.7 s later than a CPU run, which is more than most of its
+  calculations take.
+* For porphyrin the GPU is worth it for the tropicity (12 times faster) and
   helps for a fine current profile.
 * For B\ :sub:`92` it is 3 times faster for a fine 3D grid and for the
-  profile, and 19 times faster with tropicity.
-
-\* The 17 s of benzene with tropicity on the GPU are not an effect of the
-size: two of the 20 412 streamlines take nearly all of that time.
+  profile, and 21 times faster with tropicity.
 
 With ``tropicity=on`` GIMIC follows the streamlines of the current density
 to tell diatropic from paratropic currents, which takes much longer than
