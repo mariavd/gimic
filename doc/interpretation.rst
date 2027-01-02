@@ -17,24 +17,30 @@ determine whether the current flow is clockwise (diatropic) or counterclockwise
 (paratropic) with respect to the magnetic field vector. When integrating
 through a whole benzene molecule, there are two symmetric pairs of positive and
 negative contributions exactly because the current flow on one side of the
-vortex origin is going to the left with respect to the integration plane and in
-then as it returns, it looks as if it is flowing to the right. One needs
-topology analysis (``calc=stagnation`` traces the stagnation graph, see the
-chapter on it; it does not assign the current to vortices). We tackle the issue by
-applying some intuition. We know that inside every molecular ring there should
-be paratropic current, which we call negative simply out of convention. Then we
-know that around every molecule (aromatic, non-aromatic, or antiaromatic) there
-is a diatropic current, which we call positive.
+vortex origin is going to the left with respect to the integration plane and
+then as it returns, it looks as if it is flowing to the right.
 
-We have a Youtube channel showing some of the basics:
-https://www.youtube.com/channel/UC_5dN4qhYTOtr-itnsjoE0w/videos. 
+There are two ways to deal with this. The first is intuition: inside every
+molecular ring there is a paratropic current, which we call negative by
+convention, and around every molecule (aromatic, non-aromatic, or
+antiaromatic) there is a diatropic current, which we call positive. The
+second is to let GIMIC follow the streamlines: with ``tropicity=on``
+(``gimic-prepare --tropicity``) the current through the plane is split into
+its diatropic and paratropic parts, see :doc:`scripts` and the ``tropicity``
+keyword in :doc:`input`. The stagnation graph (``calc=stagnation``, see
+:doc:`stagnation`) shows the vortices and the lines that separate them.
+
+There is a YouTube channel with some of the basics:
+https://www.youtube.com/channel/UC_5dN4qhYTOtr-itnsjoE0w/videos. The videos
+were recorded with the older interactive scripts (``3D-run.sh``,
+``current-profile-cluster.sh``), which ``gimic-prepare`` has replaced; the
+work in ParaView is the same.
 
 3D integration
 -----------------
 
 A current density calculation can be performed using the ``cdens`` set of
-keywords in the input file. The command ``gimic-prepare --mode 3d`` (also
-available as ``3D-run.sh``) defines a box around the molecule, asks for the
+keywords in the input file. The command ``gimic-prepare --mode 3d`` defines a box around the molecule, asks for the
 distance between the grid points and runs the calculation, see the section
 on the scripts. We recommend to use Paraview to visualise the results
 (https://www.paraview.org/). Our recommended setup for Paraview can be seen in
@@ -50,9 +56,6 @@ show the direction of the current flow.
 
 Streamline (spaghetti) plots 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. image:: spaghetti.jpg
-   :width: 200pt
 
 In this video (https://www.youtube.com/watch?v=Pjy_0jucmGQ&t=28s) we present in
 short how to create the streamline "spaghetti" plots using Paraview. A
@@ -100,10 +103,16 @@ compression in case of JPG format.
 Line integral convolution on a surface
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-(coming)
-
 .. image:: LIC.jpg
    :width: 200px
+
+The line integral convolution (LIC) shows the direction of the current in a
+plane as a texture, as in the picture. Load the *Surface LIC* plug-in of
+ParaView (Tools, Manage Plugins), apply a *Slice* filter to ``jvec.vti``
+and choose the representation *Surface LIC* for the slice. The state file
+``tools/Visualization/3D-LIC.pvsm`` sets this up, together with arrows for
+the direction of the current: it asks for ``jvec.vti`` and ``mol-bohr.cml``
+when it is loaded (see "The current density in 3D" in :doc:`scripts`).
 
 
 Integration planes 
@@ -116,105 +125,54 @@ Integration planes
 Current profile integration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In this video we present how to interactively calculate a current profile
-across a bond in GIMIC. We start off in a directory where the nuclear shielding
-calculation for the benzene molecule has been executed with Turbomole. 
+A current profile is set up with ``gimic-prepare`` in the directory with the
+``MOL`` and ``XDENS`` files; :doc:`scripts` describes every question and
+option, and :doc:`quick-start` has the example of benzene. This section
+explains the choices.
 
-The molecular coordinates can be previewed by converting the TURBOMOLE coord
-file to XYZ format using the t2x program. In this example we show the
-coordinates in the basic XMAKEMOL program. It is lightweight and works over SSH
-smoothly. XMAKEMOL loads a molecule showing hydrogen bonds as dashed lines.
-They can be turned off by pressing the H key on the keyboard. The atomic
-indices can be shown by pressing the N key. The latter is needed for the
-definition of the integration plane. Zooming in closer can be done by pressing
-CTRL + P. The first slider changes the zoom level. The "Toggle depth" option
-switches between perspective and orthographic projection of the atoms. XMAKEMOL
-can be downloaded from http://www.nongnu.org/xmakemol. Please note that we are
-not affiliated or contributing to the development of XMAKEMOL in any way. Of
-course, one can use any other molecular visualisation program, such as Molden
-or VMD. 
+*The bond.* The plane is laid across a bond of the ring, given by the numbers
+of its two atoms. The numbers are those of the ``MOL`` file, which GIMIC
+writes as ``mol.xyz`` at the start of every calculation; the first atom has
+the number 1. Note that some viewers, such as VMD, count from 0. The command
+prints the two atoms with their symbols and coordinates, so a wrong number is
+seen at once.
 
-When we have inspected the molecular geometry and selected the bond through
-which to place an integration plane, it is time to prepare the gimic input
-files. The files CAODENS and XCAODENS contain the unperturbed and the
-magnetically perturbed density matrices. If they are missing, then the nuclear
-shielding calculation did not complete. They are converted to the file XDENS
-using the Python script turbo2gimic.py. It is handy to define it as a bash
-alias. Please pipe the output to the file called MOL. 
-
-With that done, the current profile script can be called. In this example we
-show the version for a cluster, however, it can be used in the same manner on a
-local machine. It is good to remember that GIMIC works in atomic units. We have
-decided to integrate the current in the benzene molecule. This can be done by
-placing an integration plane across any of the C = C bonds. The bond is defined
-using the indices of the atoms according to the coord file. XMAKEMOL makes the
-choice easy by displaying the indices. NOTE to VMD users! The first atom in the
-XYZ file has the index one. VMD lists the indices starting from 0, so the given
-index needs to be increase by one. In this example we chose to integrate across
-the bond between atoms 4 and 5. According to our convention the atoms are
-entered in clockwise order, i.e. 4 -- 5 instead of 5 -- 4 in this case. The
-scripts asks for a possible suffix for the directory name. This can be
-generally omitted, however sometimes it might be necessary to run calculations
-across the same bond but along different integration planes. In practice this
-means that if the suffix "modified" is entered, then the created calculation
-directory is current_profile_4.5_modified. 
-
-Next, we need to define at which point the bond and the integration plane
-cross. Unless there is a particular reason, we set the plane to cross the
-midpoint of the bond. Possible reasons to shift it would be, for example,
-additional current vortices, which might interfere with the estimation of the
-currents. 
+*The position along the bond.* Unless there is a particular reason, the plane
+crosses the midpoint of the bond. A reason to shift it would be, for example,
+another current vortex nearby that interferes with the one of interest.
 
 .. image:: intplane.jpg
    :width: 200px
 
-Then the integration plane has to be positioned in space. Integration always
-occurs from right to left, so keep that in mind when defining the in and out
-distances. The in value can be defined either by specifying atomic indices or
-by choosing a certain value away from the bond. In the presented case we chose
-to integrate from the centre of the ring to infinity. Clearly, in this case it
-is easier to define the starting point through the indices of three atoms. This
-is done by entering the indices in arbitrary order but on the same line. The
-geometrical centroid of the hexagon is printed. For symmetric molecules, such
-as benzene, this is a good starting point. Otherwise, it is recommended to
-increase the distance a bit since the current vortex is not symmetric, either.
-In this example we increase the value by about 0.15 bohr. We want the end point
-to be infinitely far away from the molecule, where the current vanished.
-Practice has shown that usually at 8 bohr away from the bond, the current
-reaches 0. Similarly, we integrate infinitely far above and below the molecule
-by setting the up and down values to 8 bohr. 
+*Where the plane starts and ends.* To get the strength of a ring current, the
+plane starts at the centre of the vortex inside the ring and ends where the
+current density has vanished. Give the atoms of the ring (``--ring``): their
+centroid is proposed as the start. For symmetric molecules, such as benzene,
+this is the vortex origin. Otherwise the vortex is not centred either: start
+a little further inside, so that the profile reaches past the vortex origin,
+which shows as the first sign change of the net current, or let GIMIC search
+for the vortex origin with ``--origin vortex``. In practice the current
+density has vanished 8 bohr away from the molecule, and this is the default
+for the end of the plane (``--out``) and for its extent above and below the
+molecule (``--up``, ``--down``).
 
-The next steps is to specify the thickness of the slices. We recommend to use
-0.02 bohr to produce a nice high-resolution plot. Each slice is executed as a
-separate calculation. Grid point spacing refers to the grid for each slice. The
-pre-defined values have proven to yield good results. 
+*The slices.* A slice thickness of 0.02 bohr gives a smooth profile. All
+slices are computed in one run of GIMIC.
 
-The magnetic field direction can be specified in several different ways. The
-strongest currents are induced when the field is perpendicular to the molecular
-ring. Traditionally, molecules are placed to lie in the xy plane, thus the
-magnetic field vector B = (0; 0; -1). In some cases it is necessary to rotate
-the field with respect to the integration plane. For example, bond currents can
-be calculated by setting B = (-1; 0; 0) in the chosen example, so that the
-field is perpendicular to the bond but lies in the plane of the benzene
-molecule. However, this definition of B || X, Y or Z can be overridden. If the
-molecule was not placed in the xy plane, and particularly in non-planar
-molecules, it is best to define the atoms with respect to which the field will
-be perpendicular. The tools maximize_projection and plane in the GIMIC
-repository need to be available for the automatic calculation of the field
-vector. 
+*The magnetic field.* The strongest ring currents are induced when the field
+is perpendicular to the molecular ring. For a molecule in the xy plane this is
+B = (0, 0, -1), the default. If the ring is not in the xy plane, or the
+molecule is not planar, use ``--field ring``, which takes the normal of the
+plane through the ring atoms. Other directions can be given as three
+components; a field in the plane of the ring and perpendicular to a bond, for
+example, shows the current around that bond.
 
-Afterwards, it is necessary to define the "fixed point". It is the third point
-which specifies the integration plane. The script attempts to calculate it,
-however, it sometimes fails. In those cases, one needs to manually try and
-choose an atom which is located clockwise with respect to the bond atoms (4 and
-5 in this example). Having done that, one can further rotate the integration
-plane if needed. It can be done by entering an angle in degrees. By default,
-the origin of rotation is the bond midpoint, however, the origin can be
-modified if needed. 
+*Checking the plane.* Before the calculation starts, the command shows a dry
+run and writes ``grid.xyz`` with the molecule, the corners of the plane and
+the direction of the field. Look at it in a molecular viewer (see "Inspecting
+the plane" in :doc:`scripts`) before running a long calculation.
 
-The script prints a summary of the defined integration plane and performs a dry
-run for the first slice of the integration plane. 
+*The sign.* A diatropic ring current comes out positive, whatever the order
+in which the two bond atoms are given.
 
-(to be continued, and the video has to be finished)
-
-
+The results are described in the "Results" section of :doc:`scripts`.

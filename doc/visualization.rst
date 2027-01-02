@@ -1,4 +1,7 @@
 
+Visualisation
+=============
+
 Vector plots
 ------------
 
@@ -44,7 +47,7 @@ file 'grid.1.ele'.  For the numgrid grids of the shielding densities,
 SciPy) and no other program is needed; see the section on shielding densities
 in :doc:`scripts`.  For a grid of your own the mesh comes from an external
 program.  One choice for such a program is TetGen
-(http://wias-berlin.de/software/index.jsp?id=TetGen&lang=1).  The workflow is:
+(https://wias-berlin.de/software/tetgen/).  The workflow is:
 
 1. obtain a grid of your choice.  The file format should be: no header entries,
 each line contains xyz of a grid point.  That is, the number of lines equals
@@ -64,25 +67,22 @@ quadruple of indices for each tetrahedral cell.
 automatically.  The file is binary by default; ``vtu_format=ascii`` in the
 Advanced section gives a text file.
 
-(What we cannot do yet: it might for some systems be useful to visualise
-properties not in a volume but on a surface, as for example the surface of a
-fullerene.  This can also be done using vtu-files, but one needs to write a new
-output routine.  For that it will be required to find the cell type of a
-triangle, and find the 'tetgen' command for 2D Delaunay triangulations. ETA:
-one day.)
+GIMIC cannot yet write properties on a curved surface, for example the
+surface of a fullerene.
 
-Check also the section on the interpretation of GIMIC
-results and the Youtube examples.
+See also :doc:`interpretation`, which describes the work in ParaView step by
+step.
 
 Streamlines
 -----------
 
-Follow the instructions under ``/examples/benzene/ParaView-README``
+Streamlines are drawn in ParaView with the *Stream Tracer* filter on
+``jvec.vti``; :doc:`interpretation` describes the settings.
 
 File needed: "jvec.vti"
 ParaView also needs the molecule in a format it can read, with the
 coordinates in bohr like those of jvec.vti. ``gimic-prepare --mode 3d``
-(see the section on the scripts) writes it as ``mol-bohr.cml`` next to
+(see :doc:`scripts`) writes it as ``mol-bohr.cml`` next to
 ``jvec.vti``. For a calculation set up by hand, export mol.xyz to mol.cml
 with for example Avogadro (https://avogadro.cc/) and convert the
 coordinates in mol.cml to bohr.

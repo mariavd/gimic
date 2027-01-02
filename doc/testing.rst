@@ -3,14 +3,23 @@
 Testing
 =======
 
-The testing procedure of the code is simplified using the **runtest** library written by Radovan Bast. 
+The tests use the **runtest** library written by Radovan Bast. Install the
+version given in ``requirements.txt`` into the Python environment that GIMIC
+is built with::
 
-Make sure that you have it installed for the appropriate Python or virtual environment::
+  $ pip install runtest==2.3.4
 
-$ pip install git+https://github.com/bast/runtest.git@master
- 
+When the compilation has completed, install and run the tests from the
+``build`` directory. ``make install`` is needed first, because the tests run
+``build/bin/gimic``::
 
-When compilation has completed, call ``make test`` from the ``build`` directory. 
+  $ make install
+  $ make test
+
+``ctest`` runs a selection, for example ``ctest -R benzene`` for the tests
+with benzene in their name, and ``ctest --output-on-failure`` shows the output
+of a test that fails. Each test uses at most four OpenMP threads unless
+``OMP_NUM_THREADS`` is set.
 
 
 Adding new tests

@@ -20,8 +20,8 @@ one run (keyword ``slice_thickness``, see the grids section), in parallel with
 OpenMP over the columns of the integration grid, so a profile is one
 calculation on a laptop or one batch job on a cluster.
 
-The command needs ``MOL`` and ``XDENS`` in the working directory (prepared with
-``turbo2gimic.py`` or ``Gaussian2gimic.py``). The geometry is taken from the
+The command needs ``MOL`` and ``XDENS`` in the working directory (see
+:doc:`usage` for how to obtain them). The geometry is taken from the
 Turbomole ``coord`` file (bohr) if present, otherwise from ``coord.xyz``
 (Ångström) or from the coordinates in ``MOL``, so nothing else has to be
 prepared.
@@ -38,18 +38,6 @@ Quick summary
    gimic-prepare --rerun current_profile_4.5/profile.json --slice 0.01 --suffix fine
    gimic-prepare --plot current_profile_4.5 --zero origin --mark "7 8 9 10 11 12"
    gimic-prepare --help
-
-The old script names (``current-profile-local.sh``, ``current-profile-cluster.sh``,
-``vertical-profile-*.sh``, ``squares-profile-*.sh``, ``gimic-run.sh``,
-``plot-current-profile.sh``, ``crit_pts.sh``) remain as thin wrappers around
-``gimic-prepare`` with the corresponding options, and so does ``3D-run.sh``
-(``gimic-prepare --mode 3d``, see below). ``make install`` configures
-them and installs them next to ``gimic``, so no
-separate setup step is needed: with the ``bin`` directory of the installation
-on the ``PATH`` they can be called by name, and they find ``gimic-prepare``
-and ``gimic`` of their own installation even without it.
-``jobscripts/setup.sh`` still prepares the same scripts inside the
-``jobscripts`` directory for those who prefer to run them from there.
 
 The questions
 -----------------------------
@@ -291,8 +279,7 @@ The magnetic field vector can be drawn using the following VMD procedure:
 The current density in 3D
 -----------------------------
 
-``gimic-prepare --mode 3d`` (or ``3D-run.sh``, which is the same command)
-computes the current density on a grid in a box around the whole molecule,
+``gimic-prepare --mode 3d`` computes the current density on a grid in a box around the whole molecule,
 for ParaView::
 
    gimic-prepare --mode 3d
@@ -713,7 +700,7 @@ there.
 The grid can be used without ``gimic-prepare`` too: the keywords are
 described in the Properties section of :doc:`input`. The script
 ``tools/NumGrid/mk_grid.py`` is the earlier way to make the same grid
-files by hand.
+files by hand; ``gimic-prepare --mode shielding`` replaces it.
 
 The induced magnetic field: nics2vti
 ------------------------------------
@@ -817,14 +804,79 @@ component of the induced field and the column the direction of the external
 field. The blocks printed in ``mpshift.out`` have the opposite sign and are
 transposed.
 
+Relativistic densities
+----------------------
+
+The experimental two- and four-component densities (``XDENS_2C`` and
+``XDENS4C``, see ``xdens2c`` and ``xdens4c`` in :doc:`input`) are selected with
+these options. GIMIC refuses the calculations that a density cannot be used
+for, see :doc:`input`.
+
+``--four-component``
+    Read ``XDENS4C`` instead of ``XDENS``. This is the default when
+    ``XDENS4C`` is in the directory and ``XDENS`` is not.
+``--two-component``
+    Read ``XDENS_2C`` instead of ``XDENS``. This is the default when
+    ``XDENS_2C`` is there and ``XDENS`` and ``XDENS4C`` are not.
+``--pauli-part total|orbital|spin``
+    With ``XDENS_2C``: the whole current, only its orbital part, or only its
+    spin part (``xdens2c_current`` in the input).
+``--part total|orbital|curie``
+    For open-shell ``XDENS4C`` and ``XDENS_2C`` files: the thermal average of
+    the current at ``--temperature``, its temperature-independent part, or
+    the part proportional to 1/T (``xdens4c_part``, ``xdens2c_part``).
+``--allow-common-origin``
+    Run with a density that was computed with a common gauge origin, which
+    GIMIC otherwise refuses because currents integrated from it can be
+    completely wrong. For tests of the code only.
+
+When ``XDENS`` is in the directory as well, it is used unless one of these
+options is given.
+
+Other options
+-------------
+
+``--no-plot``
+    Do not make the plots after the run.
+``--origin-radius X``
+    With ``--origin vortex``: the search for the vortex origin stays within
+    this distance of the ring centroid (default 2 bohr).
+
+The old script names
+--------------------
+
+Earlier versions of GIMIC came with a set of interactive shell scripts:
+``current-profile-local.sh``, ``current-profile-cluster.sh``,
+``vertical-profile-*.sh``, ``squares-profile-*.sh``, ``gimic-run.sh``,
+``plot-current-profile.sh``, ``crit_pts.sh`` and ``3D-run.sh``. They ran one
+GIMIC calculation per slice and are replaced by ``gimic-prepare``. The names
+are still installed next to ``gimic``, so that existing job scripts keep
+working, but each of them only passes its arguments on to ``gimic-prepare``
+(``3D-run.sh`` to ``gimic-prepare --mode 3d``). Use ``gimic-prepare`` in new
+work.
+
+========================================  =====================================
+Old name                                  Now
+========================================  =====================================
+``current-profile-local.sh``              ``gimic-prepare``
+``current-profile-cluster.sh``            ``gimic-prepare --slurm``
+``vertical-profile-local.sh``             ``gimic-prepare --mode vertical``
+``vertical-profile-cluster.sh``           ``gimic-prepare --mode vertical --slurm``
+``squares-profile-local.sh``              ``gimic-prepare --mode squares``
+``squares-profile-cluster.sh``            ``gimic-prepare --mode squares --slurm``
+``gimic-run.sh``                          ``gimic-prepare --mode integral``
+``3D-run.sh``                             ``gimic-prepare --mode 3d``
+``plot-current-profile.sh``               ``gimic-prepare --plot``
+``crit_pts.sh``                           see ``profile_points.dat``
+========================================  =====================================
+
 Some tips and advice
 -----------------------------
 
-**TIP:**  A short way to preview the integration plane without doing the calculations are dry runs:
-
-::
-
-   function dryrun() { gimic --dryrun "$@" > /dev/null ; xmakemol -f grid.xyz;  };
+**TIP:** A dry run shows the integration plane without doing the calculation:
+``gimic-prepare --dry-run`` stops after it, and for an input written by hand
+``gimic --dryrun`` writes ``grid.xyz``. Open ``grid.xyz`` in a molecular
+viewer (see "Inspecting the plane" above).
 
 
 Choosing integration planes can be tricky. One way to get a better feeling for the current densities in a molecule is to start with the 3D calculation of the current density and to explore it in ParaView, see the section on the current density in 3D above.

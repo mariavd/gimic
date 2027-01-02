@@ -3,61 +3,111 @@
 Installation
 ============
 
-Before compiling GIMIC you need to make sure that you have installed
-ideally all of the packages collected in
-the ``requirements.txt`` file.
-To build and run GIMIC you need Python 3 with ``pyparsing >= 3.0`` and
-``pyyaml``; the tests need ``runtest``; ``numpy`` is used by some of the
-tools. ``setup`` stops with an error when ``pyparsing`` is missing or older
-than 3.0 for the Python that will run ``gimic``, and says how to install it.
-``gimic`` checks again each time it starts, since the Python that runs it can
-differ from the one seen at build time (a container or environment that is
-not loaded), and then stops with the same advice instead of a traceback.
-``gimic-prepare --mode shielding`` alone needs ``numgrid`` (version 2
-or later) and ``scipy``; everything else works without them. On systems
-older than glibc 2.34 (for example RHEL 8 and Rocky 8) ``pip install
-numgrid`` compiles the package, which needs a Rust toolchain; the option
-``--grid-from`` of that mode takes a grid made on another machine instead. Cython and the Python development headers are no longer needed
-(the experimental Python backend that used them was removed).
+GIMIC is built from source. It needs:
 
-A convenient way to install the packages listed in ``requirements.txt``
-is to install the 
-Anaconda2 (https://www.anaconda.com/distribution/) Python distribution
-first. 
-Then you can simply install all the packages listed in the file
-``requirements.txt`` by using:: 
+* a Fortran compiler and a C/C++ compiler (GCC is the one the tests run with),
+* CMake 3.12 or newer,
+* Python 3 with ``pyparsing >= 3.0`` and ``pyyaml``,
+* optionally a BLAS library (OpenBLAS, MKL), which makes the calculations
+  several times faster, see `Using BLAS routines`_.
 
-  $ conda install name-of-package
+The Python packages are listed in ``requirements.txt``. Not all of them are
+needed to run GIMIC:
 
-GIMIC requires CMake to configure and build. CMake is invoked via a front-end script called ``setup``::
+=========================  ====================================================
+Package                    Needed for
+=========================  ====================================================
+``pyparsing >= 3.0``       ``gimic`` itself (reading the input)
+``pyyaml``                 ``gimic`` itself
+``numpy``                  the converters and some of the tools
+``matplotlib``             the plots of ``gimic-prepare`` (optional)
+``numgrid >= 2.0``         ``gimic-prepare --mode shielding`` only
+``scipy``                  ``gimic-prepare --mode shielding`` and the pictures
+                           of ``--mode streamfunction``
+``runtest``                the tests
+``sphinx``,                building this documentation
+``sphinx_rtd_theme``
+=========================  ====================================================
+
+Install them into a virtual environment or a conda environment of your own,
+so that they do not depend on the Python of the system::
+
+  $ python3 -m venv ~/gimic-env
+  $ source ~/gimic-env/bin/activate
+  $ pip install -r requirements.txt
+
+or, with conda (Miniforge, https://conda-forge.org/download/)::
+
+  $ conda create -n gimic python numpy scipy pyparsing pyyaml matplotlib
+  $ conda activate gimic
+  $ pip install numgrid runtest==2.3.4
+
+On clusters that do not allow a plain conda installation, such as CSC's
+Roihu, use the virtual environment, or build the conda environment into a
+container with Tykky as described in :ref:`csc-tykky`.
+
+The same environment has to be active when GIMIC is built and when it runs.
+``setup`` stops with an error when ``pyparsing`` is missing or older than 3.0
+for the Python that will run ``gimic``, and says how to install it. ``gimic``
+checks again each time it starts, since the Python that runs it can differ
+from the one seen at build time (a container or environment that is not
+loaded), and then stops with the same advice instead of a traceback.
+
+On systems older than glibc 2.34 (for example RHEL 8 and Rocky 8)
+``pip install numgrid`` compiles the package, which needs a Rust toolchain.
+Leave ``numgrid`` out there: only ``gimic-prepare --mode shielding`` uses it,
+and its option ``--grid-from`` takes a grid made on another machine instead.
+
+Building
+--------
+
+CMake is invoked via a front-end script called ``setup``::
 
   $ ./setup
   $ cd build
   $ make
   $ make install
 
-``make install`` also installs ``gimic-prepare`` and the interactive scripts
-of the ``jobscripts`` directory (``current-profile-local.sh``, ``3D-run.sh``
-and the others), configured for the installation, into the same ``bin``
-directory as ``gimic``; ``jobscripts/setup.sh`` is not needed any more.
+``make install`` is needed: it puts ``gimic``, ``gimic-prepare`` and the
+converters (``turbo2gimic.py``, ``Gaussian2gimic.py``, ``pyscf2gimic.py`` and
+the others) into ``build/bin``. Add that directory to your ``PATH``::
+
+  $ export PATH=/path/to/gimic/build/bin:$PATH
+
+The installation always goes into the build directory. To have it elsewhere,
+give the build directory as the argument of ``setup``, for example
+``./setup /opt/gimic``.
+
+``setup`` takes ``gfortran``, ``gcc`` and ``g++`` unless other compilers are
+named with ``--fc``, ``--cc`` and ``--cxx``. The C and C++ compilers may also
+be ``clang``; on a Mac the commands ``gcc`` and ``g++`` are in fact Apple's
+``clang``, see :ref:`mac`. GIMIC runs in parallel with OpenMP, which it needs
+from the Fortran compiler only. If OpenMP is not found for it, ``setup``
+prints a warning that GIMIC will run on one core, and ``gimic-prepare`` says
+so before each run. A parallel ``gimic`` prints a line ``OpenMP threads: N``
+at the start of its output.
 
 To see all available options, run::
 
   $ ./setup --help
 
-Branch "master"::
-GIMIC requires CMake to configure and build.::
+``setup`` only assembles a ``cmake`` command and prints it, so CMake can also
+be called directly::
 
+  $ ./setup --show          # prints the cmake command
   $ mkdir build
   $ cd build
-  $ cmake ../
+  $ cmake ..
   $ make
   $ make install
 
-Test the installation with::
+Test the installation (after ``make install``, since the tests run
+``build/bin/gimic``)::
 
   $ cd build
   $ make test
+
+See :doc:`testing`.
 
 
 Parallelization
@@ -100,8 +150,14 @@ Each CUDA release accepts GCC up to a certain version (CUDA 12.9: GCC 14);
 with a newer GCC the configuration stops with "unsupported GNU version".
 The density-matrix products are done by ``cublasDgemm``.
 
-OpenMP target offload. With GNU compilers and the nvptx offload back end
-installed (Debian/Ubuntu: ``gcc-<version>-offload-nvptx``)::
+OpenMP target offload is the second implementation. Here the compiler
+itself turns the marked Fortran loops into GPU code, so no CUDA toolkit is
+needed, and in principle it also works on GPUs that are not from NVIDIA. It
+is much slower than the CUDA code, and on the GH200 it was four to five
+times slower than the CPU alone; use it only where CUDA is not available. With the GNU
+compilers it needs GCC's offload back end for NVIDIA GPUs to be installed
+(the package ``gcc-<version>-offload-nvptx`` on Debian and Ubuntu). Then
+build GIMIC with::
 
   $ ./setup --offload
 
@@ -150,39 +206,70 @@ as second argument.
 GPU timings
 ^^^^^^^^^^^
 
-Wall times of whole runs for a molecule with 1380 basis functions on one
-node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU. Single runs.
+Wall times of whole GIMIC runs in seconds for three molecules of growing
+size, on one node of CSC's Roihu: 72 threads of the CPU, or one GH200 GPU
+with the CUDA build. Each entry is CPU / GPU.
 
-==================================  ===========  ======  ======  ======
-Calculation                         Grid points  CPU     CUDA    OpenMP
-==================================  ===========  ======  ======  ======
-3D grid, spacing 0.5 bohr           224 000      1.9 s   1.1 s   7.9 s
-3D grid, spacing 0.25 bohr          1.75 10^6    8.5 s   2.0 s   31.0 s
-Current profile (slice_thickness)   4.16 10^6    13.3 s  3.6 s   67.6 s
-==================================  ===========  ======  ======  ======
+======================================  ============  ============  =============
+Calculation                             Benzene       Porphyrin     B\ :sub:`92`
+                                        12 atoms,     38 atoms,     92 atoms,
+                                        252 basis     948 basis     1380 basis
+                                        functions     functions     functions
+======================================  ============  ============  =============
+3D grid, spacing 0.5 bohr               0.3 / 0.9     0.8 / 1.3     2.1 / 1.9
+3D grid, spacing 0.25 bohr              0.4 / 1.0     2.1 / 1.7     8.6 / 2.9
+Current profile, slices of 0.02 bohr    1.2 / 1.3     6.5 / 2.9     13.4 / 4.5
+Current profile with ``tropicity=on``,  3.7 / 2.0     66.7 / 5.4    210 / 10.1
+slices of 0.25 bohr
+======================================  ============  ============  =============
 
-Small molecules such as benzene gain nothing from a GPU.
+The densities are from TURBOMOLE at the B3LYP level, with the def2-TZVP
+basis set for benzene and porphyrin and def2-SVP for B\ :sub:`92`, so the
+number of basis functions, not of atoms, is the measure of size here.
 
-The streamlines of the tropicity (``tropicity=on``) are followed on the GPU
-by the CUDA code, for closed-shell molecules; the OpenMP offload code leaves
-them to the CPU. The same molecule and node:
+The CPU column is the ordinary build, which runs in parallel with OpenMP
+threads and needs no GPU. The results of the two are the same: the printed
+currents are identical and the current density on the 3D grids differs by
+at most 10\ :sup:`-12`.
+
+In short: the gain from a GPU grows with the size of the molecule.
+
+* Benzene gains nothing except a little with tropicity; every GPU run
+  starts about 0.7 s later than a CPU run, which is more than most of its
+  calculations take.
+* For porphyrin the GPU is worth it for the tropicity (12 times faster) and
+  helps for a fine current profile.
+* For B\ :sub:`92` it is 3 times faster for a fine 3D grid and for the
+  profile, and 21 times faster with tropicity.
+
+With ``tropicity=on`` GIMIC follows the streamlines of the current density
+to tell diatropic from paratropic currents, which takes much longer than
+the current density itself. The CUDA code follows them on the GPU, for
+closed-shell molecules. More timings of this kind for B\ :sub:`92` on the
+same kind of node, from single runs with an earlier version:
 
 ======================================  ===========  =======  ======
-Calculation with ``tropicity=on``       Grid points  CPU      CUDA
+Calculation with ``tropicity=on``       Grid points  CPU      GPU,
+                                                     72 thr.  CUDA
 ======================================  ===========  =======  ======
-Current profile, slices of 0.25 bohr    31 100       211 s    11 s
 Current profile, slices of 0.1 bohr     167 000      740 s    37 s
 Current profile, slices of 0.02 bohr    834 000      --       233 s
 3D grid, 0.5 bohr, ``capture=0.5``      232 000      317 s    31 s
 3D grid, 0.5 bohr, ``capture=0``        232 000      1271 s   66 s
 ======================================  ===========  =======  ======
 
+The OpenMP target offload build is much slower than CUDA: for the first
+three calculations of B\ :sub:`92` in the table above it took 7.9 s, 31.0 s
+and 67.6 s on the GPU, and it leaves the streamlines to the CPU.
 
-Clusters with containerised conda (CSC Tykky)
----------------------------------------------
+
+.. _csc-tykky:
+
+CSC's Roihu and other clusters with containerised conda (Tykky)
+---------------------------------------------------------------
 
 Some clusters provide conda only inside a container, for example CSC's
-Tykky tool on Roihu (and formerly Puhti). ``conda-containerize`` builds
+Tykky tool on Roihu. ``conda-containerize`` builds
 the environment into a container image and puts wrapper scripts for its
 programs in ``<install dir>/bin``; running a wrapper starts the program
 inside the container.
@@ -226,24 +313,6 @@ CSC recommends installing into the project application directory
 (``/projappl``).
 
 
-Installation on Stallo supercomputer
-------------------------------------
-
-::
-
-  $ git clone git@github.com:qmcurrents/gimic.git
-  $ cd gimic
-  $ module load Python/2.7.12-foss-2016b
-  $ module load CMake/3.7.2-foss-2016b
-  $ virtualenv venv
-  $ source venv/bin/activate
-  $ pip install -r requirements.txt
-  $ ./setup
-  $ cd build
-  $ make
-  $ make install
-
-
 Using BLAS routines
 -------------------
 
@@ -260,34 +329,27 @@ With Intel compilers and MKL use::
   $ ./setup --fc=ifort --cc=icc --cxx=icpc --cmake-options="-D ENABLE_MKL_FLAG=ON"
 
 
+.. _mac:
+
 Installation on a Mac
-------------------------------
+---------------------
 
-The main problem with installing GIMIC on a Mac is setting the
-correct paths and force the program to find all libraries. 
-Here we share some recommendations but 
-can not guaratee that GIMIC will for sure work on your Mac. GIMIC has
-been developed on a Ubuntu/Linux operating system. 
-Note, there are for sure more elegant ways to get GIMIC installed
-on a Mac. If you figure them out, please share. 
+GIMIC is developed on Linux, and it builds and passes its tests on a Mac with
+an Apple processor (tested on an M1 with macOS 26 and GCC 15). It needs the
+GNU compilers from Homebrew (https://brew.sh) for Fortran, C and C++::
 
-*   Install git and cmake. 
-*   Install Anaconda2 then you should be able to install most of the
-    recommended packages listed in "requirements.txt". 
-*   For installing the C++ (gcc) and Fortran (gfortran) compilers you
-    can use Xcode, Brew or MacPorts. You just need to make sure that
-    GIMIC is able to find them. A way to solve this is editing the
-    ".bashrc" file. 
-*   Check if you have the following paths in your ".bashrc". If not
-    add them. 
-        * export PATH=/Users/your_username:/Users/your_username/anaconda/bin:$PATH 
-        * PATH="/Applications/CMake.app/Contents/bin":"$PATH"
-        * export PATH=/Users/your_username/gimic/build/bin:$PATH
-        * export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  $ brew install gcc cmake
+  $ ls $(brew --prefix)/bin/gcc-*          # shows the version, here gcc-15
+  $ ./setup --fc=gfortran --cc=gcc-15 --cxx=g++-15
+  $ cd build
+  $ make
+  $ make install
 
+Name the C and C++ compilers with their version number as shown. On a Mac
+the plain commands ``gcc`` and ``g++`` are Apple's ``clang``, which has no
+OpenMP. The output of ``setup`` should contain ``Found OpenMP: TRUE``.
 
-
-
-
-
-
+The Python packages go into a virtual environment as described above. No
+BLAS library has to be installed: CMake finds Apple's Accelerate. Warnings
+about the macOS deployment version during the build are harmless. The GPU of
+a Mac is not used.

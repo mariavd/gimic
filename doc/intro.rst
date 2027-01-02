@@ -3,45 +3,95 @@
 Introduction
 ============
 
-This is the GIMIC program for calculating magnetically induced currents
-in molecules. For this program produce any kind of useful information,
-you need to provide it with an AO density matrix and three (effective)
-magnetically perturbed AO density matrices in the proper format.
-Currently only recent versions of ACES2 (CFOUR), Turbomole, QChem, 
-LSDalton, FERMION++, Gaussian can produce these
-matrices. Dalton is in the works.If you would like to add your
-favourite program to the list please use the source, Luke.
+GIMIC calculates magnetically induced current densities in molecules with
+gauge-including atomic orbitals. It does not do the quantum-chemical
+calculation itself: it needs the density matrix and the three magnetically
+perturbed density matrices in the atomic-orbital basis, which another program
+computes in an NMR shielding calculation. These are the files ``MOL`` and
+``XDENS``. They can be obtained from TURBOMOLE, PySCF, Gaussian, CFOUR, Q-Chem,
+FermiONs++ and LSDalton; see :doc:`usage` for each program.
 
--  For instructions how to compile and install this program refer to the
-   INSTALL file in the top level directory.
+Where to start:
 
--  There is an annotated example input in the examples/ directory.
+-  :doc:`installation` describes how to compile and install the program.
 
--  For information on command line flags available run:
-   ’\ ``gimic –help``\ ’
+-  :doc:`quick-start` computes the ring current of benzene from the files in
+   the ``examples`` directory.
 
-The following features have been implemented in the program
+-  :doc:`scripts` describes ``gimic-prepare``, the command that sets up, runs
+   and plots the common calculations.
 
--  Current densities in 2D or 3D
+-  ``gimic --help`` lists the command line flags of ``gimic`` itself, and
+   ``gimic-prepare --help`` those of ``gimic-prepare``.
 
--  The (signed) modulus of the current
+What the program computes:
 
--  The divergence of the current density by finite differences, on an
-   evenly spaced grid or in arbitrary points read from a file (this is
-   useful for checking gauge invariance vs. gauge independence and for
-   locating current leakage)
+-  The current density in 2D or 3D, as vectors for ParaView
+   (:doc:`visualization`), its (signed) modulus and the anisotropy of the
+   induced current density (ACID)
 
--  Vector representation of the current in 2D or 3D
+-  The strength of the current through a plane in the molecule, and its
+   profile along the plane (:doc:`scripts`, :doc:`grids`)
 
--  Integration of the current flow through defined cut-planes in
-   molecules
+-  The split of the current into diatropic and paratropic parts by following
+   the streamlines (keyword ``tropicity``, :doc:`input`)
 
--  Open-shells and spin currents
+-  The topology of the current density: stagnation graphs
+   (:doc:`stagnation`) and the current integrated along the field
+   (:doc:`streamfunction`)
 
--  Parallel execution with OpenMP threads, and on a GPU (optional).
+-  Contributions of groups of orbitals to the current density
+   (``DensityDecomposition``, :doc:`input`)
 
-Utility programs to extract the AO density and perturbed densities 
-from ACES2, Turbomole, QChem, LSDALTON and FERMION++
-calculations are included in the GIMIC source distribution, see tools
-directory. Turbomole
-5.10 and newer also has the GIMIC interface built in.
+-  The isotropically averaged Lorentz force density, its critical points and
+   the trace of the current density tensor (:ref:`tensor-parts`,
+   :ref:`lorentz-critical-points`)
+
+-  The vorticity of the current density and the Q criterion, and the electron
+   velocity, the current density divided by the electron density (keywords
+   ``vorticity`` and ``velocity``, :doc:`input`)
+
+-  The induced magnetic field on a grid, from the shielding tensors that
+   TURBOMOLE or PySCF computes (``nics2vti.py`` and ``pyscf2nics.py``,
+   :doc:`scripts`)
+
+-  The divergence of the current density, for checking the basis set, and the
+   electron density
+
+-  Properties obtained by integrating the current density, with their spatial
+   contributions:
+
+   -  nuclear magnetic shieldings and magnetizabilities (:doc:`scripts`)
+
+   -  anapole magnetizabilities (:doc:`anapole`)
+
+   -  rotational g tensors and spin-rotation constants (:doc:`rotational`)
+
+   -  spin-spin coupling constants (:doc:`nuclear-moment`)
+
+-  Open shells and spin currents:
+
+   -  hyperfine couplings (:doc:`hyperfine`)
+
+   -  g tensors (:doc:`gtensor`)
+
+-  Experimental: relativistic current densities from two-component (X2C)
+   and four-component calculations (keywords ``xdens2c`` and ``xdens4c``,
+   :doc:`input`)
+
+-  Experimental: current densities in a finite magnetic field, from a
+   calculation in that field with London orbitals (keyword ``xdensff``,
+   :doc:`input`; :ref:`turbomole-finite-field`)
+
+-  Parallel execution with OpenMP threads, and on a GPU (optional, see
+   :doc:`installation`).
+
+The converters for the supported programs are part of the GIMIC source
+distribution (directory ``tools``) and are installed next to ``gimic``.
+Recent versions of TURBOMOLE write ``MOL`` and ``XDENS`` themselves.
+
+Also installed is ``nics2vti.py``, which sets up a grid of NICS points for
+TURBOMOLE's ``mpshift`` and turns the shielding tensors computed there into
+the induced magnetic field for ParaView (:doc:`scripts`). With PySCF,
+``pyscf2nics.py`` computes the NICS values and shielding tensors at such
+points, in the same file layout, so that ``nics2vti.py`` reads them too.
